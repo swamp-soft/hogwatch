@@ -1,0 +1,227 @@
+//! Small painter-level widgets. All draw directly with `Painter` (no layout passes), so a row costs a
+//! handful of shapes.
+
+use eframe::egui::{
+    self, Align2, Color32, CornerRadius, FontId, Mesh, Painter, Pos2, Rect, Shape, Stroke,
+    StrokeKind, pos2,
+    text::{LayoutJob, TextFormat, TextWrapping},
+    vec2,
+};
+use hogwatch_core::Severity;
+
+use super::theme::{self, alpha};
+
+/// Area sparkline: soft gradient fill under a 1.5 px line. Downsamples to <= 1 point per 2 px via
+/// max-per-bucket (preserving spikes) and pre-allocates mesh buffers to avoid reallocations.
+pub fn sparkline(p: &Painter, rect: Rect, data: &[f32], max: f32, color: Color32) {
+    if data.len() < 2 || rect.width() < 4.0 {
+        return;
+    }
+    let max = max.max(1e-6);
+    let max_pts = (rect.width() * 0.5).ceil().max(2.0) as usize;
+    let y_of = |v: f32| rect.bottom() - (v / max).clamp(0.0, 1.0) * (rect.height() - 1.0);
+
+    let pts: Vec<Pos2> = if data.len() <= max_pts {
+        let n = data.len();
+        let dx = rect.width() / (n - 1) as f32;
+        data.iter()
+            .enumerate()
+            .map(|(i, &v)| pos2(rect.left() + i as f32 * dx, y_of(v)))
+            .collect()
+    } else {
+        let dx = rect.width() / (max_pts - 1) as f32;
+        let len = data.len();
+        (0..max_pts)
+            .map(|i| {
+                let s0 = i * len / max_pts;
+                let s1 = ((i + 1) * len / max_pts).max(s0 + 1).min(len);
+                let mut peak = 0.0f32;
+                for &v in &data[s0..s1] {
+                    if v > peak {
+                        peak = v;
+                    }
+                }
+                pos2(rect.left() + i as f32 * dx, y_of(peak))
+            })
+            .collect()
+    };
+
+    let n = pts.len();
+    let mut mesh = Mesh::default();
+    mesh.vertices.reserve(n * 2);
+    mesh.indices.reserve((n - 1) * 6);
+    let top = alpha(color, 0.28);
+    let bottom = alpha(color, 0.02);
+    for (i, pt) in pts.iter().enumerate() {
+        mesh.colored_vertex(*pt, top);
+        mesh.colored_vertex(pos2(pt.x, rect.bottom()), bottom);
+        if i > 0 {
+            let b = (i as u32) * 2;
+            mesh.add_triangle(b - 2, b - 1, b);
+            mesh.add_triangle(b - 1, b + 1, b);
+        }
+    }
+    p.add(Shape::mesh(mesh));
+    p.add(Shape::line(pts, Stroke::new(1.5_f32, color)));
+}
+
+/// Horizontal meter: rounded track with a filled portion `frac` in 0..=1.
+pub fn meter(p: &Painter, rect: Rect, frac: f32, color: Color32) {
+    let r = CornerRadius::same((rect.height() / 2.0) as u8);
+    p.rect_filled(rect, r, theme::track());
+    let f = frac.clamp(0.0, 1.0);
+    if f > 0.0 {
+        let w = (rect.width() * f).max(rect.height());
+        p.rect_filled(
+            Rect::from_min_size(rect.min, vec2(w, rect.height())),
+            r,
+            color,
+        );
+    }
+}
+
+/// A small pill label anchored on the left: colored text on a faint fill. Returns its rect.
+pub fn chip(p: &Painter, left_center: Pos2, text: &str, color: Color32) -> Rect {
+    let font = theme::semibold(10.5);
+    let galley = p.layout_no_wrap(text.to_owned(), font, color);
+    let size = galley.size() + vec2(12.0, 4.0);
+    let rect = Rect::from_min_size(pos2(left_center.x, left_center.y - size.y / 2.0), size);
+    p.rect_filled(rect, CornerRadius::same(5), alpha(color, 0.14));
+    p.rect_stroke(
+        rect,
+        CornerRadius::same(5),
+        Stroke::new(1.0_f32, alpha(color, 0.30)),
+        StrokeKind::Inside,
+    );
+    p.galley(rect.min + vec2(6.0, 2.0), galley, color);
+    rect
+}
+
+/// A small pill label measured first and anchored on the right edge (`right_center`).
+pub fn chip_right(p: &Painter, right_center: Pos2, text: &str, color: Color32) -> Rect {
+    let font = theme::semibold(10.5);
+    let galley = p.layout_no_wrap(text.to_owned(), font, color);
+    let size = galley.size() + vec2(12.0, 4.0);
+    let rect = Rect::from_min_size(
+        pos2(right_center.x - size.x, right_center.y - size.y / 2.0),
+        size,
+    );
+    p.rect_filled(rect, CornerRadius::same(5), alpha(color, 0.14));
+    p.rect_stroke(
+        rect,
+        CornerRadius::same(5),
+        Stroke::new(1.0_f32, alpha(color, 0.30)),
+        StrokeKind::Inside,
+    );
+    p.galley(rect.min + vec2(6.0, 2.0), galley, color);
+    rect
+}
+
+/// A right-anchored severity count pill with a geometric triangle/dot glyph painted directly
+/// (no symbol font needed, exact measured width for any digit count).
+pub fn severity_badge_right(p: &Painter, right_center: Pos2, sev: Severity, count: usize) -> Rect {
+    let color = theme::severity_color(sev);
+    let font = theme::semibold(10.5);
+    let galley = p.layout_no_wrap(count.to_string(), font, color);
+    let icon_w = 11.0;
+    let size = vec2(galley.size().x + icon_w + 12.0, galley.size().y + 4.0);
+    let rect = Rect::from_min_size(
+        pos2(right_center.x - size.x, right_center.y - size.y / 2.0),
+        size,
+    );
+    p.rect_filled(rect, CornerRadius::same(5), alpha(color, 0.14));
+    p.rect_stroke(
+        rect,
+        CornerRadius::same(5),
+        Stroke::new(1.0_f32, alpha(color, 0.30)),
+        StrokeKind::Inside,
+    );
+    let ic = pos2(rect.left() + 9.0, rect.center().y);
+    if sev == Severity::Critical {
+        p.add(Shape::convex_polygon(
+            vec![
+                ic + vec2(0.0, -3.5),
+                ic + vec2(3.5, 3.0),
+                ic + vec2(-3.5, 3.0),
+            ],
+            color,
+            Stroke::NONE,
+        ));
+    } else {
+        p.circle_filled(ic, 3.0, color);
+    }
+    p.galley(
+        pos2(rect.left() + 6.0 + icon_w, rect.top() + 2.0),
+        galley,
+        color,
+    );
+    rect
+}
+
+/// Single-line text elided with "…" to `max_width`. Returns the drawn rect.
+pub fn text_elided(
+    p: &Painter,
+    pos: Pos2,
+    anchor: Align2,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    max_width: f32,
+) -> Rect {
+    let mut job = LayoutJob::single_section(text.to_owned(), TextFormat::simple(font, color));
+    job.wrap = TextWrapping {
+        max_width: max_width.max(1.0),
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    let galley = p.layout_job(job);
+    let rect = anchor.anchor_size(pos, galley.size());
+    p.galley(rect.min, galley, color);
+    rect
+}
+
+/// Number color: dim when ~idle, full text when moderate, metric color when heavy.
+pub fn heat(frac: f32, metric: Color32) -> Color32 {
+    let p = theme::pal();
+    if frac < 0.002 {
+        p.text3
+    } else if frac < 0.05 {
+        p.text2
+    } else if frac < 0.15 {
+        p.text
+    } else {
+        metric
+    }
+}
+
+/// Chevron for expandable rows.
+pub fn chevron(p: &Painter, center: Pos2, open: bool, color: Color32) {
+    let s = 3.5;
+    let pts = if open {
+        vec![
+            center + vec2(-s, -s * 0.5),
+            center + vec2(s, -s * 0.5),
+            center + vec2(0.0, s * 0.7),
+        ]
+    } else {
+        vec![
+            center + vec2(-s * 0.5, -s),
+            center + vec2(-s * 0.5, s),
+            center + vec2(s * 0.7, 0.0),
+        ]
+    };
+    p.add(Shape::convex_polygon(pts, color, Stroke::NONE));
+}
+
+#[path = "../../../packaging/windows/icon.rs"]
+mod icon;
+
+pub fn app_icon() -> egui::IconData {
+    let p = theme::pal();
+    egui::IconData {
+        rgba: icon::pixels([p.cpu, p.ram, p.gpu].map(|c| [c.r(), c.g(), c.b()])),
+        width: 64,
+        height: 64,
+    }
+}

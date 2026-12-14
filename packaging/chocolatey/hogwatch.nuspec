@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
+  <metadata>
+    <id>hogwatch</id>
+    <version>0.3.0</version>
+    <title>hogwatch</title>
+    <authors>hogwatch contributors</authors>
+    <projectUrl>https://github.com/&lt;owner&gt;/hogwatch</projectUrl>
+    <licenseUrl>https://github.com/&lt;owner&gt;/hogwatch/blob/main/LICENSE</licenseUrl>
+    <requireLicenseAcceptance>false</requireLicenseAcceptance>
+    <projectSourceUrl>https://github.com/&lt;owner&gt;/hogwatch</projectSourceUrl>
+    <tags>process-monitor task-manager tui performance gpu rust windows</tags>
+    <summary>Native Windows desktop GUI and TrueColor TUI showing which AI agents, tools, games, and stray processes are hogging your PC.</summary>
+    <description>hogwatch groups every Windows process under the agent, game, app, or service responsible for it, flags runaways, memory/handle/thread leaks, hung windows, leaked watchers, and security masquerades, and includes both a native OpenGL desktop GUI (hogwatch.exe) and a lightweight 24-bit TrueColor terminal UI (hogwatch-tui.exe).</description>
+    <releaseNotes>https://github.com/&lt;owner&gt;/hogwatch/releases/tag/v0.3.0</releaseNotes>
+  </metadata>
+  <files>
+    <file src="tools\**" target="tools" />
+  </files>
+</package>

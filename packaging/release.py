@@ -1,0 +1,195 @@
+"""Build and package a native x86-64 release. Run from the workspace root."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import sys
+import tarfile
+import zipfile
+
+WINDOWS = sys.platform == "win32"
+TARGET = "x86_64-pc-windows-msvc" if WINDOWS else "x86_64-unknown-linux-gnu"
+ROOT = Path(__file__).resolve().parents[1]
+VERSION = re.search(r'^version\s*=\s*"([^"]+)"', (ROOT / "Cargo.toml").read_text("utf8"), re.M)[1]
+TAG = f"v{VERSION}"
+NAME = f"hogwatch-{TAG}-{TARGET}"
+BINARIES = ("hogwatch.exe", "hogwatch-tui.exe") if WINDOWS else ("hogwatch", "hogwatch-tui")
+
+
+def build():
+    # Preserve the checked-in CRT and CFG options and remove local paths from panic locations.
+    cargo_home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")).resolve()
+    paths = {ROOT: "hogwatch", cargo_home: "cargo", Path.home(): "home"}
+    flags = [f"--remap-path-prefix={path}={label}" for path, label in paths.items()]
+    config = f"target.{TARGET}.rustflags={json.dumps(flags, ensure_ascii=False)}"
+    subprocess.run(["cargo", "--config", config, "build", "--workspace", "--release",
+                    "--locked", "--target", TARGET], check=True)
+    return json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", TARGET]
+    ))
+
+
+def find_dumpbin():
+    if tool := shutil.which("dumpbin.exe"):
+        return tool
+    installer = Path(os.environ["ProgramFiles(x86)"]) / "Microsoft Visual Studio/Installer"
+    root = subprocess.check_output([
+        installer / "vswhere.exe", "-latest", "-products", "*", "-requires",
+        "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property", "installationPath",
+        "-utf8",
+    ]).decode("utf8").strip()
+    tools = Path(root) / "VC/Tools/MSVC"
+    return max(tools.glob("*/bin/Hostx64/x64/dumpbin.exe"))
+
+
+def verify_exe(path, dumpbin):
+    report = subprocess.check_output(
+        [dumpbin, "/nologo", "/headers", "/loadconfig", "/dependents", path],
+        env={**os.environ, "VSLANG": "1033"},
+    ).decode("ascii", errors="replace")
+    if re.search(r"(?im)^\s*(?:vcruntime|msvcp|concrt|vcomp)\d.*\.dll\s*$", report):
+        raise ValueError(f"{path.name} requires a Visual C++ runtime DLL")
+    for pattern in (r"8664 machine \(x64\)", "Control Flow Guard", "CF instrumented",
+                    r"\b0*[1-9A-F][0-9A-F]* Guard CF function table",
+                    r"\b0*[1-9A-F][0-9A-F]* Guard CF function count"):
+        if not re.search(pattern, report, re.IGNORECASE):
+            raise ValueError(f"{path.name} missing {pattern}")
+    data = path.read_bytes()
+    if b'level="asInvoker" uiAccess="false"' not in data:
+        raise ValueError(f"{path.name} missing asInvoker manifest")
+    for value in ("FileVersion", "ProductVersion", VERSION, path.name):
+        if (value + "\0").encode("utf-16-le") not in data:
+            raise ValueError(f"{path.name} missing version resource value {value}")
+    print(f"Verified {path.name} ({len(data):,} bytes)")
+
+
+FONTS = {
+    "Hack-Regular.ttf": ("Hack-Regular.txt", "Source Foundry Authors and Bitstream, Inc."),
+    "NotoEmoji-Regular.ttf": ("OFL.txt", "Copyright 2013 Google Inc. All Rights Reserved."),
+    "Ubuntu-Light.ttf": ("UFL.txt", "Copyright 2011 Canonical Ltd."),
+    "emoji-icon-font.ttf": ("emoji-icon-font-mit-license.txt", "Copyright (c) 2014 John Slegers"),
+}
+
+
+def notices(packages):
+    """Take notices from the exact crates used to build this target, including build tools."""
+    packages = [p for p in packages if p["source"]]
+    fonts, = [p for p in packages if p["name"] == "epaint_default_fonts"]
+    folder = Path(fonts["manifest_path"]).parent / "fonts"
+    if {p.name for p in folder.glob("*.ttf")} != FONTS.keys():
+        raise ValueError("Review the changed embedded font inventory")
+    parts = [f"Embedded fonts from epaint_default_fonts {fonts['version']}"]
+    for name, (license_file, copyright_line) in FONTS.items():
+        text = (folder / license_file).read_text("utf8").strip()
+        if not text:
+            raise ValueError(f"Missing font license for {name}")
+        parts.extend([f"{name} — {copyright_line}", text])
+
+    parts.append(f"Cargo packages for {TARGET} (including build dependencies)")
+    by_text = {}
+    for pkg in sorted(packages, key=lambda p: (p["name"], p["version"])):
+        name = f"{pkg['name']} {pkg['version']}"
+        parts.append(f"{name}   {pkg['license']}")
+        folder = Path(pkg["manifest_path"]).parent
+        for file in sorted(folder.iterdir()):
+            if file.is_file() and re.match(r"^(licen[cs]e|notice|copying|copyright|unlicense)", file.name, re.I):
+                text = file.read_text("utf8").strip()
+                by_text.setdefault(text, []).append(name)
+    # Some packages publish their SPDX declaration without a standalone license file.
+    for text, owners in by_text.items():
+        if text.startswith("Boost Software License"):
+            owners.extend(p["name"] for p in packages if p["name"] == "clipboard-win")
+        if text.startswith("Apache License") and "Version 2.0" in text[:150]:
+            owners.append("Other packages offering Apache-2.0 above")
+        parts.extend([", ".join(owners), text])
+    return "\n\n".join(parts) + "\n"
+
+
+def package(meta, output, repository):
+    release = Path(meta["target_directory"]) / TARGET / "release"
+    if WINDOWS:
+        dumpbin = find_dumpbin()
+        for name in BINARIES:
+            verify_exe(release / name, dumpbin)
+    for name in BINARIES:
+        binary = (release / name).read_bytes()
+        for path in (Path.home(), ROOT):
+            if any(str(path).encode(enc) in binary for enc in ("utf8", "utf-16-le")):
+                raise ValueError(f"{name} contains a local build path")
+        version = subprocess.check_output([release / name, "--version"], timeout=15).decode().strip()
+        if version != f"{Path(name).stem} {VERSION}":
+            raise ValueError(f"Unexpected version for {name}: {version}")
+    readme = Path("README.md").read_text("utf8")
+    revision = os.environ.get("GITHUB_SHA", TAG)
+    for path in ("packaging/", "docs/PUBLISHING.md", "AGENTS.md", "docs/ARCHITECTURE.md"):
+        link = f"[`{path}`]({path})"
+        replacement = f"`{path}`"
+        if repository:
+            replacement = link.replace(f"]({path})", f"](https://github.com/{repository}/tree/{revision}/{path})")
+        readme = readme.replace(link, replacement)
+
+    # Smoke-test actual sampler output with an independent JSON parser. Never print telemetry.
+    lines = subprocess.check_output([release / BINARIES[1], "--jsonl", "1"], timeout=45).splitlines()
+    if not lines or any(json.loads(row)["seq"] != 1 for row in lines):
+        raise ValueError("Expected one nonempty sampler frame")
+    output.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output) as tmp:
+        stage = Path(tmp) / NAME
+        stage.mkdir()
+        for name in BINARIES:
+            shutil.copy2(release / name, stage / name)
+        for name in ("LICENSE", "CHANGELOG.md", "themes/README.md", "themes/template.ini"):
+            (stage / name).parent.mkdir(exist_ok=True)
+            shutil.copyfile(name, stage / name)
+        (stage / "README.md").write_text(readme, "utf8")
+        notice = "THIRD-PARTY-NOTICES.txt"
+        (stage / notice).write_text(notices(meta["packages"]), "utf8")
+        files = sorted(p for p in stage.rglob("*") if p.is_file())
+        if WINDOWS:
+            archive = Path(tmp) / f"{NAME}.zip"
+            with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
+                for file in files:
+                    z.write(file, file.relative_to(stage))
+            with zipfile.ZipFile(archive) as z:
+                if z.testzip():
+                    raise ValueError("Archive damaged")
+                contents = z.read(notice)
+                members = z.namelist()
+        else:
+            archive = Path(tmp) / f"{NAME}.tar.gz"
+            with tarfile.open(archive, "w:gz") as tar:
+                for file in files:
+                    info = tar.gettarinfo(file, arcname=file.relative_to(stage).as_posix())
+                    info.uid = info.gid = 0
+                    info.uname = info.gname = ""
+                    info.mode = 0o755 if info.name in BINARIES else 0o644
+                    with file.open("rb") as src:
+                        tar.addfile(info, src)
+            with tarfile.open(archive, "r:gz") as tar:
+                contents = tar.extractfile(notice).read()
+                members = tar.getnames()
+        if any(font.encode() not in contents for font in FONTS):
+            raise ValueError("Archive missing font notices")
+        for link in re.findall(r"\]\(([^)]+)\)", readme):
+            if not link.startswith(("https://", "#")) and link not in members:
+                raise ValueError(f"Broken packaged README link: {link}")
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        archive.replace(output / archive.name)
+        (output / f"{archive.name}.sha256").write_text(f"{digest}  {archive.name}\n", "ascii")
+        print(f"{digest}  {archive.name}")
+
+
+if __name__ == "__main__":
+    os.chdir(ROOT)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, default=Path("dist/candidate"))
+    parser.add_argument("--tag", default=TAG)
+    args = parser.parse_args()
+    if args.tag != TAG:
+        parser.error(f"Expected tag {TAG}, got {args.tag}")
+    package(build(), args.output, os.environ.get("GITHUB_REPOSITORY"))

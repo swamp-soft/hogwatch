@@ -1,0 +1,123 @@
+# AGENTS.md — Contributor & AI Coding Agent Onboarding
+
+Welcome to `hogwatch`! This file gives human contributors and AI coding agents everything needed to understand the architecture, respect every safety and performance invariant, make clean changes, and verify them before submitting.
+
+## 1. Project Mission & Non-Goals
+
+`hogwatch` is a low-overhead, reference-quality native Windows 64-bit process & AI-agent monitor shipped as **two zero-bloat binaries** sharing one engine:
+
+- **`hogwatch.exe`** (`app/`): Native OpenGL desktop GUI (`eframe`/`egui` + `glow`), single-instance, zero console flash, ~4 MB binary, ~0.1% idle CPU.
+- **`hogwatch-tui.exe`** (`tui/`): Native 24-bit TrueColor ASCII/Braille terminal UI & synchronous CLI (`--bench`, `--jsonl`, `--list-themes`, `--export-theme`, `--tui-shot`), ~800 KB binary, ~9 MB RAM, zero TUI-framework dependencies.
+
+**Explicit Non-Goals:**
+- Do **not** add async runtimes (`tokio`), TUI frameworks (`ratatui`/`crossterm`), or Apache Arrow/Parquet crates to this workspace. Columnar Parquet recording/analysis belongs in a separate companion tool fed by `hogwatch-tui --jsonl`.
+- Do **not** hide or weaken termination confirmations, PID-reuse verification, or OS-process shielding.
+
+---
+
+## 2. Repository Map
+
+```text
+hogwatch/
+├── core/                  # `hogwatch-core` — #![forbid(unsafe_code)], 0 deps, OS-free
+│   └── src/
+│       ├── types.rs       # RawProcess, OwnerKind, AgentKind, Role, ToolKind, Flag, FlagCode
+│       ├── classify.rs    # Process classification, agent attribution, game/app grouping, anti-spoofing
+│       ├── flags.rs       # Static (birth-time) & dynamic (per-tick) anomaly & security rules
+│       └── lib.rs
+├── engine/                # `hogwatch-engine` — Windows collectors & shared domain logic
+│   └── src/
+│       ├── sys/           # Single-syscall NtQuerySystemInformation, PDH/DXGI GPU, IsHungAppWindow, details/kill
+│       ├── sampler.rs     # Rolling 10-min checkpoint ring, StrPool interning, Frame assembly
+│       ├── kill.rs        # Leaf-first kill planner, cross-group & orphan warnings, async worker
+│       ├── theme.rs       # Shared Theme, 7 curated presets, OLED serpentine pixel-shift, custom .ini loader
+│       ├── settings.rs    # Atomic %LOCALAPPDATA%\hogwatch\settings.ini persistence
+│       ├── export.rs      # RFC-8259 pure-ASCII NDJSON streaming (--jsonl)
+│       ├── bench.rs       # Headless latency & RSS benchmark (--bench)
+│       └── fmt.rs         # Formatting, case-insensitive ASCII search, Explorer open
+├── app/                   # `hogwatch` — OpenGL desktop GUI (egui/eframe)
+│   └── src/
+│       ├── main.rs        # CLI flags, single-instance Win32 mutex/activation, eframe bootstrap
+│       └── ui/
+│           ├── app.rs     # Main UI, OLED pixel-shift margins, keyboard nav, cached rows, modals
+│           ├── theme.rs   # Dynamic GuiPalette bridge + egui Visuals + system font loader
+│           ├── widgets.rs # Custom sparklines, per-core bars, meters, chips, app icon
+│           └── qa.rs      # Headless non-focus-stealing PNG screenshot harness (--qa-shot)
+├── tui/                   # `hogwatch-tui` — Console TrueColor TUI & synchronous CLI
+│   └── src/
+│       ├── main.rs        # CLI flags, interactive loop, --tui-shot capture
+│       ├── canvas.rs      # Double-buffered cell grid, Braille sparklines, DEC sync ANSI diff, cell sanitizer
+│       ├── app.rs         # Layout, OLED cell shift, keyboard/mouse handling, modals
+│       └── term.rs        # Raw Win32 console I/O, mouse, AltGr, panic/Ctrl-C restore
+├── themes/                # Custom theme template (`template.ini`) and theme guide (`README.md`)
+├── docs/                  # `ARCHITECTURE.md`, `PUBLISHING.md`
+├── packaging/             # Scoop, Winget, Chocolatey, and Microsoft Store MSIX manifests
+└── .github/workflows/     # `ci.yml` (Win/macOS/Linux + MSRV 1.88) and `release.yml`
+```
+
+---
+
+## 3. Hard Engineering Invariants (Read Before Editing)
+
+1. **`hogwatch-core` stays pure, safe, and portable.**
+   - `#![forbid(unsafe_code)]`, zero `[dependencies]`, zero I/O, zero clocks, zero `std::env`.
+   - Every change to `core/` must compile and pass tests on Windows, Linux, and macOS (MSRV Rust 1.88, Edition 2024).
+2. **Every `unsafe` block requires a `// SAFETY:` proof.**
+   - Kernel buffers from `NtQuerySystemInformation` must verify alignment and byte bounds against the kernel-returned length before dereferencing (`utf16_within`, `utf16z_within`, compile-time layout assertions).
+3. **PID-reuse safety & anti-spoofing are sacred.**
+   - Every kill target is keyed by `(pid, create_time)` and verified via `GetProcessTimes` on the open handle immediately prior to `TerminateProcess`.
+   - Core Windows system/launcher image names (`svchost.exe`, `csrss.exe`, `explorer.exe`, `WindowsTerminal.exe`, etc.) are **only** shielded when verified inside trusted non-writable Windows / Defender / WindowsApps install roots (using anchored `GetSystemWindowsDirectoryW` + DOS device paths, never blindly trusting user-set `%WINDIR%` or writable subfolders like `C:\Windows\Temp`).
+4. **Shared single source of truth for themes.**
+   - Define all color tokens, presets, custom `.ini` parsing, and OLED shift math in `engine/src/theme.rs`.
+   - Never hardcode hex palette literals inside `app/src/ui/app.rs` or `tui/src/app.rs` — always read from `theme::*()` (GUI) or `self.theme.*` (TUI).
+   - Keep `oled` pure `#000000` on outer surfaces with invariant `2r` px (GUI) / `2×1` cell (TUI) margins so OLED shifting never causes layout reflow or jitter.
+   - Keep `daylight` at readable WCAG AA+ contrast for text, borders, pills, and sparklines.
+5. **TUI 1-column cell hygiene.**
+   - Every untrusted string (process name, window title, cmdline, exe path, cwd) rendered to `Canvas` must pass through `sanitize_cell_char` so wide CJK/emoji, combining marks, control codes, or bidi overrides can never corrupt the diff buffer or spoof UI chrome.
+6. **Zero private data in the repo.**
+   - Never commit personal usernames, emails, hostnames, real local paths, or real conversation UUIDs in code, tests, docs, or screenshots.
+
+---
+
+## 4. Common Extension Recipes
+
+### Adding a New Suspicion / Anomaly Rule
+1. Add the variant to `FlagCode` in [`core/src/types.rs`](core/src/types.rs).
+2. Decide whether it depends only on immutable birth facts (`static_process_flags` — runs once per process lifetime) or live metrics (`dynamic_process_flags` — must do zero heap allocations unless it fires) in [`core/src/flags.rs`](core/src/flags.rs).
+3. Add a short uppercase badge label in `fmt::code_name` ([`engine/src/fmt.rs`](engine/src/fmt.rs)).
+4. Add focused unit tests in `core/src/flags.rs` covering both trigger and non-trigger (false-positive) cases.
+
+### Adding a New AI Agent Detector
+1. Add the variant to `AgentKind` in [`core/src/types.rs`](core/src/types.rs) and add detection rules in [`core/src/classify.rs`](core/src/classify.rs).
+2. Add its display name in `sampler::agent_name` ([`engine/src/sampler.rs`](engine/src/sampler.rs)) and short chip tags in `app/src/ui/app.rs` and `tui/src/app.rs`.
+3. Add its color token to `Theme` (all 7 presets + `.ini` parser/exporter) in [`engine/src/theme.rs`](engine/src/theme.rs) and `GuiPalette` in [`app/src/ui/theme.rs`](app/src/ui/theme.rs).
+4. Add classification unit tests in `core/src/classify.rs`.
+
+### Adding or Tuning a Theme
+1. Built-in themes live in [`engine/src/theme.rs`](engine/src/theme.rs) (`Theme::<preset>()` + `builtin_themes()`).
+2. Users don't need to recompile to add themes — point them to [`themes/README.md`](themes/README.md) and `hogwatch-tui --export-theme <base> <file.ini>`.
+3. Always verify new built-in themes visually using both `--qa-shot` (GUI) and `--tui-shot` (TUI) across dark, OLED, and light modes.
+
+---
+
+## 5. Verification Checklist (Run Before Opening a PR)
+
+```powershell
+# 1. Formatting & strict lints (zero warnings)
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+
+# 2. Full workspace tests (core + engine + tui + app)
+cargo test --locked --workspace
+
+# 3. Release build + quick performance sanity check
+cargo build --locked --release --workspace
+.\target\release\hogwatch-tui.exe --bench 5
+
+# 4. Visual / layout verification across themes (does not steal focus)
+.\target\release\hogwatch.exe --theme oled --qa-shot oled.png --qa-size 1240x820
+.\target\release\hogwatch.exe --theme daylight --qa-shot daylight.png --qa-size 1240x820
+.\target\release\hogwatch-tui.exe --theme oled --tui-shot tui-oled.txt --tui-size 132x38
+```
+
+Inspect screenshots and TUI captures directly before shipping UI changes, and remove temporary capture files before committing.

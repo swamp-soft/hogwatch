@@ -1,0 +1,13 @@
+[package]
+name = "hogwatch-core"
+description = "Pure, OS-free process classification and suspicion rules for hogwatch"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

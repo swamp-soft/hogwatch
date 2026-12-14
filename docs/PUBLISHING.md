@@ -1,0 +1,76 @@
+# Publishing & Distribution Guide
+
+## 1. GitHub builds and releases
+
+A push to `main` builds private CI artifacts when the repository is private. Each artifact contains a platform archive and a separate SHA-256 file. The build script runs with Python 3.10+ and the native Rust toolchain. Run `python packaging/release.py` on each platform to create the same layout under `dist/candidate/`. Use `--tag v0.3.0` to enforce version parity. Windows requires the MSVC tools and Windows SDK.
+
+- Windows produces `hogwatch-vX.Y.Z-x86_64-pc-windows-msvc.zip`. The script checks imports, CFG instrumentation and function table, manifest and version resources, and local build paths.
+- Linux produces `hogwatch-vX.Y.Z-x86_64-unknown-linux-gnu.tar.gz`. The archive preserves executable permissions and omits local owner names.
+- Both packages include the four font licenses copied from the locked `epaint_default_fonts` crate and a target-specific dependency inventory with bundled license texts. Review license changes before updating the lockfile. Source links in packaged READMEs point to the matching repository revision when available.
+
+Before tagging, check the version in `Cargo.toml`, `CHANGELOG.md` and the distribution templates. Validate the actual ZIP on a clean Windows installation without a VC redistributable, test the Linux tarball on a desktop and over SSH, and review the dependency inventory. The current workflow produces unsigned executables. If signing is required, sign and timestamp before archive creation and verify the signed executables.
+
+Only push a version tag when ready to publish. The [release workflow](../.github/workflows/release.yml) requires both native builds and checksums before creating a GitHub release. A branch push never creates a release.
+
+### Font parser maintenance
+
+Reviewed 2026-12-14. [RUSTSEC-2026-0192](https://rustsec.org/advisories/RUSTSEC-2026-0192.html) marks `ttf-parser 0.25.1` unmaintained. It comes through `eframe → egui → epaint → ab_glyph → owned_ttf_parser`. Retain the locked stack while evaluating an upstream migration compatible with Rust 1.88. The GUI uses bundled and local system fonts. Review by 2027-01-14 or before the next public release, whichever comes first. Use `cargo tree --locked -i ttf-parser` and review current dependency advisories. No advisory is suppressed in CI.
+
+## 2. Scoop
+
+Template: [`packaging/scoop/hogwatch.json`](../packaging/scoop/hogwatch.json)
+
+1. Replace `<owner>` and `<SHA256_FROM_RELEASE>` with your repository slug and release zip SHA-256.
+2. Add `hogwatch.json` to your Scoop bucket (or open a PR to `ScoopInstaller/Extras`).
+3. Users install with:
+
+```powershell
+scoop install hogwatch
+```
+
+## 3. Windows Package Manager (Winget)
+
+Templates (multi-file manifest format accepted by `winget-pkgs`):
+- [`packaging/winget/hogwatch.hogwatch.yaml`](../packaging/winget/hogwatch.hogwatch.yaml)
+- [`packaging/winget/hogwatch.hogwatch.locale.en-US.yaml`](../packaging/winget/hogwatch.hogwatch.locale.en-US.yaml)
+- [`packaging/winget/hogwatch.hogwatch.installer.yaml`](../packaging/winget/hogwatch.hogwatch.installer.yaml)
+
+1. Replace `<owner>` and `<SHA256_FROM_RELEASE>`.
+2. Submit the three files under `manifests/h/hogwatch/hogwatch/<version>/` in `microsoft/winget-pkgs` (or via `wingetcreate submit`).
+3. Users install with:
+
+```powershell
+winget install hogwatch.hogwatch
+```
+
+## 4. Chocolatey
+
+Templates: [`packaging/chocolatey/hogwatch.nuspec`](../packaging/chocolatey/hogwatch.nuspec) and [`tools/chocolateyinstall.ps1`](../packaging/chocolatey/tools/chocolateyinstall.ps1)
+
+1. Replace `<owner>` and `<SHA256_FROM_RELEASE>` in both files.
+2. Pack and test locally:
+
+```powershell
+cd packaging\chocolatey
+choco pack
+choco install hogwatch --source . -y
+```
+
+3. Push to the Chocolatey Community Repository (`choco push hogwatch.0.3.0.nupkg --source https://push.chocolatey.org/`).
+
+## 5. Microsoft Store (Win32 Desktop Bridge MSIX)
+
+Template: [`packaging/msix/AppxManifest.xml`](../packaging/msix/AppxManifest.xml)
+
+Because `hogwatch` inspects and optionally terminates arbitrary user processes (`NtQuerySystemInformation`, `OpenProcess`, PDH GPU counters), it cannot run inside an AppContainer sandbox and must declare the restricted capability `rescap:runFullTrust`.
+
+1. Register a developer account in Microsoft Partner Center and reserve the app name `hogwatch`.
+2. Replace `<PACKAGE_IDENTITY_NAME_FROM_PARTNER_CENTER>`, `<PUBLISHER_CN_FROM_PARTNER_CENTER>`, and `<PUBLISHER_DISPLAY_NAME_FROM_PARTNER_CENTER>` in `AppxManifest.xml` with the exact values assigned in Partner Center, and supply PNG icons (`Assets\StoreLogo.png`, `Square44x44Logo.png`, `Square150x150Logo.png`).
+3. Stage `hogwatch.exe`, `hogwatch-tui.exe`, `AppxManifest.xml`, `THIRD-PARTY-NOTICES.txt`, and `Assets\` into a folder, pack the `.msix`, and validate it with the Windows App Certification Kit (`appcert`) before uploading:
+
+```powershell
+makeappx pack /d stage-msix /p hogwatch-0.3.0-x64.msix
+```
+
+4. Upload the `.msix` to Partner Center with a brief `runFullTrust` justification: *"Native system process, memory, and GPU monitor requiring Win32 process enumeration, PDH GPU counters, and user-confirmed process termination."*
+5. Microsoft Store automatically signs approved MSIX packages with a trusted Store certificate.

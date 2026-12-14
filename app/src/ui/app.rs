@@ -1,0 +1,2999 @@
+//! The hogwatch desktop window: header, responsive telemetry cards, collapsible/scrollable attention
+//! strip, cached virtualized process tree table, detail drawer, and async PID-reuse-safe kill modal.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use eframe::egui::{
+    self, Align, Align2, Color32, CornerRadius, Id, Key, Margin, Order, Rect, RichText, ScrollArea,
+    Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+};
+use hogwatch_core::{OwnerKind, Role, Severity, ToolKind};
+use hogwatch_engine::fmt;
+use hogwatch_engine::kill::{
+    KillPlan, KillReport, can_kill, cannot_kill_reason, group_killable_counts, kill_plan_alert,
+    kill_plan_group, kill_plan_proc, spawn_kill_worker,
+};
+use hogwatch_engine::model::{Frame, Group, HISTORY, Proc};
+use hogwatch_engine::sampler::{Command, agent_name};
+use hogwatch_engine::settings::{Settings, SortKey};
+use hogwatch_engine::theme::{Theme, ThemeRegistry};
+
+use super::theme::{self, alpha};
+use super::widgets;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    All,
+    Flagged,
+    Kind(OwnerKind),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sel {
+    Group(u64),
+    Proc(u32, i64),
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Row {
+    Group(usize),
+    Proc { idx: usize, depth: u8 },
+    Unattributed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RowCacheKey {
+    frame_seq: u64,
+    sort: SortKey,
+    desc: bool,
+    avg_mode: bool,
+    tab: Tab,
+    filter_gen: u64,
+    expanded_gen: u64,
+}
+
+enum DetailAction {
+    Kill(KillPlan),
+    Select(Sel, Option<u64>),
+    Toast(String, bool),
+}
+
+const GROUP_H: f32 = 46.0;
+const PROC_H: f32 = 28.0;
+const INTERVALS: [(f32, &str); 4] = [(0.5, "0.5s"), (1.0, "1s"), (2.0, "2s"), (5.0, "5s")];
+
+#[derive(Debug)]
+pub struct HogApp {
+    slot: Arc<Mutex<Option<Arc<Frame>>>>,
+    cmd: Option<Sender<Command>>,
+    sampler_thread: Option<JoinHandle<()>>,
+    kill_tx: Sender<KillReport>,
+    kill_rx: Receiver<KillReport>,
+    frame: Option<Arc<Frame>>,
+    paused: bool,
+    paused_at: Option<String>,
+    force_refresh: bool,
+    minimized: bool,
+    menu_open_last_frame: bool,
+    interval: f32,
+    sort: SortKey,
+    desc: bool,
+    avg_mode: bool,
+    compact_cards: bool,
+    tab: Tab,
+    filter: String,
+    filter_gen: u64,
+    focus_filter: bool,
+    expanded: HashSet<u64>,
+    expanded_gen: u64,
+    selected: Option<Sel>,
+    scroll_to: Option<Sel>,
+    kill: Option<KillPlan>,
+    toast: Option<(String, Instant, bool)>,
+    on_top: bool,
+    alerts_open: bool,
+    alerts_collapsed: bool,
+    rows: Vec<Row>,
+    row_cache: Option<RowCacheKey>,
+    last_window_size: [f32; 2],
+    themes: ThemeRegistry,
+    active_theme: Theme,
+    oled_origin: Instant,
+    qa: Option<super::qa::Qa>,
+}
+
+impl HogApp {
+    pub fn new(
+        slot: Arc<Mutex<Option<Arc<Frame>>>>,
+        cmd: Sender<Command>,
+        sampler_thread: JoinHandle<()>,
+        settings: Settings,
+        themes: ThemeRegistry,
+    ) -> Self {
+        let (kill_tx, kill_rx) = mpsc::channel();
+        let active_theme = themes.resolve(&settings.theme).clone();
+        Self {
+            slot,
+            cmd: Some(cmd),
+            sampler_thread: Some(sampler_thread),
+            kill_tx,
+            kill_rx,
+            frame: None,
+            paused: false,
+            paused_at: None,
+            force_refresh: false,
+            minimized: false,
+            menu_open_last_frame: false,
+            interval: settings.interval,
+            sort: settings.sort,
+            desc: settings.desc,
+            avg_mode: settings.avg_mode,
+            compact_cards: settings.compact_cards,
+            tab: Tab::All,
+            filter: String::new(),
+            filter_gen: 0,
+            focus_filter: false,
+            expanded: HashSet::new(),
+            expanded_gen: 0,
+            selected: None,
+            scroll_to: None,
+            kill: None,
+            toast: None,
+            on_top: settings.on_top,
+            alerts_open: false,
+            alerts_collapsed: false,
+            rows: Vec::with_capacity(512),
+            row_cache: None,
+            last_window_size: [settings.width, settings.height],
+            themes,
+            active_theme,
+            oled_origin: Instant::now(),
+            qa: None,
+        }
+    }
+
+    fn current_settings(&self) -> Settings {
+        Settings {
+            interval: self.interval,
+            avg_mode: self.avg_mode,
+            sort: self.sort,
+            desc: self.desc,
+            on_top: self.on_top,
+            compact_cards: self.compact_cards,
+            width: self.last_window_size[0],
+            height: self.last_window_size[1],
+            theme: self.active_theme.id.clone(),
+        }
+    }
+
+    fn select_theme(&mut self, ctx: &egui::Context, id: &str) {
+        let next = self.themes.resolve(id).clone();
+        if next.id == self.active_theme.id {
+            return;
+        }
+        self.active_theme = next;
+        self.oled_origin = Instant::now();
+        theme::apply_visuals(ctx, &self.active_theme);
+        if self.qa.is_none() {
+            self.current_settings().save();
+        }
+        let msg = if self.active_theme.oled_shift {
+            format!(
+                "Theme: {} (OLED burn-in shift every {}s)",
+                self.active_theme.name, self.active_theme.shift_interval_secs
+            )
+        } else {
+            format!("Theme: {}", self.active_theme.name)
+        };
+        self.set_toast(msg, true);
+    }
+
+    /// Reserve an invariant `2r` px pure-black margin around the viewport and smoothly glide the
+    /// entire UI across `[0..=2r, 0..=2r]` by 1 pixel per interval so no static border or text
+    /// baseline stays locked on the same OLED subpixels.
+    fn apply_oled_shift(&self, ctx: &egui::Context) -> Option<(u8, u8)> {
+        if !self.active_theme.oled_shift {
+            return None;
+        }
+        let elapsed = self.oled_origin.elapsed().as_secs();
+        let (dx, dy) = self.active_theme.pixel_shift_px(elapsed);
+        let span = self.active_theme.shift_radius_px.clamp(1, 6) * 2;
+        let bg = theme::bg();
+        let empty = egui::Frame::new().fill(bg).inner_margin(Margin::ZERO);
+        if dy > 0 {
+            egui::TopBottomPanel::top("oled-shift-top")
+                .exact_height(dy as f32)
+                .show_separator_line(false)
+                .frame(empty)
+                .show(ctx, |_| {});
+        }
+        if span > dy {
+            egui::TopBottomPanel::bottom("oled-shift-bot")
+                .exact_height((span - dy) as f32)
+                .show_separator_line(false)
+                .frame(empty)
+                .show(ctx, |_| {});
+        }
+        if dx > 0 {
+            egui::SidePanel::left("oled-shift-left")
+                .exact_width(dx as f32)
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(empty)
+                .show(ctx, |_| {});
+        }
+        if span > dx {
+            egui::SidePanel::right("oled-shift-right")
+                .exact_width((span - dx) as f32)
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(empty)
+                .show(ctx, |_| {});
+        }
+        // Wake egui right when the next shift step arrives, even if live sampling is paused.
+        let step = self.active_theme.shift_interval_secs.clamp(10, 600) as u64;
+        let rem = step - (elapsed % step);
+        ctx.request_repaint_after(Duration::from_secs(rem.max(1)));
+        Some((dx, dy))
+    }
+
+    pub fn with_qa(mut self, path: std::path::PathBuf, hold_frames: u32) -> Self {
+        self.qa = Some(super::qa::Qa::new(path, hold_frames));
+        self
+    }
+
+    fn set_toast(&mut self, msg: impl Into<String>, ok: bool) {
+        self.toast = Some((msg.into(), Instant::now(), ok));
+    }
+
+    fn send_cmd(&self, c: Command) {
+        if let Some(tx) = &self.cmd {
+            let _ = tx.send(c);
+        }
+    }
+
+    /// QA capture: after a few real samples, open the busiest groups and the top alert, then screenshot.
+    fn drive_qa(&mut self, ctx: &egui::Context, f: &Arc<Frame>) {
+        let Some(qa) = self.qa.as_mut() else { return };
+        let ptr = Arc::as_ptr(f) as usize;
+        if ptr != qa.last_frame {
+            qa.last_frame = ptr;
+            qa.frames_seen += 1;
+        }
+        if !qa.prepared && qa.frames_seen >= 4 {
+            qa.prepared = true;
+            let mut order: Vec<usize> = (0..f.groups.len()).collect();
+            order.sort_by(|&a, &b| f.groups[b].cpu_avg_10m.total_cmp(&f.groups[a].cpu_avg_10m));
+            for &g in order.iter().take(2) {
+                self.expanded.insert(f.groups[g].key);
+            }
+            if let Some(a) = f.alerts.iter().find(|a| a.severity >= Severity::Warn) {
+                self.expanded.insert(f.groups[a.group].key);
+                if let Some(p) = a.proc_ {
+                    self.selected = Some(Sel::Proc(f.procs[p].pid, f.procs[p].create_time));
+                }
+            }
+            self.expanded_gen += 1;
+        } else if qa.prepared && !qa.requested && qa.frames_seen >= qa.hold_frames.max(5) {
+            qa.requested = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+        }
+        if let Some(result) = qa.take_screenshot_event(ctx) {
+            if let Err(e) = result {
+                let _ = std::fs::write(qa.path.with_extension("err.txt"), e.to_string());
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        if qa.requested {
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
+    }
+}
+
+impl eframe::App for HogApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        theme::bg().to_normalized_gamma_f32()
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if self.qa.is_none() {
+            self.current_settings().save();
+        }
+        // Drop sender first so the sampler exits its recv_timeout immediately, then join with a
+        // 2-second cap so a stalled PDH query can never leave the headless process holding the mutex.
+        self.cmd.take();
+        if let Some(h) = self.sampler_thread.take() {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !h.is_finished() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            if h.is_finished() {
+                let _ = h.join();
+            }
+        }
+    }
+
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Track window size & minimized state for persistence and background CPU savings.
+        let min_now = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        if min_now != self.minimized {
+            self.minimized = min_now;
+            self.send_cmd(Command::SetMinimized(min_now));
+        }
+        if !min_now {
+            let rect = ctx.content_rect();
+            if rect.width() >= 720.0 && rect.height() >= 520.0 {
+                self.last_window_size = [rect.width(), rect.height()];
+            }
+        }
+
+        // Drain async kill results (allow one refresh even if paused so ended rows vanish).
+        while let Ok(rep) = self.kill_rx.try_recv() {
+            self.set_toast(rep.summary(), rep.is_ok());
+            self.force_refresh = true;
+        }
+
+        // Freeze frame swaps while paused, while a kill modal is open, or while a right-click context
+        // menu is open (prevents 1 Hz CPU re-sorting from dismissing open menus or shifting targets).
+        if (!self.paused || self.force_refresh)
+            && !self.menu_open_last_frame
+            && self.kill.is_none()
+            && let Some(f) = self.slot.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        {
+            let changed = self.frame.as_ref().is_none_or(|cur| !Arc::ptr_eq(cur, &f));
+            if changed {
+                if self.expanded.len() > 256 {
+                    let live: HashSet<u64> = f.groups.iter().map(|g| g.key).collect();
+                    self.expanded.retain(|k| live.contains(k));
+                    self.expanded_gen += 1;
+                }
+                self.frame = Some(f);
+                self.force_refresh = false;
+            }
+        }
+        self.menu_open_last_frame = false;
+
+        let Some(f) = self.frame.clone() else {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.centered_and_justified(|ui| {
+                    ui.label(RichText::new("Taking the first samples…").color(theme::text2()))
+                });
+            });
+            return;
+        };
+
+        self.ensure_rows(&f);
+        self.shortcuts(ctx, &f);
+        self.drive_qa(ctx, &f);
+        let oled_offset = self.apply_oled_shift(ctx);
+        self.header(ctx, &f, oled_offset);
+        self.cards(ctx, &f);
+        self.attention(ctx, &f);
+        self.detail(ctx, &f);
+        self.table(ctx, &f);
+        self.kill_modal(ctx, &f);
+        self.toast_overlay(ctx);
+
+        if let Some((_, at, _)) = &self.toast {
+            let left = Duration::from_secs(5).saturating_sub(at.elapsed());
+            if left.is_zero() {
+                self.toast = None;
+            } else {
+                ctx.request_repaint_after(left);
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------------------------
+// Keyboard navigation & shortcuts
+// ------------------------------------------------------------------------------------------------
+impl HogApp {
+    fn filter_id() -> Id {
+        Id::new("hogwatch-filter-box")
+    }
+
+    fn shortcuts(&mut self, ctx: &egui::Context, f: &Frame) {
+        let filter_id = Self::filter_id();
+        let filter_focused = ctx.memory(|m| m.has_focus(filter_id));
+        let wants_kb = ctx.wants_keyboard_input();
+
+        let mut cmd_f = false;
+        let mut cmd_t = false;
+        let mut esc = false;
+        let mut down = false;
+        let mut up = false;
+        let mut right = false;
+        let mut left = false;
+        let mut enter = false;
+        let mut delete = false;
+        let mut shift = false;
+        let mut space = false;
+
+        ctx.input(|i| {
+            cmd_f = i.modifiers.command && i.key_pressed(Key::F);
+            cmd_t = i.modifiers.command && i.key_pressed(Key::T);
+            esc = i.key_pressed(Key::Escape);
+            shift = i.modifiers.shift;
+            if !wants_kb && self.kill.is_none() {
+                down = i.key_pressed(Key::ArrowDown);
+                up = i.key_pressed(Key::ArrowUp);
+                right = i.key_pressed(Key::ArrowRight);
+                left = i.key_pressed(Key::ArrowLeft);
+                enter = i.key_pressed(Key::Enter);
+                delete = i.key_pressed(Key::Delete);
+                space = i.key_pressed(Key::Space);
+            }
+        });
+
+        if cmd_f {
+            self.focus_filter = true;
+        }
+        if cmd_t {
+            let next_id = self.themes.next_after(&self.active_theme.id).id.clone();
+            self.select_theme(ctx, &next_id);
+        }
+
+        // Escape precedence: (1) close kill modal -> (2) clear/blur filter -> (3) close detail/selection.
+        if esc {
+            if self.kill.is_some() {
+                self.kill = None;
+            } else if filter_focused || !self.filter.is_empty() {
+                if !self.filter.is_empty() {
+                    self.filter.clear();
+                    self.filter_gen += 1;
+                }
+                if filter_focused {
+                    ctx.memory_mut(|m| m.surrender_focus(filter_id));
+                }
+            } else if self.selected.is_some() {
+                self.selected = None;
+            }
+            return;
+        }
+
+        if space {
+            self.paused = !self.paused;
+            self.paused_at = self.paused.then(fmt::local_hms);
+            self.send_cmd(Command::SetPaused(self.paused));
+            return;
+        }
+
+        if (down || up) && !self.rows.is_empty() {
+            let cur = self
+                .selected
+                .and_then(|s| self.rows.iter().position(|&r| is_sel(f, r, s)));
+            let next = match (cur, down) {
+                (Some(i), true) => (i + 1).min(self.rows.len() - 1),
+                (Some(i), false) => i.saturating_sub(1),
+                (None, true) => 0,
+                (None, false) => self.rows.len() - 1,
+            };
+            if let Some(sel) = row_to_sel(f, self.rows[next]) {
+                self.selected = Some(sel);
+                self.scroll_to = Some(sel);
+            }
+        } else if right || enter {
+            if let Some(sel) = self.selected
+                && let Some(ri) = self.rows.iter().position(|&r| is_sel(f, r, sel))
+                && let Row::Group(gi) = self.rows[ri]
+            {
+                let k = f.groups[gi].key;
+                if self.expanded.insert(k) {
+                    self.expanded_gen += 1;
+                } else if ri + 1 < self.rows.len()
+                    && let Some(child_sel) = row_to_sel(f, self.rows[ri + 1])
+                {
+                    self.selected = Some(child_sel);
+                    self.scroll_to = Some(child_sel);
+                }
+            }
+        } else if left {
+            if let Some(sel) = self.selected
+                && let Some(ri) = self.rows.iter().position(|&r| is_sel(f, r, sel))
+            {
+                match self.rows[ri] {
+                    Row::Group(gi) => {
+                        if self.expanded.remove(&f.groups[gi].key) {
+                            self.expanded_gen += 1;
+                        }
+                    }
+                    Row::Proc { idx, .. } => {
+                        let gk = f.groups[f.procs[idx].group].key;
+                        self.selected = Some(Sel::Group(gk));
+                        self.scroll_to = Some(Sel::Group(gk));
+                    }
+                    Row::Unattributed => {}
+                }
+            }
+        } else if delete && let Some(sel) = self.selected {
+            match sel {
+                Sel::Proc(pid, ct) => {
+                    if let Some(idx) = f
+                        .procs
+                        .iter()
+                        .position(|p| p.pid == pid && p.create_time == ct)
+                    {
+                        if can_kill(&f.procs[idx]) {
+                            self.kill = Some(kill_plan_proc(f, idx, shift));
+                        } else {
+                            self.set_toast(cannot_kill_reason(&f.procs[idx]), false);
+                        }
+                    }
+                }
+                Sel::Group(k) => {
+                    if let Some(gi) = f.groups.iter().position(|g| g.key == k) {
+                        let plan = kill_plan_group(f, gi, false);
+                        if plan.targets.is_empty() {
+                            self.set_toast("Protected group (no killable processes)", false);
+                        } else {
+                            self.kill = Some(plan);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // --------------------------------------------------------------------------------------------
+    // Header
+    // --------------------------------------------------------------------------------------------
+    fn header(&mut self, ctx: &egui::Context, f: &Frame, oled_offset: Option<(u8, u8)>) {
+        let mut picked_theme: Option<String> = None;
+        egui::TopBottomPanel::top("header")
+            .exact_height(46.0)
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(theme::panel()).inner_margin(Margin::symmetric(16, 0)))
+            .show(ctx, |ui| {
+                let width = ui.available_width();
+                ui.horizontal_centered(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
+                    draw_logo(ui.painter(), r);
+                    ui.label(RichText::new("hogwatch").font(theme::semibold(16.0)).color(theme::text()));
+                    ui.add_space(6.0);
+                    if self.paused {
+                        let badge = match &self.paused_at {
+                            Some(t) => format!("PAUSED · {t}"),
+                            None => "PAUSED".into(),
+                        };
+                        let (br, _) = ui.allocate_exact_size(vec2(108.0, 22.0), Sense::hover());
+                        widgets::chip(ui.painter(), pos2(br.left(), br.center().y), &badge, theme::warn());
+                    } else if width >= 1180.0 {
+                        let m = &f.mem;
+                        ui.label(
+                            RichText::new(format!(
+                                "{} processes · {} threads · {} {}",
+                                fmt::thousands(m.processes as u64),
+                                fmt::thousands(m.threads as u64),
+                                fmt::thousands(m.handles as u64), fmt::HANDLE_UNIT
+                            ))
+                            .color(theme::text3())
+                            .size(12.0),
+                        );
+                    }
+
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        let pin = ui.add(egui::Button::selectable(self.on_top, "Pin")).on_hover_text("Keep this window above others");
+                        if pin.clicked() {
+                            self.on_top = !self.on_top;
+                            let lvl = if self.on_top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal };
+                            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(lvl));
+                        }
+                        let theme_label = if oled_offset.is_some() {
+                            if width >= 920.0 {
+                                format!("{} · shift", self.active_theme.name)
+                            } else {
+                                self.active_theme.name.clone()
+                            }
+                        } else if width >= 1020.0 {
+                            format!("Theme: {}", self.active_theme.name)
+                        } else {
+                            self.active_theme.name.clone()
+                        };
+                        let theme_tip = if let Some((dx, dy)) = oled_offset {
+                            format!(
+                                "Active theme: {} (Ctrl+T to cycle)\nOLED burn-in pixel shift active: offset ({dx}, {dy}) px every {}s.\nCustom themes: %LOCALAPPDATA%\\hogwatch\\themes\\*.ini",
+                                self.active_theme.name, self.active_theme.shift_interval_secs
+                            )
+                        } else {
+                            format!(
+                                "Active theme: {} (Ctrl+T to cycle)\nCustom themes: %LOCALAPPDATA%\\hogwatch\\themes\\*.ini",
+                                self.active_theme.name
+                            )
+                        };
+                        let mb = ui.menu_button(theme_label, |ui| {
+                            ui.set_min_width(180.0);
+                            for t in self.themes.all() {
+                                let is_cur = t.id == self.active_theme.id;
+                                let suffix = if t.oled_shift {
+                                    "  [OLED]"
+                                } else if t.light {
+                                    "  [Light]"
+                                } else {
+                                    ""
+                                };
+                                let lbl = format!("{}{suffix}", t.name);
+                                if ui
+                                    .add(egui::Button::selectable(is_cur, lbl))
+                                    .on_hover_text(&t.description)
+                                    .clicked()
+                                {
+                                    picked_theme = Some(t.id.clone());
+                                    ui.close();
+                                }
+                            }
+                        });
+                        mb.response.on_hover_text(theme_tip);
+                        let compact = ui
+                            .add(egui::Button::selectable(self.compact_cards, "Compact"))
+                            .on_hover_text("Use compact telemetry bar to maximize process table height");
+                        if compact.clicked() {
+                            self.compact_cards = !self.compact_cards;
+                        }
+                        let pause = ui
+                            .add(egui::Button::selectable(self.paused, if self.paused { "Resume" } else { "Pause" }))
+                            .on_hover_text("Pause/resume live UI updates (Space)");
+                        if pause.clicked() {
+                            self.paused = !self.paused;
+                            self.paused_at = self.paused.then(fmt::local_hms);
+                            self.send_cmd(Command::SetPaused(self.paused));
+                        }
+                        ui.add_space(4.0);
+                        for &(secs, label) in INTERVALS.iter().rev() {
+                            let on = (self.interval - secs).abs() < 1e-3;
+                            if ui.add(egui::Button::selectable(on, label)).on_hover_text("Sample interval").clicked() && !on {
+                                self.interval = secs;
+                                self.send_cmd(Command::SetInterval(Duration::from_secs_f32(secs)));
+                            }
+                        }
+                        ui.add_space(8.0);
+                        let own = if width >= 960.0 {
+                            format!(
+                                "self {} · {} · {:.1} ms",
+                                fmt::cpu_pct(f.self_cpu, f.logical_cpus),
+                                fmt::bytes(f.self_mem),
+                                f.sample_cost.as_secs_f32() * 1000.0
+                            )
+                        } else {
+                            format!("self {} · {}", fmt::cpu_pct(f.self_cpu, f.logical_cpus), fmt::bytes(f.self_mem))
+                        };
+                        ui.label(RichText::new(own).color(theme::text3()).size(11.5)).on_hover_text(format!(
+                            "hogwatch's own CPU (10-min avg) and private RAM.\nLast sample: {:.1} ms total (snapshot {:.1} ms, GPU counters {:.1} ms, hung-window scan {:.1} ms).",
+                            f.sample_cost.as_secs_f32() * 1000.0,
+                            f.snap_cost.as_secs_f32() * 1000.0,
+                            f.gpu_cost.as_secs_f32() * 1000.0,
+                            f.hung_cost.as_secs_f32() * 1000.0
+                        ));
+                    });
+                });
+            });
+        if let Some(id) = picked_theme {
+            self.select_theme(ctx, &id);
+        }
+    }
+
+    // --------------------------------------------------------------------------------------------
+    // Cards (full 4-across / 2×2 or automatic compact 40 px bar when viewport height is tight)
+    // --------------------------------------------------------------------------------------------
+    fn cards(&mut self, ctx: &egui::Context, f: &Frame) {
+        let vp_h = ctx.content_rect().height();
+        let compact = self.compact_cards || vp_h < 740.0;
+        let m = &f.mem;
+        let used = m.phys_total.saturating_sub(m.phys_avail);
+        let busy_cores = f.cpu * f.logical_cpus as f32;
+        let gpu_ok = f.gpu.available;
+
+        egui::TopBottomPanel::top("cards")
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(theme::bg()).inner_margin(Margin {
+                left: 16,
+                right: 16,
+                top: if compact { 8 } else { 12 },
+                bottom: 4,
+            }))
+            .show(ctx, |ui| {
+                let gap = 10.0;
+                if compact {
+                    let w = ((ui.available_width() - gap * 3.0) / 4.0)
+                        .floor()
+                        .max(120.0);
+                    let items = [
+                        (
+                            "CPU",
+                            format!("{:.1}%", f.cpu * 100.0),
+                            f.cpu,
+                            theme::cpu(),
+                            format!("{busy_cores:.1} of {} threads busy", f.logical_cpus),
+                        ),
+                        (
+                            "MEM",
+                            fmt::bytes(used),
+                            used as f32 / m.phys_total.max(1) as f32,
+                            theme::ram(),
+                            format!(
+                                "of {} · commit {} / {}",
+                                fmt::bytes(m.phys_total),
+                                fmt::bytes(m.commit_total),
+                                fmt::bytes(m.commit_limit)
+                            ),
+                        ),
+                        (
+                            "GPU",
+                            if gpu_ok {
+                                format!("{:.0}%", f.gpu.util)
+                            } else {
+                                "n/a".into()
+                            },
+                            f.gpu.util / 100.0,
+                            theme::gpu(),
+                            if gpu_ok {
+                                f.gpu.adapter_name.clone()
+                            } else {
+                                "GPU counters unavailable".into()
+                            },
+                        ),
+                        (
+                            "VRAM",
+                            if gpu_ok {
+                                fmt::bytes(f.gpu.vram_used)
+                            } else {
+                                "n/a".into()
+                            },
+                            f.gpu.vram_used as f32 / f.gpu.vram_total.max(1) as f32,
+                            theme::vram(),
+                            if gpu_ok {
+                                format!("of {} dedicated", fmt::bytes(f.gpu.vram_total))
+                            } else {
+                                String::new()
+                            },
+                        ),
+                    ];
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        for (lbl, val, frac, col, tip) in items {
+                            let (rect, resp) =
+                                ui.allocate_exact_size(vec2(w, 38.0), Sense::hover());
+                            let p = ui.painter_at(rect);
+                            p.rect_filled(rect, CornerRadius::same(8), theme::card());
+                            p.rect_stroke(
+                                rect,
+                                CornerRadius::same(8),
+                                Stroke::new(1.0_f32, theme::border()),
+                                StrokeKind::Inside,
+                            );
+                            p.circle_filled(pos2(rect.left() + 12.0, rect.top() + 14.0), 3.0, col);
+                            p.text(
+                                pos2(rect.left() + 20.0, rect.top() + 14.0),
+                                Align2::LEFT_CENTER,
+                                lbl,
+                                theme::semibold(11.0),
+                                theme::text3(),
+                            );
+                            p.text(
+                                pos2(rect.right() - 10.0, rect.top() + 14.0),
+                                Align2::RIGHT_CENTER,
+                                val,
+                                theme::semibold(14.5),
+                                theme::text(),
+                            );
+                            widgets::meter(
+                                &p,
+                                Rect::from_min_max(
+                                    pos2(rect.left() + 10.0, rect.bottom() - 9.0),
+                                    pos2(rect.right() - 10.0, rect.bottom() - 5.0),
+                                ),
+                                frac,
+                                col,
+                            );
+                            if !tip.is_empty() {
+                                resp.on_hover_text(tip);
+                            }
+                        }
+                    });
+                    return;
+                }
+
+                let per_row = if ui.available_width() >= 900.0 { 4 } else { 2 };
+                let w =
+                    ((ui.available_width() - gap * (per_row - 1) as f32) / per_row as f32).floor();
+                let h = 104.0;
+                let specs = [
+                    CardSpec {
+                        label: "CPU",
+                        value: format!("{:.1}%", f.cpu * 100.0),
+                        sub: format!("{busy_cores:.1} of {} threads busy", f.logical_cpus),
+                        color: theme::cpu(),
+                        hist: &f.history.cpu,
+                        cores: Some(&f.per_core),
+                    },
+                    CardSpec {
+                        label: "MEMORY",
+                        value: fmt::bytes(used),
+                        sub: format!(
+                            "of {} · commit {} / {}",
+                            fmt::bytes(m.phys_total),
+                            fmt::bytes(m.commit_total),
+                            fmt::bytes(m.commit_limit)
+                        ),
+                        color: theme::ram(),
+                        hist: &f.history.ram,
+                        cores: None,
+                    },
+                    CardSpec {
+                        label: "GPU",
+                        value: if gpu_ok {
+                            format!("{:.0}%", f.gpu.util)
+                        } else {
+                            "n/a".into()
+                        },
+                        sub: if gpu_ok {
+                            f.gpu.adapter_name.clone()
+                        } else {
+                            "GPU counters unavailable".into()
+                        },
+                        color: theme::gpu(),
+                        hist: &f.history.gpu,
+                        cores: None,
+                    },
+                    CardSpec {
+                        label: "VRAM",
+                        value: if gpu_ok {
+                            fmt::bytes(f.gpu.vram_used)
+                        } else {
+                            "n/a".into()
+                        },
+                        sub: if gpu_ok {
+                            format!("of {} dedicated", fmt::bytes(f.gpu.vram_total))
+                        } else {
+                            String::new()
+                        },
+                        color: theme::vram(),
+                        hist: &f.history.vram,
+                        cores: None,
+                    },
+                ];
+                for row in specs.chunks(per_row) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        for c in row {
+                            card(ui, vec2(w, h), c);
+                        }
+                    });
+                    ui.add_space(if per_row == 2 { gap - 6.0 } else { 0.0 });
+                }
+            });
+    }
+
+    // --------------------------------------------------------------------------------------------
+    // Attention strip (collapsible, scrollable when expanded, inline batch End button)
+    // --------------------------------------------------------------------------------------------
+    fn attention(&mut self, ctx: &egui::Context, f: &Frame) {
+        let shown: Vec<&hogwatch_engine::model::Alert> = f
+            .alerts
+            .iter()
+            .filter(|a| a.severity >= Severity::Warn)
+            .collect();
+        if shown.is_empty() {
+            return;
+        }
+        let crit = shown
+            .iter()
+            .filter(|a| a.severity == Severity::Critical)
+            .count();
+        let warn = shown.len() - crit;
+        let accent = if crit > 0 {
+            theme::crit()
+        } else {
+            theme::warn()
+        };
+        let vp_h = ctx.content_rect().height();
+        let collapsed_cap = if vp_h < 620.0 { 2 } else { 3 };
+
+        egui::TopBottomPanel::top("attention")
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(theme::bg()).inner_margin(Margin {
+                left: 16,
+                right: 16,
+                top: 4,
+                bottom: 4,
+            }))
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(theme::card())
+                    .corner_radius(CornerRadius::same(10))
+                    .stroke(Stroke::new(1.0_f32, alpha(accent, 0.35)))
+                    .inner_margin(Margin {
+                        left: 14,
+                        right: 12,
+                        top: 8,
+                        bottom: 8,
+                    })
+                    .show(ui, |ui| {
+                        // Header row with counts + Show all / Hide toggles.
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Needs attention")
+                                    .font(theme::semibold(13.5))
+                                    .color(theme::text()),
+                            );
+                            if crit > 0 {
+                                let (r, _) =
+                                    ui.allocate_exact_size(vec2(78.0, 20.0), Sense::hover());
+                                widgets::chip(
+                                    ui.painter(),
+                                    pos2(r.left(), r.center().y),
+                                    &format!("{crit} CRITICAL"),
+                                    theme::crit(),
+                                );
+                            }
+                            if warn > 0 {
+                                let txt =
+                                    format!("{warn} WARNING{}", if warn == 1 { "" } else { "S" });
+                                let (r, _) =
+                                    ui.allocate_exact_size(vec2(88.0, 20.0), Sense::hover());
+                                widgets::chip(
+                                    ui.painter(),
+                                    pos2(r.left(), r.center().y),
+                                    &txt,
+                                    theme::warn(),
+                                );
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                let hide_lbl = if self.alerts_collapsed {
+                                    "Show"
+                                } else {
+                                    "Hide"
+                                };
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(hide_lbl)
+                                                .color(theme::text2())
+                                                .size(12.0),
+                                        )
+                                        .frame(false),
+                                    )
+                                    .clicked()
+                                {
+                                    self.alerts_collapsed = !self.alerts_collapsed;
+                                }
+                                if !self.alerts_collapsed && shown.len() > collapsed_cap {
+                                    ui.add_space(8.0);
+                                    let label = if self.alerts_open {
+                                        "Show fewer".to_string()
+                                    } else {
+                                        format!("Show all {}", shown.len())
+                                    };
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new(label).color(theme::cpu()).size(12.0),
+                                            )
+                                            .frame(false),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.alerts_open = !self.alerts_open;
+                                    }
+                                }
+                            });
+                        });
+
+                        if self.alerts_collapsed {
+                            return;
+                        }
+
+                        ui.add_space(4.0);
+                        let line_h = 26.0;
+                        let visible_count = if self.alerts_open {
+                            shown.len()
+                        } else {
+                            shown.len().min(collapsed_cap)
+                        };
+                        let content_h = visible_count as f32 * line_h + 2.0;
+                        let max_scroll_h = if self.alerts_open {
+                            (vp_h * 0.25).clamp(96.0, 210.0).min(content_h)
+                        } else {
+                            content_h
+                        };
+                        let mut clicked_alert: Option<usize> = None;
+                        let mut kill_alert: Option<KillPlan> = None;
+
+                        ScrollArea::vertical()
+                            .id_salt("attention-scroll")
+                            .min_scrolled_height(max_scroll_h)
+                            .max_height(max_scroll_h)
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                for (k, a) in shown.iter().take(visible_count).enumerate() {
+                                    let (row, _) = ui.allocate_exact_size(
+                                        vec2(ui.available_width(), line_h),
+                                        Sense::hover(),
+                                    );
+                                    let g = &f.groups[a.group];
+                                    let can_act = a.proc_.map_or_else(
+                                        || group_killable_counts(f, a.group).1 > 0,
+                                        |i| can_kill(&f.procs[i]),
+                                    );
+                                    let btn_w = if can_act {
+                                        if a.count > 1 { 66.0 } else { 44.0 }
+                                    } else {
+                                        0.0
+                                    };
+                                    let jump_rect = Rect::from_min_max(
+                                        row.min,
+                                        pos2(row.right() - btn_w - 4.0, row.max.y),
+                                    );
+                                    let resp = ui.interact(
+                                        jump_rect,
+                                        Id::new(("alert", k)),
+                                        Sense::click(),
+                                    );
+                                    let p = ui.painter_at(row);
+                                    if resp.hovered() {
+                                        p.rect_filled(
+                                            jump_rect,
+                                            CornerRadius::same(6),
+                                            theme::row_hover(),
+                                        );
+                                    }
+                                    let cy = row.center().y;
+                                    let sc = theme::severity_color(a.severity);
+                                    p.circle_filled(pos2(row.left() + 8.0, cy), 3.5, sc);
+                                    let name: &str =
+                                        a.proc_.map_or(&g.title, |i| &f.procs[i].label);
+                                    let who = if a.count > 1 {
+                                        format!("{}× {name}", a.count)
+                                    } else {
+                                        name.to_string()
+                                    };
+                                    let r1 = widgets::text_elided(
+                                        &p,
+                                        pos2(row.left() + 18.0, cy),
+                                        Align2::LEFT_CENTER,
+                                        &who,
+                                        theme::semibold(12.5),
+                                        theme::text(),
+                                        (row.width() * 0.28).clamp(110.0, 260.0),
+                                    );
+                                    let r2 = widgets::chip(
+                                        &p,
+                                        pos2(r1.right() + 6.0, cy),
+                                        fmt::code_name(a.flag.code),
+                                        sc,
+                                    );
+                                    let right_group_w = if *g.title != *name && row.width() >= 820.0
+                                    {
+                                        190.0
+                                    } else {
+                                        0.0
+                                    };
+                                    let reason_w =
+                                        (jump_rect.right() - right_group_w - r2.right() - 14.0)
+                                            .max(40.0);
+                                    widgets::text_elided(
+                                        &p,
+                                        pos2(r2.right() + 8.0, cy),
+                                        Align2::LEFT_CENTER,
+                                        &a.flag.reason,
+                                        theme::body(12.0),
+                                        theme::text2(),
+                                        reason_w,
+                                    );
+                                    if right_group_w > 0.0 {
+                                        widgets::text_elided(
+                                            &p,
+                                            pos2(jump_rect.right() - 6.0, cy),
+                                            Align2::RIGHT_CENTER,
+                                            &format!("in {}", g.title),
+                                            theme::body(11.5),
+                                            theme::text3(),
+                                            right_group_w - 8.0,
+                                        );
+                                    }
+                                    if resp.clicked() {
+                                        clicked_alert = Some(k);
+                                    }
+                                    if can_act {
+                                        let br = Rect::from_min_max(
+                                            pos2(row.right() - btn_w, row.top() + 3.0),
+                                            pos2(row.right() - 2.0, row.bottom() - 3.0),
+                                        );
+                                        let bresp = ui.interact(
+                                            br,
+                                            Id::new(("alert-kill", k)),
+                                            Sense::click(),
+                                        );
+                                        let bfill = if bresp.hovered() {
+                                            alpha(theme::crit(), 0.30)
+                                        } else {
+                                            alpha(theme::crit(), 0.14)
+                                        };
+                                        p.rect_filled(br, CornerRadius::same(5), bfill);
+                                        p.rect_stroke(
+                                            br,
+                                            CornerRadius::same(5),
+                                            Stroke::new(1.0_f32, alpha(theme::crit(), 0.45)),
+                                            StrokeKind::Inside,
+                                        );
+                                        let blbl = if a.count > 1 {
+                                            format!("End {}", a.count)
+                                        } else {
+                                            "End".into()
+                                        };
+                                        p.text(
+                                            br.center(),
+                                            Align2::CENTER_CENTER,
+                                            blbl,
+                                            theme::semibold(11.0),
+                                            theme::crit(),
+                                        );
+                                        if bresp.clicked() {
+                                            kill_alert = Some(kill_plan_alert(f, a));
+                                        }
+                                    }
+                                }
+                            });
+
+                        if let Some(plan) = kill_alert {
+                            self.kill = Some(plan);
+                        } else if let Some(k) = clicked_alert {
+                            let a = shown[k];
+                            let g = &f.groups[a.group];
+                            let sel = match a.proc_ {
+                                Some(i) => Sel::Proc(f.procs[i].pid, f.procs[i].create_time),
+                                None => Sel::Group(g.key),
+                            };
+                            if self.expanded.insert(g.key) {
+                                self.expanded_gen += 1;
+                            }
+                            self.tab = Tab::All;
+                            if !self.filter.is_empty() {
+                                self.filter.clear();
+                                self.filter_gen += 1;
+                            }
+                            self.selected = Some(sel);
+                            self.scroll_to = Some(sel);
+                        }
+                    });
+            });
+    }
+
+    // --------------------------------------------------------------------------------------------
+    // Table
+    // --------------------------------------------------------------------------------------------
+    fn table(&mut self, ctx: &egui::Context, f: &Arc<Frame>) {
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(theme::bg()).inner_margin(Margin {
+                left: 16,
+                right: 16,
+                top: 6,
+                bottom: 8,
+            }))
+            .show(ctx, |ui| {
+                self.toolbar(ui, f);
+                ui.add_space(6.0);
+                let cols = Columns::new(ui.available_width());
+                self.table_header(ui, &cols);
+                self.ensure_rows(f);
+
+                if self.rows.is_empty() {
+                    ui.centered_and_justified(|ui| {
+                        ui.vertical_centered(|ui| {
+                            let msg = if !self.filter.trim().is_empty() {
+                                format!("No processes match \"{}\"", self.filter.trim())
+                            } else {
+                                match self.tab {
+                                    Tab::Flagged => {
+                                        "No flagged processes — everything looks clean.".into()
+                                    }
+                                    Tab::Kind(OwnerKind::Game) => "No games running.".into(),
+                                    _ => "No groups in this category.".into(),
+                                }
+                            };
+                            ui.label(RichText::new(msg).color(theme::text3()).size(13.5));
+                            if !self.filter.trim().is_empty() && ui.button("Clear filter").clicked()
+                            {
+                                self.filter.clear();
+                                self.filter_gen += 1;
+                            }
+                        });
+                    });
+                    return;
+                }
+
+                let total_h: f32 = self.rows.iter().map(row_h).sum();
+                let mut scroll_target: Option<Rect> = None;
+                let mut clicked: Option<Row> = None;
+                let mut menu_kill: Option<KillPlan> = None;
+                let mut menu_toggle: Option<u64> = None;
+                let mut menu_toast: Option<(String, bool)> = None;
+                let mut any_menu_open = false;
+                let scroll_to = self.scroll_to.take();
+
+                ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show_viewport(ui, |ui, viewport| {
+                        ui.set_height(total_h.max(viewport.height()));
+                        let origin = ui.max_rect().min;
+                        let mut y = 0.0;
+                        for (ri, &row) in self.rows.iter().enumerate() {
+                            let h = row_h(&row);
+                            let rect = Rect::from_min_size(
+                                pos2(origin.x, origin.y + y),
+                                vec2(cols.width, h),
+                            );
+                            if scroll_to.is_some_and(|s| is_sel(f, row, s)) {
+                                scroll_target = Some(rect);
+                            }
+                            if y + h >= viewport.min.y && y <= viewport.max.y {
+                                let resp = ui.interact(
+                                    rect,
+                                    Id::new(("row", row_id(f, row))),
+                                    Sense::click(),
+                                );
+                                let selected = self.selected.is_some_and(|s| is_sel(f, row, s));
+                                paint_row(
+                                    ui,
+                                    rect,
+                                    f,
+                                    row,
+                                    ri,
+                                    &cols,
+                                    &resp,
+                                    selected,
+                                    self.avg_mode,
+                                    self.expanded.contains(&group_key_of(f, row)),
+                                );
+                                if resp.clicked() {
+                                    clicked = Some(row);
+                                }
+                                // Only trigger row tooltips when pointer is over the name/badge area to keep metric columns unobstructed.
+                                let pointer_on_name = resp
+                                    .hover_pos()
+                                    .is_some_and(|pos| pos.x <= rect.left() + cols.name_right);
+                                match row {
+                                    Row::Proc { idx, .. } => {
+                                        let p = &f.procs[idx];
+                                        let resp = if pointer_on_name {
+                                            resp.on_hover_ui(|ui| proc_tooltip(ui, f, p))
+                                        } else {
+                                            resp
+                                        };
+                                        resp.context_menu(|ui| {
+                                            any_menu_open = true;
+                                            match proc_menu(ui, f, idx) {
+                                                Some(MenuRes::Kill(plan)) => menu_kill = Some(plan),
+                                                Some(MenuRes::Toast(m, ok)) => {
+                                                    menu_toast = Some((m, ok))
+                                                }
+                                                None => {}
+                                            }
+                                        });
+                                    }
+                                    Row::Group(g) => {
+                                        let grp = &f.groups[g];
+                                        let resp = if pointer_on_name {
+                                            resp.on_hover_ui(|ui| {
+                                                group_tooltip(ui, f, grp, self.interval)
+                                            })
+                                        } else {
+                                            resp
+                                        };
+                                        let is_open = self.expanded.contains(&grp.key);
+                                        resp.context_menu(|ui| {
+                                            any_menu_open = true;
+                                            match group_menu(ui, f, g, is_open) {
+                                                Some(GroupMenuRes::Toggle) => {
+                                                    menu_toggle = Some(grp.key)
+                                                }
+                                                Some(GroupMenuRes::Kill(plan)) => {
+                                                    menu_kill = Some(plan)
+                                                }
+                                                Some(GroupMenuRes::Toast(m, ok)) => {
+                                                    menu_toast = Some((m, ok))
+                                                }
+                                                None => {}
+                                            }
+                                        });
+                                    }
+                                    Row::Unattributed => {}
+                                }
+                            }
+                            y += h;
+                        }
+                        if let Some(r) = scroll_target {
+                            ui.scroll_to_rect(r, Some(Align::Center));
+                        }
+                    });
+
+                self.menu_open_last_frame = any_menu_open;
+                if let Some((m, ok)) = menu_toast {
+                    self.set_toast(m, ok);
+                }
+                if let Some(k) = menu_toggle {
+                    if !self.expanded.remove(&k) {
+                        self.expanded.insert(k);
+                    }
+                    self.expanded_gen += 1;
+                }
+                if let Some(plan) = menu_kill {
+                    self.kill = Some(plan);
+                }
+                if let Some(row) = clicked {
+                    match row {
+                        Row::Group(g) => {
+                            let k = f.groups[g].key;
+                            if !self.expanded.remove(&k) {
+                                self.expanded.insert(k);
+                            }
+                            self.expanded_gen += 1;
+                            self.selected = Some(Sel::Group(k));
+                        }
+                        Row::Proc { idx, .. } => {
+                            self.selected =
+                                Some(Sel::Proc(f.procs[idx].pid, f.procs[idx].create_time))
+                        }
+                        Row::Unattributed => {}
+                    }
+                }
+            });
+    }
+
+    fn tabs(&mut self, ui: &mut Ui, f: &Frame) {
+        let count = |k: OwnerKind| f.groups.iter().filter(|g| g.kind == k).count();
+        let flagged = f
+            .groups
+            .iter()
+            .filter(|g| g.worst.is_some_and(|s| s >= Severity::Warn))
+            .count();
+        let tabs: [(Tab, String); 7] = [
+            (Tab::All, format!("All  {}", f.groups.len())),
+            (Tab::Flagged, format!("Flagged  {flagged}")),
+            (
+                Tab::Kind(OwnerKind::Agent),
+                format!("Agents  {}", count(OwnerKind::Agent)),
+            ),
+            (
+                Tab::Kind(OwnerKind::Game),
+                format!("Games  {}", count(OwnerKind::Game)),
+            ),
+            (
+                Tab::Kind(OwnerKind::App),
+                format!("Apps  {}", count(OwnerKind::App)),
+            ),
+            (
+                Tab::Kind(OwnerKind::Background),
+                format!("Background  {}", count(OwnerKind::Background)),
+            ),
+            (
+                Tab::Kind(OwnerKind::System),
+                format!(
+                    "{}  {}",
+                    hogwatch_engine::sys::SYSTEM_NAME,
+                    count(OwnerKind::System)
+                ),
+            ),
+        ];
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for (tab, label) in tabs {
+            if ui
+                .add(egui::Button::selectable(self.tab == tab, label))
+                .clicked()
+            {
+                self.tab = tab;
+            }
+        }
+    }
+
+    fn toolbar(&mut self, ui: &mut Ui, f: &Frame) {
+        let one_row = ui.available_width() >= 1140.0;
+        if !one_row {
+            ui.horizontal_wrapped(|ui| self.tabs(ui, f));
+            ui.add_space(4.0);
+        }
+        ui.horizontal(|ui| {
+            if one_row {
+                self.tabs(ui, f);
+            }
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for (on, label, tip) in [
+                    (true, "10-min avg", "CPU column shows the 10-minute average"),
+                    (false, "Now", "CPU column shows the last sample"),
+                ] {
+                    if ui
+                        .add(egui::Button::selectable(self.avg_mode == on, label))
+                        .on_hover_text(tip)
+                        .clicked()
+                    {
+                        self.avg_mode = on;
+                    }
+                }
+                ui.label(RichText::new("CPU").color(theme::text3()).size(12.0));
+                ui.add_space(8.0);
+                if !self.filter.is_empty() {
+                    if ui
+                        .add(egui::Button::new("×"))
+                        .on_hover_text("Clear filter (Esc)")
+                        .clicked()
+                    {
+                        self.filter.clear();
+                        self.filter_gen += 1;
+                    }
+                    let matched = self
+                        .rows
+                        .iter()
+                        .filter(|r| matches!(r, Row::Group(_)))
+                        .count();
+                    ui.label(
+                        RichText::new(format!("{matched}/{}", f.groups.len()))
+                            .color(theme::text3())
+                            .size(11.5),
+                    );
+                }
+                let te = ui.add(
+                    egui::TextEdit::singleline(&mut self.filter)
+                        .id(Self::filter_id())
+                        .hint_text("Filter name, flag, path, PID  (Ctrl+F)")
+                        .desired_width(if one_row { 268.0 } else { 252.0 }),
+                );
+                if te.changed() {
+                    self.filter_gen += 1;
+                }
+                if std::mem::take(&mut self.focus_filter) {
+                    te.request_focus();
+                }
+            });
+        });
+    }
+
+    fn table_header(&mut self, ui: &mut Ui, cols: &Columns) {
+        let (rect, _) = ui.allocate_exact_size(vec2(cols.width, 26.0), Sense::hover());
+        let p = ui.painter();
+        p.line_segment(
+            [rect.left_bottom(), rect.right_bottom()],
+            Stroke::new(1.0_f32, theme::border()),
+        );
+        let cy = rect.center().y;
+        let mut head =
+            |key: Option<SortKey>, x_left: f32, x_right: f32, label: &str, right: bool| {
+                let r = Rect::from_x_y_ranges(x_left..=x_right, rect.y_range());
+                let active = key == Some(self.sort);
+                let resp = key.map(|_| ui.interact(r, Id::new(("head", label)), Sense::click()));
+                let hovered = resp.as_ref().is_some_and(|r| r.hovered());
+                let col = if active {
+                    theme::text()
+                } else if hovered {
+                    theme::text2()
+                } else {
+                    theme::text3()
+                };
+                let text = if active {
+                    format!("{label} {}", if self.desc { "↓" } else { "↑" })
+                } else {
+                    label.to_string()
+                };
+                let (pos, anchor) = if right {
+                    (pos2(x_right - 12.0, cy), Align2::RIGHT_CENTER)
+                } else {
+                    (pos2(x_left, cy), Align2::LEFT_CENTER)
+                };
+                ui.painter()
+                    .text(pos, anchor, text, theme::semibold(11.5), col);
+                if let (Some(k), Some(resp)) = (key, resp)
+                    && resp.clicked()
+                {
+                    if self.sort == k {
+                        self.desc = !self.desc;
+                    } else {
+                        self.sort = k;
+                        self.desc = k != SortKey::Name;
+                    }
+                }
+            };
+        let cpu_label = if self.avg_mode { "CPU (10m)" } else { "CPU" };
+        head(
+            Some(SortKey::Name),
+            rect.left() + 16.0,
+            cols.name_right,
+            "NAME",
+            false,
+        );
+        head(Some(SortKey::Cpu), cols.cpu.0, cols.cpu.1, cpu_label, true);
+        head(Some(SortKey::Mem), cols.mem.0, cols.mem.1, "MEMORY", true);
+        head(Some(SortKey::Gpu), cols.gpu.0, cols.gpu.1, "GPU", true);
+        if let Some(v) = cols.vram {
+            head(Some(SortKey::Vram), v.0, v.1, "VRAM", true);
+        }
+        if let Some(t) = cols.trend {
+            let win = fmt::spark_window(HISTORY, self.interval).to_ascii_uppercase();
+            head(None, t.0, t.1, &format!("CPU · {win}"), true);
+        }
+    }
+
+    /// Cached visible rows in display order: rebuilt only when the frame or view controls change.
+    fn ensure_rows(&mut self, f: &Arc<Frame>) {
+        let key = RowCacheKey {
+            frame_seq: f.seq,
+            sort: self.sort,
+            desc: self.desc,
+            avg_mode: self.avg_mode,
+            tab: self.tab,
+            filter_gen: self.filter_gen,
+            expanded_gen: self.expanded_gen,
+        };
+        if self.row_cache == Some(key) {
+            return;
+        }
+        self.row_cache = Some(key);
+        self.rows.clear();
+
+        let q = self.filter.trim();
+        let filtering = !q.is_empty();
+        let q_pid: Option<u32> = q.parse().ok();
+        let proc_matches: Vec<bool> = if filtering {
+            f.procs
+                .iter()
+                .map(|p| {
+                    q_pid == Some(p.pid)
+                        || fmt::contains_ci(&p.label, q)
+                        || fmt::contains_ci(&p.image, q)
+                        || p.cmdline.as_deref().is_some_and(|c| fmt::contains_ci(c, q))
+                        || p.exe.as_deref().is_some_and(|e| fmt::contains_ci(e, q))
+                        || p.flags.iter().any(|fl| {
+                            fmt::contains_ci(fmt::code_name(fl.code), q)
+                                || fmt::contains_ci(&fl.reason, q)
+                        })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let group_meta_matches = |g: &Group| -> bool {
+            fmt::contains_ci(&g.title, q)
+                || fmt::contains_ci(&g.subtitle, q)
+                || g.flags.iter().any(|fl| {
+                    fmt::contains_ci(fmt::code_name(fl.code), q) || fmt::contains_ci(&fl.reason, q)
+                })
+        };
+
+        let gval = |g: &Group| -> f32 {
+            match self.sort {
+                SortKey::Cpu if self.avg_mode => g.cpu_avg_10m,
+                SortKey::Cpu => g.cpu,
+                SortKey::Mem => g.mem as f32,
+                SortKey::Gpu => g.gpu.unwrap_or(-1.0),
+                SortKey::Vram => g.vram as f32,
+                SortKey::Name => 0.0,
+            }
+        };
+        let mut order: Vec<usize> = (0..f.groups.len())
+            .filter(|&gi| {
+                let g = &f.groups[gi];
+                let tab_ok = match self.tab {
+                    Tab::All => true,
+                    Tab::Flagged => g.worst.is_some_and(|s| s >= Severity::Warn),
+                    Tab::Kind(k) => g.kind == k,
+                };
+                tab_ok
+                    && (!filtering
+                        || group_meta_matches(g)
+                        || g.members.iter().any(|&m| proc_matches[m]))
+            })
+            .collect();
+        let desc = self.desc;
+        let sort = self.sort;
+        order.sort_by(|&a, &b| {
+            let (ga, gb) = (&f.groups[a], &f.groups[b]);
+            let o = if sort == SortKey::Name {
+                fmt::cmp_ci(&ga.title, &gb.title)
+            } else {
+                gval(ga).total_cmp(&gval(gb))
+            };
+            let o = if desc { o.reverse() } else { o };
+            o.then_with(|| fmt::cmp_ci(&ga.title, &gb.title))
+        });
+
+        let pval = |p: &Proc| -> f32 {
+            match sort {
+                SortKey::Cpu if self.avg_mode => p.cpu_avg_10m,
+                SortKey::Cpu | SortKey::Name => p.cpu,
+                SortKey::Mem => p.mem as f32,
+                SortKey::Gpu => p.gpu.unwrap_or(-1.0),
+                SortKey::Vram => p.vram.unwrap_or(0) as f32,
+            }
+        };
+        for gi in order {
+            self.rows.push(Row::Group(gi));
+            let g = &f.groups[gi];
+            let g_meta = filtering && group_meta_matches(g);
+            let open = self.expanded.contains(&g.key) || (filtering && !g_meta);
+            if !open {
+                continue;
+            }
+            let shown: Vec<usize> = if filtering && !g_meta {
+                g.members
+                    .iter()
+                    .copied()
+                    .filter(|&m| proc_matches[m])
+                    .collect()
+            } else {
+                g.members.clone()
+            };
+            let mut sub: HashMap<usize, f32> =
+                shown.iter().map(|&m| (m, pval(&f.procs[m]))).collect();
+            if sort != SortKey::Name {
+                for &m in &shown {
+                    let v = pval(&f.procs[m]);
+                    let mut cur = f.procs[m].tree_parent;
+                    let mut guard = 0;
+                    while let Some(pi) = cur {
+                        if let Some(s) = sub.get_mut(&pi) {
+                            *s += v;
+                        }
+                        cur = f.procs[pi].tree_parent;
+                        guard += 1;
+                        if guard > 64 {
+                            break;
+                        }
+                    }
+                }
+            }
+            let mut roots: Vec<usize> = Vec::new();
+            let mut children: HashMap<usize, Vec<usize>> = HashMap::new();
+            for &m in &shown {
+                match f.procs[m].tree_parent.filter(|p| sub.contains_key(p)) {
+                    Some(p) => children.entry(p).or_default().push(m),
+                    None => roots.push(m),
+                }
+            }
+            let sort_ids = |v: &mut Vec<usize>| {
+                v.sort_by(|&a, &b| {
+                    let o = if sort == SortKey::Name {
+                        fmt::cmp_ci(&f.procs[a].label, &f.procs[b].label)
+                    } else {
+                        sub[&a].total_cmp(&sub[&b])
+                    };
+                    let o = if desc { o.reverse() } else { o };
+                    o.then_with(|| fmt::cmp_ci(&f.procs[a].label, &f.procs[b].label))
+                        .then(f.procs[a].pid.cmp(&f.procs[b].pid))
+                });
+            };
+            sort_ids(&mut roots);
+            for v in children.values_mut() {
+                sort_ids(v);
+            }
+            let mut stack: Vec<(usize, u8)> = roots.into_iter().rev().map(|r| (r, 0)).collect();
+            while let Some((idx, depth)) = stack.pop() {
+                self.rows.push(Row::Proc { idx, depth });
+                if let Some(kids) = children.get(&idx) {
+                    stack.extend(
+                        kids.iter()
+                            .rev()
+                            .map(|&k| (k, depth.saturating_add(1).min(12))),
+                    );
+                }
+            }
+            if g.kind == OwnerKind::System
+                && g.title.as_ref() == hogwatch_engine::sys::SYSTEM_NAME
+                && !filtering
+                && f.unattributed > 0.01
+            {
+                self.rows.push(Row::Unattributed);
+            }
+        }
+    }
+
+    // --------------------------------------------------------------------------------------------
+    // Detail panel (proportional height, close button, zero sparkline overlap, clickable links)
+    // --------------------------------------------------------------------------------------------
+    fn detail(&mut self, ctx: &egui::Context, f: &Frame) {
+        let Some(sel) = self.selected else { return };
+        let target = match sel {
+            Sel::Proc(pid, ct) => f
+                .procs
+                .iter()
+                .position(|p| p.pid == pid && p.create_time == ct)
+                .map(Ok),
+            Sel::Group(k) => f.groups.iter().position(|g| g.key == k).map(Err),
+        };
+        let vp = ctx.content_rect();
+        let max_h = if vp.width() >= 1032.0 { 206.0 } else { 228.0 };
+        let detail_h = (vp.height() * 0.31).clamp(138.0, max_h);
+        let mut close_detail = false;
+        let mut action: Option<DetailAction> = None;
+
+        egui::TopBottomPanel::bottom("detail")
+            .exact_height(detail_h)
+            .show_separator_line(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::panel())
+                    .inner_margin(Margin {
+                        left: 18,
+                        right: 18,
+                        top: 10,
+                        bottom: 10,
+                    }),
+            )
+            .show(ctx, |ui| {
+                let r = ui.max_rect();
+                ui.painter().line_segment(
+                    [
+                        pos2(r.left() - 18.0, r.top() - 10.0),
+                        pos2(r.right() + 18.0, r.top() - 10.0),
+                    ],
+                    Stroke::new(1.0_f32, theme::border()),
+                );
+                match target {
+                    None => {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("That process has exited.").color(theme::text3()),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                if ui
+                                    .button("×")
+                                    .on_hover_text("Close detail panel (Esc)")
+                                    .clicked()
+                                {
+                                    close_detail = true;
+                                }
+                            });
+                        });
+                    }
+                    Some(Ok(i)) => {
+                        action = proc_detail(ui, f, i, &mut close_detail);
+                    }
+                    Some(Err(g)) => {
+                        action = group_detail(ui, f, g, self.interval, &mut close_detail);
+                    }
+                }
+            });
+
+        if close_detail {
+            self.selected = None;
+        }
+        if let Some(act) = action {
+            match act {
+                DetailAction::Kill(plan) => self.kill = Some(plan),
+                DetailAction::Select(s, expand_key) => {
+                    if let Some(k) = expand_key
+                        && self.expanded.insert(k)
+                    {
+                        self.expanded_gen += 1;
+                    }
+                    self.selected = Some(s);
+                    self.scroll_to = Some(s);
+                }
+                DetailAction::Toast(msg, ok) => self.set_toast(msg, ok),
+            }
+        }
+    }
+
+    // --------------------------------------------------------------------------------------------
+    // Kill confirmation modal (async execution, orphan-children warning, full target list)
+    // --------------------------------------------------------------------------------------------
+    fn kill_modal(&mut self, ctx: &egui::Context, f: &Frame) {
+        let Some(plan) = &self.kill else { return };
+        let mut close = false;
+        let mut confirm = false;
+        let mut switch_to_tree: Option<(u32, i64)> = None;
+
+        let resp = egui::Modal::new(Id::new("kill-modal"))
+            .backdrop_color(Color32::from_black_alpha(150))
+            .frame(egui::Frame::new().fill(theme::card()).corner_radius(12).inner_margin(22).stroke(Stroke::new(1.0_f32, theme::border())))
+            .show(ctx, |ui| {
+                ui.set_width(460.0);
+                ui.label(RichText::new(&plan.title).font(theme::semibold(16.0)).color(theme::text()));
+                ui.add_space(6.0);
+                let n = plan.targets.len();
+                ui.label(
+                    RichText::new(format!(
+                        "This force-ends {n} process{}. Unsaved work in them is lost; an agent session's command will fail.",
+                        if n == 1 { "" } else { "es" }
+                    ))
+                    .color(theme::text2()),
+                );
+                let foreign: Vec<&str> = {
+                    let mut v: Vec<&str> = plan.targets.iter().filter_map(|t| t.other_group.as_deref()).collect();
+                    v.sort_unstable();
+                    v.dedup();
+                    v
+                };
+                if !foreign.is_empty() {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(format!("Includes processes from other groups: {}", foreign.join(", "))).color(theme::warn()));
+                }
+                if plan.orphan_children > 0
+                    && let Some(anchor) = plan.single_anchor
+                {
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "Warning: {} live child process{} will be left orphaned.",
+                                plan.orphan_children,
+                                if plan.orphan_children == 1 { "" } else { "es" }
+                            ))
+                            .color(theme::warn()),
+                        );
+                        if ui.small_button(format!("Include children ({})", plan.orphan_children + 1)).clicked() {
+                            switch_to_tree = Some(anchor);
+                        }
+                    });
+                }
+                ui.add_space(6.0);
+                ScrollArea::vertical().max_height(220.0).auto_shrink([false, true]).show(ui, |ui| {
+                    for t in plan.targets.iter().rev() {
+                        let line = match &t.other_group {
+                            Some(g) => format!("{}  ·  {}   [{g}]", t.label, t.pid),
+                            None => format!("{}  ·  {}", t.label, t.pid),
+                        };
+                        let color = if t.other_group.is_some() { theme::warn() } else { theme::text2() };
+                        ui.label(RichText::new(line).font(theme::mono(12.0)).color(color));
+                    }
+                });
+                if plan.skipped > 0 {
+                    ui.label(
+                        RichText::new(format!("{} Windows/launcher process(es) and everything below them are left alone.", plan.skipped))
+                            .color(theme::text3()),
+                    );
+                }
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        close = true;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        let b = egui::Button::new(RichText::new("End now").color(Color32::WHITE)).fill(theme::crit());
+                        if ui.add_enabled(n > 0, b).clicked() {
+                            confirm = true;
+                        }
+                    });
+                });
+            });
+        if resp.should_close() {
+            close = true;
+        }
+        if let Some((pid, ct)) = switch_to_tree {
+            if let Some(idx) = f
+                .procs
+                .iter()
+                .position(|p| p.pid == pid && p.create_time == ct)
+            {
+                self.kill = Some(kill_plan_proc(f, idx, true));
+            }
+        } else if confirm {
+            let plan = self.kill.take().expect("plan");
+            // Advance selection to the next surviving row instead of closing the inspector.
+            if let Some(cur_sel) = self.selected
+                && let Some(ri) = self.rows.iter().position(|&r| is_sel(f, r, cur_sel))
+            {
+                let killed: HashSet<(u32, i64)> = plan
+                    .targets
+                    .iter()
+                    .map(|t| (t.pid, t.create_time))
+                    .collect();
+                self.selected = self
+                    .rows
+                    .iter()
+                    .skip(ri + 1)
+                    .chain(self.rows.iter().take(ri).rev())
+                    .find_map(|&r| match r {
+                        Row::Proc { idx, .. } => {
+                            let p = &f.procs[idx];
+                            (!killed.contains(&(p.pid, p.create_time)))
+                                .then_some(Sel::Proc(p.pid, p.create_time))
+                        }
+                        Row::Group(g) => Some(Sel::Group(f.groups[g].key)),
+                        Row::Unattributed => None,
+                    });
+            }
+            let ctx2 = ctx.clone();
+            spawn_kill_worker(
+                plan.targets,
+                self.kill_tx.clone(),
+                self.cmd.clone(),
+                move || ctx2.request_repaint(),
+            );
+            self.set_toast("Ending processes…", true);
+        } else if close {
+            self.kill = None;
+        }
+    }
+
+    fn toast_overlay(&self, ctx: &egui::Context) {
+        let Some((msg, _, ok)) = &self.toast else {
+            return;
+        };
+        let col = if *ok { theme::gpu() } else { theme::crit() };
+        egui::Area::new(Id::new("hogwatch-toast"))
+            .order(Order::Foreground)
+            .anchor(Align2::RIGHT_BOTTOM, vec2(-18.0, -14.0))
+            .interactable(false)
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(theme::card_hi())
+                    .corner_radius(CornerRadius::same(8))
+                    .stroke(Stroke::new(1.0_f32, alpha(col, 0.55)))
+                    .inner_margin(Margin::symmetric(12, 7))
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(msg).color(col).size(12.5));
+                    });
+            });
+    }
+}
+
+// ------------------------------------------------------------------------------------------------
+// Painting helpers
+// ------------------------------------------------------------------------------------------------
+
+#[derive(Debug)]
+struct Columns {
+    width: f32,
+    name_right: f32,
+    cpu: (f32, f32),
+    mem: (f32, f32),
+    gpu: (f32, f32),
+    vram: Option<(f32, f32)>,
+    trend: Option<(f32, f32)>,
+}
+
+impl Columns {
+    fn new(width: f32) -> Self {
+        let mut x = width;
+        let mut take = |w: f32| {
+            let r = (x - w, x);
+            x -= w;
+            r
+        };
+        let trend = (width >= 980.0).then(|| take(150.0));
+        let vram = (width >= 760.0).then(|| take(104.0));
+        let gpu = take(80.0);
+        let mem = take(124.0);
+        let cpu = take(124.0);
+        Self {
+            width,
+            name_right: x - 8.0,
+            cpu,
+            mem,
+            gpu,
+            vram,
+            trend,
+        }
+    }
+}
+
+fn row_h(r: &Row) -> f32 {
+    match r {
+        Row::Group(_) => GROUP_H,
+        _ => PROC_H,
+    }
+}
+
+fn row_id(f: &Frame, r: Row) -> (u8, u64, i64) {
+    match r {
+        Row::Group(g) => (0, f.groups[g].key, 0),
+        Row::Proc { idx, .. } => (1, f.procs[idx].pid as u64, f.procs[idx].create_time),
+        Row::Unattributed => (2, 0, 0),
+    }
+}
+
+fn is_sel(f: &Frame, r: Row, s: Sel) -> bool {
+    match (r, s) {
+        (Row::Group(g), Sel::Group(k)) => f.groups[g].key == k,
+        (Row::Proc { idx, .. }, Sel::Proc(pid, ct)) => {
+            f.procs[idx].pid == pid && f.procs[idx].create_time == ct
+        }
+        _ => false,
+    }
+}
+
+fn row_to_sel(f: &Frame, r: Row) -> Option<Sel> {
+    match r {
+        Row::Group(g) => Some(Sel::Group(f.groups[g].key)),
+        Row::Proc { idx, .. } => Some(Sel::Proc(f.procs[idx].pid, f.procs[idx].create_time)),
+        Row::Unattributed => None,
+    }
+}
+
+fn group_key_of(f: &Frame, r: Row) -> u64 {
+    match r {
+        Row::Group(g) => f.groups[g].key,
+        _ => 0,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_row(
+    ui: &Ui,
+    rect: Rect,
+    f: &Frame,
+    row: Row,
+    ri: usize,
+    cols: &Columns,
+    resp: &egui::Response,
+    selected: bool,
+    avg: bool,
+    open: bool,
+) {
+    let p = ui.painter_at(rect);
+    let bg = if selected {
+        theme::row_sel()
+    } else if resp.hovered() {
+        theme::row_hover()
+    } else if matches!(row, Row::Group(_)) {
+        theme::card()
+    } else if ri.is_multiple_of(2) {
+        theme::row_alt()
+    } else {
+        theme::bg()
+    };
+    match row {
+        Row::Group(gi) => {
+            let g = &f.groups[gi];
+            let inner = rect.shrink2(vec2(0.0, 2.0));
+            p.rect_filled(inner, CornerRadius::same(8), bg);
+            let kc = g
+                .agent
+                .map_or_else(|| theme::owner_color(g.kind), theme::agent_color);
+            p.rect_filled(
+                Rect::from_min_size(inner.min, vec2(3.0, inner.height())),
+                CornerRadius {
+                    nw: 8,
+                    sw: 8,
+                    ne: 0,
+                    se: 0,
+                },
+                kc,
+            );
+            let cy = inner.center().y;
+            widgets::chevron(&p, pos2(inner.left() + 16.0, cy), open, theme::text3());
+            let chip_text = g.agent.map_or_else(
+                || fmt::kind_name(g.kind).to_string(),
+                |a| agent_name(a).to_uppercase(),
+            );
+            let chip = widgets::chip(&p, pos2(inner.left() + 28.0, cy), &chip_text, kc);
+            let tx = chip.right() + 10.0;
+            let mut title_right_limit = cols.name_right - 8.0;
+            if let Some(sev) = g.worst.filter(|s| *s >= Severity::Warn) {
+                let n = g
+                    .members
+                    .iter()
+                    .filter(|&&m| f.procs[m].worst.is_some_and(|s| s >= Severity::Warn))
+                    .count()
+                    .max(g.flags.len());
+                let badge =
+                    widgets::severity_badge_right(&p, pos2(cols.name_right - 4.0, cy), sev, n);
+                title_right_limit = badge.left() - 8.0;
+            }
+            let _ = widgets::text_elided(
+                &p,
+                pos2(tx, cy - 8.0),
+                Align2::LEFT_CENTER,
+                &g.title,
+                theme::semibold(14.0),
+                theme::text(),
+                title_right_limit - tx,
+            );
+            let n = g.members.len();
+            let mut sub = format!("{n} process{}", if n == 1 { "" } else { "es" });
+            if !g.subtitle.is_empty() {
+                sub.push_str("  ·  ");
+                sub.push_str(&g.subtitle);
+            }
+            widgets::text_elided(
+                &p,
+                pos2(tx, cy + 9.0),
+                Align2::LEFT_CENTER,
+                &sub,
+                theme::body(11.5),
+                theme::text3(),
+                title_right_limit - tx,
+            );
+
+            let cpu = if avg { g.cpu_avg_10m } else { g.cpu };
+            let cpu_frac = cpu / f.logical_cpus as f32;
+            metric_cell(
+                &p,
+                cols.cpu,
+                cy,
+                &fmt::cpu_pct(cpu, f.logical_cpus),
+                cpu_frac,
+                theme::cpu(),
+                true,
+            );
+            metric_cell(
+                &p,
+                cols.mem,
+                cy,
+                &fmt::bytes(g.mem),
+                g.mem as f32 / f.mem.phys_total.max(1) as f32,
+                theme::ram(),
+                true,
+            );
+            metric_cell(
+                &p,
+                cols.gpu,
+                cy,
+                &fmt::pct(g.gpu),
+                g.gpu.unwrap_or_default() / 100.0,
+                theme::gpu(),
+                true,
+            );
+            if let Some(v) = cols.vram {
+                let txt = if g.vram == 0 && g.vram_unknown {
+                    "?".to_string()
+                } else if g.vram == 0 {
+                    "—".into()
+                } else if g.vram_unknown {
+                    format!("{}+?", fmt::bytes(g.vram))
+                } else {
+                    fmt::bytes(g.vram)
+                };
+                metric_cell(
+                    &p,
+                    v,
+                    cy,
+                    &txt,
+                    g.vram as f32 / f.gpu.vram_total.max(1) as f32,
+                    theme::vram(),
+                    true,
+                );
+            }
+            if let Some((l, r)) = cols.trend {
+                let sr = Rect::from_min_max(
+                    pos2(l + 16.0, inner.top() + 9.0),
+                    pos2(r - 12.0, inner.bottom() - 9.0),
+                );
+                let peak = g.spark.iter().copied().fold(0.0f32, f32::max).max(0.25);
+                widgets::sparkline(&p, sr, &g.spark, peak * 1.1, alpha(theme::cpu(), 0.9));
+            }
+        }
+        Row::Proc { idx, depth } => {
+            let pr = &f.procs[idx];
+            p.rect_filled(rect, CornerRadius::ZERO, bg);
+            if selected {
+                p.rect_filled(
+                    Rect::from_min_size(rect.min, vec2(2.0, rect.height())),
+                    CornerRadius::ZERO,
+                    theme::cpu(),
+                );
+            }
+            let cy = rect.center().y;
+            let x0 = rect.left() + 40.0 + depth as f32 * 16.0;
+            if depth > 0 {
+                let gx = x0 - 10.0;
+                p.line_segment(
+                    [pos2(gx, rect.top()), pos2(gx, cy)],
+                    Stroke::new(1.0_f32, theme::border()),
+                );
+                p.line_segment(
+                    [pos2(gx, cy), pos2(x0 - 3.0, cy)],
+                    Stroke::new(1.0_f32, theme::border()),
+                );
+            }
+            p.circle_filled(pos2(x0 + 2.0, cy), 3.0, tool_color(pr.tool, pr.role));
+            let mut limit = cols.name_right - 8.0;
+            if let Some(fl) = pr.flags.iter().max_by_key(|f| f.severity) {
+                let txt = if pr.flags.len() > 1 {
+                    format!("{} +{}", fmt::code_name(fl.code), pr.flags.len() - 1)
+                } else {
+                    fmt::code_name(fl.code).to_string()
+                };
+                let chip = widgets::chip_right(
+                    &p,
+                    pos2(cols.name_right - 4.0, cy),
+                    &txt,
+                    theme::severity_color(fl.severity),
+                );
+                limit = chip.left() - 8.0;
+            }
+            let t = widgets::text_elided(
+                &p,
+                pos2(x0 + 12.0, cy),
+                Align2::LEFT_CENTER,
+                &pr.label,
+                theme::body(13.0),
+                theme::text(),
+                (limit - x0 - 70.0).max(40.0),
+            );
+            if t.right() + 56.0 < limit {
+                p.text(
+                    pos2(t.right() + 8.0, cy + 0.5),
+                    Align2::LEFT_CENTER,
+                    pr.pid.to_string(),
+                    theme::mono(11.0),
+                    theme::text3(),
+                );
+            }
+            let cpu = if avg { pr.cpu_avg_10m } else { pr.cpu };
+            metric_cell(
+                &p,
+                cols.cpu,
+                cy,
+                &fmt::cpu_pct(cpu, f.logical_cpus),
+                cpu / f.logical_cpus as f32,
+                theme::cpu(),
+                false,
+            );
+            metric_cell(
+                &p,
+                cols.mem,
+                cy,
+                &fmt::bytes(pr.mem),
+                pr.mem as f32 / f.mem.phys_total.max(1) as f32,
+                theme::ram(),
+                false,
+            );
+            metric_cell(
+                &p,
+                cols.gpu,
+                cy,
+                &fmt::pct(pr.gpu),
+                pr.gpu.unwrap_or_default() / 100.0,
+                theme::gpu(),
+                false,
+            );
+            if let Some(v) = cols.vram {
+                let (txt, frac) = match pr.vram {
+                    Some(0) | None if pr.vram_raw == 0 => ("—".to_string(), 0.0),
+                    Some(0) => ("—".to_string(), 0.0),
+                    Some(b) => (fmt::bytes(b), b as f32 / f.gpu.vram_total.max(1) as f32),
+                    None => ("?".to_string(), 0.0),
+                };
+                metric_cell(&p, v, cy, &txt, frac, theme::vram(), false);
+            }
+            if let Some((_, r)) = cols.trend {
+                p.text(
+                    pos2(r - 12.0, cy),
+                    Align2::RIGHT_CENTER,
+                    format!("up {}", fmt::age(pr.age_secs)),
+                    theme::body(11.5),
+                    theme::text3(),
+                );
+            }
+        }
+        Row::Unattributed => {
+            p.rect_filled(rect, CornerRadius::ZERO, bg);
+            let cy = rect.center().y;
+            p.text(
+                pos2(rect.left() + 52.0, cy),
+                Align2::LEFT_CENTER,
+                fmt::UNATTRIBUTED,
+                theme::body(12.5),
+                theme::text3(),
+            );
+            metric_cell(
+                &p,
+                cols.cpu,
+                cy,
+                &fmt::cpu_pct(f.unattributed, f.logical_cpus),
+                f.unattributed / f.logical_cpus as f32,
+                theme::cpu(),
+                false,
+            );
+        }
+    }
+}
+
+fn metric_cell(
+    p: &egui::Painter,
+    (l, r): (f32, f32),
+    cy: f32,
+    text: &str,
+    frac: f32,
+    color: Color32,
+    meter: bool,
+) {
+    let x = r - 12.0;
+    if meter {
+        p.text(
+            pos2(x, cy - 6.0),
+            Align2::RIGHT_CENTER,
+            text,
+            theme::semibold(13.5),
+            widgets::heat(frac, theme::text()),
+        );
+        let mr = Rect::from_min_max(pos2(l + 16.0, cy + 7.0), pos2(x, cy + 11.0));
+        widgets::meter(p, mr, frac, alpha(color, 0.9));
+    } else {
+        p.text(
+            pos2(x, cy),
+            Align2::RIGHT_CENTER,
+            text,
+            theme::body(12.5),
+            widgets::heat(frac, color),
+        );
+    }
+}
+
+#[derive(Debug)]
+struct CardSpec<'a> {
+    label: &'a str,
+    value: String,
+    sub: String,
+    color: Color32,
+    hist: &'a [f32],
+    cores: Option<&'a [f32]>,
+}
+
+fn card(ui: &mut Ui, size: Vec2, c: &CardSpec<'_>) {
+    let CardSpec {
+        label,
+        ref value,
+        ref sub,
+        color,
+        hist,
+        cores,
+    } = *c;
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, CornerRadius::same(12), theme::card());
+    p.rect_stroke(
+        rect,
+        CornerRadius::same(12),
+        Stroke::new(1.0_f32, theme::border()),
+        StrokeKind::Inside,
+    );
+    let pad = 16.0;
+    p.circle_filled(pos2(rect.left() + pad + 3.0, rect.top() + 18.0), 3.5, color);
+    p.text(
+        pos2(rect.left() + pad + 12.0, rect.top() + 18.0),
+        Align2::LEFT_CENTER,
+        label,
+        theme::semibold(11.5),
+        theme::text2(),
+    );
+    p.text(
+        pos2(rect.left() + pad, rect.top() + 45.0),
+        Align2::LEFT_CENTER,
+        value,
+        theme::semibold(25.0),
+        theme::text(),
+    );
+    widgets::text_elided(
+        &p,
+        pos2(rect.left() + pad, rect.top() + 68.0),
+        Align2::LEFT_CENTER,
+        sub,
+        theme::body(11.5),
+        theme::text3(),
+        rect.width() - pad * 2.0,
+    );
+    let spark = Rect::from_min_max(
+        pos2(rect.left() + 1.0, rect.bottom() - 26.0),
+        pos2(rect.right() - 1.0, rect.bottom() - 6.0),
+    );
+    widgets::sparkline(&p, spark, hist, 1.0, color);
+    if let Some(cores) = cores
+        && !cores.is_empty()
+        && rect.width() >= 250.0
+    {
+        // Constrain core heat strip to <= 44% of card width; wrap into 2 rows above 16 threads so
+        // 24/32/64-thread CPUs never collide with the CPU % readout on the left.
+        let avail_w = (rect.width() * 0.44).max(40.0);
+        let rows = if cores.len() > 16 { 2usize } else { 1usize };
+        let cols_n = cores.len().div_ceil(rows);
+        let gap = if cols_n > 20 { 1.0 } else { 2.0 };
+        let bw = ((avail_w - gap * (cols_n.saturating_sub(1)) as f32) / cols_n.max(1) as f32)
+            .clamp(1.5, 4.0);
+        let total_w = cols_n as f32 * bw + cols_n.saturating_sub(1) as f32 * gap;
+        let x0 = rect.right() - pad - total_w;
+        let (top, bot) = (rect.top() + 14.0, rect.top() + 52.0);
+        let row_gap = if rows == 2 { 3.0 } else { 0.0 };
+        let row_h = ((bot - top) - row_gap) / rows as f32;
+        for (i, &c_val) in cores.iter().enumerate() {
+            let r_idx = i / cols_n;
+            let c_idx = i % cols_n;
+            let x = x0 + c_idx as f32 * (bw + gap);
+            let r_top = top + r_idx as f32 * (row_h + row_gap);
+            let r_bot = r_top + row_h;
+            let track = Rect::from_min_max(pos2(x, r_top), pos2(x + bw, r_bot));
+            p.rect_filled(track, CornerRadius::same(1), theme::track());
+            let h = row_h * c_val.clamp(0.0, 1.0);
+            if h > 0.5 {
+                p.rect_filled(
+                    Rect::from_min_max(pos2(x, r_bot - h), pos2(x + bw, r_bot)),
+                    CornerRadius::same(1),
+                    alpha(color, 0.35 + 0.65 * c_val),
+                );
+            }
+        }
+    }
+}
+
+fn draw_logo(p: &egui::Painter, r: Rect) {
+    p.rect_filled(r, CornerRadius::same(6), theme::card_hi());
+    let bars = [
+        (0.22, 0.45, theme::cpu()),
+        (0.44, 0.7, theme::ram()),
+        (0.66, 0.32, theme::gpu()),
+    ];
+    for (x, h, c) in bars {
+        let bx = r.left() + r.width() * x;
+        let bot = r.bottom() - 4.0;
+        p.rect_filled(
+            Rect::from_min_max(pos2(bx, bot - (r.height() - 8.0) * h), pos2(bx + 4.0, bot)),
+            CornerRadius::same(1),
+            c,
+        );
+    }
+}
+
+fn tool_color(t: ToolKind, role: Role) -> Color32 {
+    if let Role::Agent(k) = role {
+        return theme::agent_color(k);
+    }
+    let pal = theme::pal();
+    let fb = hogwatch_engine::theme::Rgb(pal.text3.r(), pal.text3.g(), pal.text3.b());
+    theme::to_c32(hogwatch_engine::theme::tool_color_for(
+        t,
+        pal.light,
+        pal.oled_shift,
+        fb,
+    ))
+}
+
+fn proc_tooltip(ui: &mut Ui, f: &Frame, p: &Proc) {
+    ui.set_max_width(560.0);
+    ui.label(
+        RichText::new(&*p.label)
+            .font(theme::semibold(13.5))
+            .color(theme::text()),
+    );
+    ui.label(
+        RichText::new(format!(
+            "{} · PID {} · {} · up {}",
+            fmt::proc_kind_label(p),
+            p.pid,
+            p.image,
+            fmt::age(p.age_secs)
+        ))
+        .color(theme::text3())
+        .size(11.5),
+    );
+    if let Some(c) = &p.cmdline {
+        let shown: String = c.chars().take(500).collect();
+        ui.label(
+            RichText::new(shown)
+                .font(theme::mono(11.5))
+                .color(theme::text2()),
+        );
+    }
+    ui.label(
+        RichText::new(format!(
+            "CPU {} now · {} 10-min avg  ·  RAM {} private · {} {}",
+            fmt::cpu_pct(p.cpu, f.logical_cpus),
+            fmt::cpu_pct(p.cpu_avg_10m, f.logical_cpus),
+            fmt::bytes(p.mem),
+            fmt::bytes(p.commit),
+            fmt::MEMORY_UNIT
+        ))
+        .color(theme::text2())
+        .size(12.0),
+    );
+    for fl in &p.flags {
+        ui.label(
+            RichText::new(format!("● {}: {}", fmt::code_name(fl.code), fl.reason))
+                .color(theme::severity_color(fl.severity))
+                .size(12.0),
+        );
+    }
+}
+
+fn group_tooltip(ui: &mut Ui, f: &Frame, g: &Group, interval: f32) {
+    ui.set_max_width(520.0);
+    ui.label(
+        RichText::new(&*g.title)
+            .font(theme::semibold(13.5))
+            .color(theme::text()),
+    );
+    if !g.subtitle.is_empty() {
+        ui.label(RichText::new(&*g.subtitle).color(theme::text3()).size(11.5));
+    }
+    let peak = g.spark.iter().copied().fold(0.0f32, f32::max);
+    let win = fmt::spark_window(HISTORY, interval);
+    ui.label(
+        RichText::new(format!(
+            "10-min avg CPU {} · peak {peak:.2} cores ({win}) · RAM {} priv / {} {}",
+            fmt::cpu_pct(g.cpu_avg_10m, f.logical_cpus),
+            fmt::bytes(g.mem),
+            fmt::bytes(g.commit),
+            fmt::MEMORY_UNIT
+        ))
+        .color(theme::text2())
+        .size(12.0),
+    );
+    if g.vram_unknown {
+        ui.label(
+            RichText::new("Some member VRAM values were flagged as impossible by the GPU driver.")
+                .color(theme::text3())
+                .size(11.5),
+        );
+    }
+    for fl in &g.flags {
+        ui.label(
+            RichText::new(format!("● {}: {}", fmt::code_name(fl.code), fl.reason))
+                .color(theme::severity_color(fl.severity))
+                .size(12.0),
+        );
+    }
+}
+
+enum MenuRes {
+    Kill(KillPlan),
+    Toast(String, bool),
+}
+
+fn proc_menu(ui: &mut Ui, f: &Frame, idx: usize) -> Option<MenuRes> {
+    let p = &f.procs[idx];
+    let mut res = None;
+    if ui.button("Copy command line").clicked() {
+        ui.ctx()
+            .copy_text(p.cmdline.as_deref().unwrap_or(&p.image).to_string());
+        res = Some(MenuRes::Toast("Copied command line".into(), true));
+        ui.close();
+    }
+    if ui.button("Copy PID").clicked() {
+        ui.ctx().copy_text(p.pid.to_string());
+        res = Some(MenuRes::Toast(format!("Copied PID {}", p.pid), true));
+        ui.close();
+    }
+    if let Some(exe) = &p.exe
+        && ui.button("Open file location").clicked()
+    {
+        res = match fmt::open_location(exe) {
+            Ok(()) => Some(MenuRes::Toast("Opened file location".into(), true)),
+            Err(e) => Some(MenuRes::Toast(format!("Open failed: {e}"), false)),
+        };
+        ui.close();
+    }
+    ui.separator();
+    let killable = can_kill(p);
+    let reason = cannot_kill_reason(p);
+    let b1 = ui
+        .add_enabled(killable, egui::Button::new("End process…"))
+        .on_disabled_hover_text(reason);
+    if b1.clicked() {
+        res = Some(MenuRes::Kill(kill_plan_proc(f, idx, false)));
+        ui.close();
+    }
+    let b2 = ui
+        .add_enabled(killable, egui::Button::new("End process tree…"))
+        .on_disabled_hover_text(reason);
+    if b2.clicked() {
+        res = Some(MenuRes::Kill(kill_plan_proc(f, idx, true)));
+        ui.close();
+    }
+    res
+}
+
+enum GroupMenuRes {
+    Toggle,
+    Kill(KillPlan),
+    Toast(String, bool),
+}
+
+fn group_menu(ui: &mut Ui, f: &Frame, gi: usize, open: bool) -> Option<GroupMenuRes> {
+    let g = &f.groups[gi];
+    let mut res = None;
+    if ui
+        .button(if open {
+            "Collapse group"
+        } else {
+            "Expand group"
+        })
+        .clicked()
+    {
+        res = Some(GroupMenuRes::Toggle);
+        ui.close();
+    }
+    if ui.button("Copy group title").clicked() {
+        ui.ctx().copy_text(g.title.to_string());
+        res = Some(GroupMenuRes::Toast("Copied group title".into(), true));
+        ui.close();
+    }
+    ui.separator();
+    let (total_k, flagged_k) = group_killable_counts(f, gi);
+    if flagged_k > 0
+        && flagged_k < total_k
+        && ui
+            .button(format!(
+                "End {flagged_k} flagged process{}…",
+                if flagged_k == 1 { "" } else { "es" }
+            ))
+            .clicked()
+    {
+        res = Some(GroupMenuRes::Kill(kill_plan_group(f, gi, true)));
+        ui.close();
+    }
+    let all_lbl = format!(
+        "End all {total_k} process{} in group…",
+        if total_k == 1 { "" } else { "es" }
+    );
+    let btn = ui
+        .add_enabled(total_k > 0, egui::Button::new(all_lbl))
+        .on_disabled_hover_text("No processes in this group can be ended");
+    if btn.clicked() {
+        res = Some(GroupMenuRes::Kill(kill_plan_group(f, gi, false)));
+        ui.close();
+    }
+    res
+}
+
+fn proc_detail(ui: &mut Ui, f: &Frame, i: usize, close: &mut bool) -> Option<DetailAction> {
+    let p = &f.procs[i];
+    let g = &f.groups[p.group];
+    let mut act = None;
+    let wide = ui.available_width() >= 1000.0;
+    let title = |ui: &mut Ui| {
+        ui.label(
+            RichText::new(&*p.label)
+                .font(theme::semibold(16.0))
+                .color(theme::text()),
+        );
+        ui.label(
+            RichText::new(format!("{} · PID {}", fmt::proc_kind_label(p), p.pid))
+                .color(theme::text3())
+                .size(12.0),
+        );
+        for fl in &p.flags {
+            ui.label(
+                RichText::new(format!("● {}", fl.reason))
+                    .color(theme::severity_color(fl.severity))
+                    .size(12.0),
+            );
+        }
+    };
+    if !wide {
+        ui.horizontal(|ui| {
+            title(ui);
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .button("×")
+                    .on_hover_text("Close detail panel (Esc)")
+                    .clicked()
+                {
+                    *close = true;
+                }
+            });
+        });
+    }
+    ui.horizontal(|ui| {
+        if wide {
+            title(ui);
+        }
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+            if wide
+                && ui
+                    .button("×")
+                    .on_hover_text("Close detail panel (Esc)")
+                    .clicked()
+            {
+                *close = true;
+            }
+            let killable = can_kill(p);
+            let reason = cannot_kill_reason(p);
+            if ui
+                .add_enabled(killable, egui::Button::new("End tree…"))
+                .on_disabled_hover_text(reason)
+                .clicked()
+            {
+                act = Some(DetailAction::Kill(kill_plan_proc(f, i, true)));
+            }
+            if ui
+                .add_enabled(killable, egui::Button::new("End process…"))
+                .on_disabled_hover_text(reason)
+                .clicked()
+            {
+                act = Some(DetailAction::Kill(kill_plan_proc(f, i, false)));
+            }
+            if let Some(exe) = &p.exe
+                && ui.button("Open location").clicked()
+            {
+                act = Some(match fmt::open_location(exe) {
+                    Ok(()) => DetailAction::Toast("Opened file location".into(), true),
+                    Err(e) => DetailAction::Toast(format!("Open failed: {e}"), false),
+                });
+            }
+            if ui.button("Copy cmdline").clicked() {
+                ui.ctx()
+                    .copy_text(p.cmdline.as_deref().unwrap_or(&p.image).to_string());
+                act = Some(DetailAction::Toast("Copied command line".into(), true));
+            }
+        });
+    });
+
+    ui.add_space(4.0);
+    let parent = f
+        .procs
+        .iter()
+        .find(|q| q.pid == p.ppid && q.create_time <= p.create_time);
+    let parent_link = parent.map(|q| (Sel::Proc(q.pid, q.create_time), f.groups[q.group].key));
+    let parent_txt = match parent {
+        Some(q) => format!("{} · {}", q.label, q.pid),
+        None if p.ppid == 0 => "—".into(),
+        None => format!("{} (exited)", p.ppid),
+    };
+    let vram_txt = match p.vram {
+        Some(v) if v > 0 => fmt::bytes(v),
+        None if p.vram_raw > 0 => format!("unknown (driver reported {})", fmt::bytes(p.vram_raw)),
+        _ => "—".into(),
+    };
+    type FactRow<'a> = (&'a str, String, Option<(Sel, Option<u64>)>);
+    let facts: [FactRow<'_>; 12] = [
+        (
+            "Group",
+            g.title.to_string(),
+            Some((Sel::Group(g.key), None)),
+        ),
+        (
+            "Parent",
+            parent_txt,
+            parent_link.map(|(s, gk)| (s, Some(gk))),
+        ),
+        ("Running for", fmt::age(p.age_secs), None),
+        (
+            if cfg!(windows) {
+                "Threads · handles"
+            } else {
+                "Threads · FDs"
+            },
+            {
+                let td = if p.thread_delta_10m >= 10 {
+                    format!("{} (+{})", p.threads, p.thread_delta_10m)
+                } else {
+                    p.threads.to_string()
+                };
+                let hd = fmt::handles(p);
+                format!("{td} · {hd}")
+            },
+            None,
+        ),
+        (
+            "CPU now",
+            fmt::cpu_pct(p.cpu, f.logical_cpus) + &format!("  ({:.2} cores)", p.cpu),
+            None,
+        ),
+        (
+            "CPU 10-min avg",
+            fmt::cpu_pct(p.cpu_avg_10m, f.logical_cpus)
+                + &format!("  ({:.2} cores)", p.cpu_avg_10m),
+            None,
+        ),
+        (
+            if cfg!(windows) {
+                "RAM private"
+            } else {
+                "Anonymous RSS"
+            },
+            fmt::bytes(p.mem),
+            None,
+        ),
+        (
+            if cfg!(windows) {
+                "Commit · working set"
+            } else {
+                "Anon + swap · RSS"
+            },
+            format!("{} · {}", fmt::bytes(p.commit), fmt::bytes(p.working_set)),
+            None,
+        ),
+        (
+            "GPU",
+            if p.gpu.is_some_and(|u| u >= 0.5) {
+                format!("{} {}", fmt::pct(p.gpu), p.gpu_engine.label())
+            } else {
+                "—".into()
+            },
+            None,
+        ),
+        ("VRAM", vram_txt, None),
+        (
+            "I/O total (R · W)",
+            format!(
+                "{} · {}",
+                fmt::io_bytes(p.io_available, p.io_read),
+                fmt::io_bytes(p.io_available, p.io_write)
+            ),
+            None,
+        ),
+        ("Image", p.image.to_string(), None),
+    ];
+
+    ScrollArea::vertical()
+        .id_salt("proc-detail-scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            let per_row = if ui.available_width() >= 900.0 { 6 } else { 4 };
+            let cell_w = (ui.available_width() / per_row as f32).floor();
+            for row in facts.chunks(per_row) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                    for (label, value, link) in row {
+                        ui.allocate_ui_with_layout(
+                            vec2(cell_w, 34.0),
+                            egui::Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.set_width(cell_w - 10.0);
+                                ui.spacing_mut().item_spacing.y = 1.0;
+                                ui.label(RichText::new(*label).color(theme::text3()).size(11.0));
+                                if let Some((target_sel, expand_key)) = *link {
+                                    let resp = ui.add(
+                                        egui::Label::new(
+                                            RichText::new(value).color(theme::cpu()).size(12.5),
+                                        )
+                                        .truncate()
+                                        .sense(Sense::click()),
+                                    );
+                                    if resp.hovered() {
+                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    }
+                                    if resp.clicked() {
+                                        act = Some(DetailAction::Select(target_sel, expand_key));
+                                    }
+                                } else {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(value).color(theme::text()).size(12.5),
+                                        )
+                                        .truncate(),
+                                    );
+                                }
+                            },
+                        );
+                    }
+                });
+            }
+            ui.add_space(4.0);
+            let cmd = p
+                .cmdline
+                .as_deref()
+                .or(p.exe.as_deref())
+                .unwrap_or("(command line not readable: protected or other-user process)");
+            ui.add(
+                egui::Label::new(
+                    RichText::new(cmd)
+                        .font(theme::mono(11.5))
+                        .color(theme::text2()),
+                )
+                .wrap()
+                .selectable(true),
+            );
+        });
+    act
+}
+
+fn group_detail(
+    ui: &mut Ui,
+    f: &Frame,
+    gi: usize,
+    interval: f32,
+    close: &mut bool,
+) -> Option<DetailAction> {
+    let g = &f.groups[gi];
+    let mut act = None;
+    let (total_k, flagged_k) = group_killable_counts(f, gi);
+
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(&*g.title)
+                .font(theme::semibold(16.0))
+                .color(theme::text()),
+        );
+        if !g.subtitle.is_empty() {
+            ui.label(RichText::new(&*g.subtitle).color(theme::text3()).size(12.0));
+        }
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+            if ui
+                .button("×")
+                .on_hover_text("Close detail panel (Esc)")
+                .clicked()
+            {
+                *close = true;
+            }
+            let all_btn = ui
+                .add_enabled(
+                    total_k > 0,
+                    egui::Button::new(format!("End all {total_k}…")),
+                )
+                .on_disabled_hover_text("All processes in this group are protected");
+            if all_btn.clicked() {
+                act = Some(DetailAction::Kill(kill_plan_group(f, gi, false)));
+            }
+            if flagged_k > 0
+                && flagged_k < total_k
+                && ui.button(format!("End {flagged_k} flagged…")).clicked()
+            {
+                act = Some(DetailAction::Kill(kill_plan_group(f, gi, true)));
+            }
+        });
+    });
+
+    ui.add_space(6.0);
+    // Dedicated side-by-side partition so the sparkline never overlaps summary or flag text.
+    let show_spark = ui.available_width() >= 780.0;
+    let spark_w = if show_spark { 280.0 } else { 0.0 };
+    let left_w = (ui.available_width() - if show_spark { spark_w + 16.0 } else { 0.0 }).max(200.0);
+    let body_h = ui.available_height().max(40.0);
+
+    ui.horizontal_top(|ui| {
+        ui.allocate_ui_with_layout(vec2(left_w, body_h), egui::Layout::top_down(Align::Min), |ui| {
+            ScrollArea::vertical().id_salt("group-detail-scroll").max_height(body_h).show(ui, |ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "{} processes · CPU {} now, {} 10-min avg · RAM {} private, {} {} · GPU {} · VRAM {}",
+                        g.members.len(),
+                        fmt::cpu_pct(g.cpu, f.logical_cpus),
+                        fmt::cpu_pct(g.cpu_avg_10m, f.logical_cpus),
+                        fmt::bytes(g.mem),
+                        fmt::bytes(g.commit),fmt::MEMORY_UNIT,
+                        fmt::pct(g.gpu),
+                        if !cfg!(windows) {"—".into()} else if g.vram_unknown { format!("{} + unknown", fmt::bytes(g.vram)) } else { fmt::bytes(g.vram) }
+                    ))
+                    .color(theme::text2()),
+                );
+                for fl in &g.flags {
+                    ui.label(RichText::new(format!("● {}: {}", fmt::code_name(fl.code), fl.reason)).color(theme::severity_color(fl.severity)));
+                }
+                let flagged: Vec<&Proc> = g.members.iter().map(|&m| &f.procs[m]).filter(|p| !p.flags.is_empty()).collect();
+                if !flagged.is_empty() {
+                    ui.add_space(4.0);
+                    for p in &flagged {
+                        for fl in &p.flags {
+                            let resp = ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!("● {} ({}): {}", p.label, p.pid, fl.reason))
+                                        .color(theme::severity_color(fl.severity))
+                                        .size(12.5),
+                                )
+                                .sense(Sense::click()),
+                            );
+                            if resp.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            if resp.clicked() {
+                                act = Some(DetailAction::Select(Sel::Proc(p.pid, p.create_time), Some(g.key)));
+                            }
+                        }
+                    }
+                }
+            });
+        });
+
+        if show_spark {
+            ui.add_space(16.0);
+            ui.allocate_ui_with_layout(vec2(spark_w, body_h), egui::Layout::top_down(Align::Min), |ui| {
+                let peak = g.spark.iter().copied().fold(0.0f32, f32::max).max(0.25);
+                let win = fmt::spark_window(HISTORY, interval);
+                ui.label(RichText::new(format!("CPU cores · {win} · peak {peak:.2}")).color(theme::text3()).size(11.0));
+                let (sr, _) = ui.allocate_exact_size(vec2(spark_w, (body_h - 20.0).max(24.0)), Sense::hover());
+                widgets::sparkline(ui.painter(), sr, &g.spark, peak * 1.1, theme::cpu());
+            });
+        }
+    });
+    act
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn columns_drop_trend_then_vram_as_the_window_narrows() {
+        let wide = Columns::new(1400.0);
+        assert!(wide.trend.is_some() && wide.vram.is_some());
+        let mid = Columns::new(900.0);
+        assert!(mid.trend.is_none() && mid.vram.is_some());
+        let narrow = Columns::new(700.0);
+        assert!(narrow.vram.is_none());
+        assert!(narrow.name_right > 200.0);
+    }
+}

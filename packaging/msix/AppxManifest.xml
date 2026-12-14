@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap uap5 rescap">
+
+  <Identity
+    Name="&lt;PACKAGE_IDENTITY_NAME_FROM_PARTNER_CENTER&gt;"
+    Publisher="CN=&lt;PUBLISHER_CN_FROM_PARTNER_CENTER&gt;"
+    Version="0.3.0.0"
+    ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>hogwatch</DisplayName>
+    <PublisherDisplayName>&lt;PUBLISHER_DISPLAY_NAME_FROM_PARTNER_CENTER&gt;</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="en-US" />
+  </Resources>
+
+  <Applications>
+    <Application
+      Id="HogwatchGui"
+      Executable="hogwatch.exe"
+      EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="hogwatch"
+        Description="Native Windows desktop GUI and TrueColor TUI process &amp; AI agent monitor"
+        BackgroundColor="#0D1016"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png" />
+      <Extensions>
+        <uap5:Extension Category="windows.appExecutionAlias" Executable="hogwatch.exe" EntryPoint="Windows.FullTrustApplication">
+          <uap5:AppExecutionAlias>
+            <uap5:ExecutionAlias Alias="hogwatch.exe" />
+          </uap5:AppExecutionAlias>
+        </uap5:Extension>
+        <uap5:Extension Category="windows.appExecutionAlias" Executable="hogwatch-tui.exe" EntryPoint="Windows.FullTrustApplication">
+          <uap5:AppExecutionAlias>
+            <uap5:ExecutionAlias Alias="hogwatch-tui.exe" />
+          </uap5:AppExecutionAlias>
+        </uap5:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <!-- Required for cross-process NtQuerySystemInformation, OpenProcess, PDH GPU counters, and TerminateProcess. -->
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>

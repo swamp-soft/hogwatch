@@ -1,0 +1,9 @@
+/target
+/dist
+/*.png
+qa-*.png
+*.err.txt
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc

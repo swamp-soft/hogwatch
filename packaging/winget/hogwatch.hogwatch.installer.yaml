@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+PackageIdentifier: hogwatch.hogwatch
+PackageVersion: 0.3.0
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+  - RelativeFilePath: hogwatch.exe
+    PortableCommandAlias: hogwatch
+  - RelativeFilePath: hogwatch-tui.exe
+    PortableCommandAlias: hogwatch-tui
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/<owner>/hogwatch/releases/download/v0.3.0/hogwatch-v0.3.0-x86_64-pc-windows-msvc.zip
+    InstallerSha256: <SHA256_FROM_RELEASE>
+ManifestType: installer
+ManifestVersion: 1.6.0

@@ -1,0 +1,33 @@
+{
+  "version": "0.3.0",
+  "description": "Native Windows desktop GUI and TrueColor terminal monitor showing which AI agents, tools, games, and stray processes are hogging your PC",
+  "homepage": "https://github.com/<owner>/hogwatch",
+  "license": "MIT",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/<owner>/hogwatch/releases/download/v0.3.0/hogwatch-v0.3.0-x86_64-pc-windows-msvc.zip",
+      "hash": "<SHA256_FROM_RELEASE>"
+    }
+  },
+  "bin": [
+    "hogwatch.exe",
+    "hogwatch-tui.exe"
+  ],
+  "shortcuts": [
+    [
+      "hogwatch.exe",
+      "hogwatch"
+    ]
+  ],
+  "checkver": "github",
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/<owner>/hogwatch/releases/download/v$version/hogwatch-v$version-x86_64-pc-windows-msvc.zip",
+        "hash": {
+          "url": "$url.sha256"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,410 @@
+[
+  {
+    "image": "System Idle Process",
+    "exe_path": null,
+    "cmdline": null,
+    "session": 0
+  },
+  {
+    "image": "System",
+    "exe_path": null,
+    "cmdline": null,
+    "session": 0
+  },
+  {
+    "image": "Registry",
+    "exe_path": null,
+    "cmdline": null,
+    "session": 0
+  },
+  {
+    "image": "Memory Compression",
+    "exe_path": null,
+    "cmdline": null,
+    "session": 0
+  },
+  {
+    "image": "smss.exe",
+    "exe_path": null,
+    "cmdline": null,
+    "session": 0
+  },
+  {
+    "image": "csrss.exe",
+    "exe_path": null,
+    "cmdline": null,
+    "session": 0
+  },
+  {
+    "image": "csrss.exe",
+    "exe_path": null,
+    "cmdline": null,
+    "session": 1
+  },
+  {
+    "image": "wininit.exe",
+    "exe_path": null,
+    "cmdline": null,
+    "session": 0
+  },
+  {
+    "image": "winlogon.exe",
+    "exe_path": null,
+    "cmdline": null,
+    "session": 1
+  },
+  {
+    "image": "services.exe",
+    "exe_path": null,
+    "cmdline": null,
+    "session": 0
+  },
+  {
+    "image": "lsass.exe",
+    "exe_path": null,
+    "cmdline": null,
+    "session": 0
+  },
+  {
+    "image": "dwm.exe",
+    "exe_path": null,
+    "cmdline": null,
+    "session": 1
+  },
+  {
+    "image": "audiodg.exe",
+    "exe_path": null,
+    "cmdline": null,
+    "session": 0
+  },
+  {
+    "image": "fontdrvhost.exe",
+    "exe_path": null,
+    "cmdline": null,
+    "session": 1
+  },
+  {
+    "image": "MsMpEng.exe",
+    "exe_path": null,
+    "cmdline": null,
+    "session": 0
+  },
+  {
+    "image": "WmiPrvSE.exe",
+    "exe_path": null,
+    "cmdline": null,
+    "session": 0
+  },
+  {
+    "image": "SearchIndexer.exe",
+    "exe_path": null,
+    "cmdline": null,
+    "session": 0
+  },
+  {
+    "image": "SecurityHealthHost.exe",
+    "exe_path": "C:\\Windows\\System32\\SecurityHealth\\10.0.26100.1-0\\SecurityHealthHost.exe",
+    "cmdline": "C:\\Windows\\System32\\SecurityHealth\\10.0.26100.1-0\\SecurityHealthHost.exe -Embedding",
+    "session": 1
+  },
+  {
+    "image": "svchost.exe",
+    "exe_path": null,
+    "cmdline": null,
+    "session": 0
+  },
+  {
+    "image": "svchost.exe",
+    "exe_path": "C:\\Windows\\System32\\svchost.exe",
+    "cmdline": "C:\\Windows\\System32\\svchost.exe -k ClipboardSvcGroup -p -s cbdhsvc",
+    "session": 1
+  },
+  {
+    "image": "svchost.exe",
+    "exe_path": "C:\\Windows\\System32\\svchost.exe",
+    "cmdline": "C:\\Windows\\System32\\svchost.exe -k UnistackSvcGroup -s WpnUserService",
+    "session": 1
+  },
+  {
+    "image": "explorer.exe",
+    "exe_path": "C:\\Windows\\explorer.exe",
+    "cmdline": "C:\\Windows\\Explorer.EXE",
+    "session": 1
+  },
+  {
+    "image": "sihost.exe",
+    "exe_path": "C:\\Windows\\System32\\sihost.exe",
+    "cmdline": "sihost.exe",
+    "session": 1
+  },
+  {
+    "image": "RuntimeBroker.exe",
+    "exe_path": "C:\\Windows\\System32\\RuntimeBroker.exe",
+    "cmdline": "C:\\Windows\\System32\\RuntimeBroker.exe -Embedding",
+    "session": 1
+  },
+  {
+    "image": "conhost.exe",
+    "exe_path": "C:\\Windows\\System32\\conhost.exe",
+    "cmdline": "\\??\\C:\\Windows\\system32\\conhost.exe 0x4",
+    "session": 1
+  },
+  {
+    "image": "WindowsTerminal.exe",
+    "exe_path": "C:\\Program Files\\WindowsApps\\Microsoft.WindowsTerminal_1.22.0.0_x64__8wekyb3d8bbwe\\WindowsTerminal.exe",
+    "cmdline": "\"C:\\Program Files\\WindowsApps\\Microsoft.WindowsTerminal_1.22.0.0_x64__8wekyb3d8bbwe\\WindowsTerminal.exe\"",
+    "session": 1
+  },
+  {
+    "image": "claude.exe",
+    "exe_path": "C:\\Users\\dev\\.local\\bin\\claude.exe",
+    "cmdline": "\"C:\\Users\\dev\\.local\\bin\\claude.exe\"",
+    "session": 1
+  },
+  {
+    "image": "claude.exe",
+    "exe_path": "C:\\Users\\dev\\.local\\bin\\claude.exe",
+    "cmdline": "\"C:\\Users\\dev\\.local\\bin\\claude.exe\" --resume 00000000-0000-4000-8000-000000000001",
+    "session": 1
+  },
+  {
+    "image": "claude.exe",
+    "exe_path": "C:\\Program Files\\WindowsApps\\Claude_1.0.0.0_x64__example\\app\\claude.exe",
+    "cmdline": "\"C:\\Program Files\\WindowsApps\\Claude_1.0.0.0_x64__example\\app\\claude.exe\"",
+    "session": 1
+  },
+  {
+    "image": "claude.exe",
+    "exe_path": "C:\\Program Files\\WindowsApps\\Claude_1.0.0.0_x64__example\\app\\claude.exe",
+    "cmdline": "\"C:\\Program Files\\WindowsApps\\Claude_1.0.0.0_x64__example\\app\\claude.exe\" --type=gpu-process",
+    "session": 1
+  },
+  {
+    "image": "claude.exe",
+    "exe_path": "C:\\Program Files\\WindowsApps\\Claude_1.0.0.0_x64__example\\app\\claude.exe",
+    "cmdline": "\"C:\\Program Files\\WindowsApps\\Claude_1.0.0.0_x64__example\\app\\claude.exe\" --type=renderer",
+    "session": 1
+  },
+  {
+    "image": "agy.exe",
+    "exe_path": "C:\\Users\\dev\\AppData\\Local\\agy\\bin\\agy.exe",
+    "cmdline": "\"C:\\Users\\dev\\AppData\\Local\\agy\\bin\\agy.exe\"",
+    "session": 1
+  },
+  {
+    "image": "agy.exe",
+    "exe_path": "C:\\Users\\dev\\AppData\\Local\\agy\\bin\\agy.exe",
+    "cmdline": "\"C:\\Users\\dev\\AppData\\Local\\agy\\bin\\agy.exe\" --conversation=1a2b3c4d-0000-4000-8000-000000000001",
+    "session": 1
+  },
+  {
+    "image": "agy.exe",
+    "exe_path": "C:\\Users\\dev\\AppData\\Local\\agy\\bin\\agy.exe",
+    "cmdline": "\"C:\\Users\\dev\\AppData\\Local\\agy\\bin\\agy.exe\" --resume 2b3c4d5e-0000-4000-8000-000000000002",
+    "session": 1
+  },
+  {
+    "image": "agy.exe",
+    "exe_path": "C:\\Users\\dev\\AppData\\Local\\agy\\bin\\agy.exe",
+    "cmdline": "\"C:\\Users\\dev\\AppData\\Local\\agy\\bin\\agy.exe\" --conversation=3c4d5e6f-0000-4000-8000-000000000003",
+    "session": 1
+  },
+  {
+    "image": "codex.exe",
+    "exe_path": "C:\\Users\\dev\\.local\\bin\\codex.exe",
+    "cmdline": "\"C:\\Users\\dev\\.local\\bin\\codex.exe\"",
+    "session": 1
+  },
+  {
+    "image": "codex.exe",
+    "exe_path": "C:\\Users\\dev\\.local\\bin\\codex.exe",
+    "cmdline": "\"C:\\Users\\dev\\.local\\bin\\codex.exe\" -c model=o4 app-server",
+    "session": 1
+  },
+  {
+    "image": "codex.exe",
+    "exe_path": "C:\\Users\\dev\\.local\\bin\\codex.exe",
+    "cmdline": "\"C:\\Users\\dev\\.local\\bin\\codex.exe\" -c sandbox=workspace-write app-server",
+    "session": 1
+  },
+  {
+    "image": "codex.exe",
+    "exe_path": "C:\\Users\\dev\\.local\\bin\\codex.exe",
+    "cmdline": "\"C:\\Users\\dev\\.local\\bin\\codex.exe\" app-server --listen stdio://",
+    "session": 1
+  },
+  {
+    "image": "codex.exe",
+    "exe_path": "C:\\Users\\dev\\.local\\bin\\codex.exe",
+    "cmdline": "\"C:\\Users\\dev\\.local\\bin\\codex.exe\" -c effort=high exec-server",
+    "session": 1
+  },
+  {
+    "image": "Vibe.exe",
+    "exe_path": "C:\\Users\\dev\\AppData\\Local\\Programs\\le-chat-desktop\\Vibe.exe",
+    "cmdline": "\"C:\\Users\\dev\\AppData\\Local\\Programs\\le-chat-desktop\\Vibe.exe\"",
+    "session": 1
+  },
+  {
+    "image": "vibe-app-server.exe",
+    "exe_path": "C:\\Users\\dev\\AppData\\Local\\Programs\\le-chat-desktop\\resources\\bin\\vibe-app-server\\vibe-app-server.exe",
+    "cmdline": "\"C:\\Users\\dev\\AppData\\Local\\Programs\\le-chat-desktop\\resources\\bin\\vibe-app-server\\vibe-app-server.exe\" --stdio",
+    "session": 1
+  },
+  {
+    "image": "python.exe",
+    "exe_path": "C:\\Users\\dev\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+    "cmdline": "\"C:\\Users\\dev\\AppData\\Local\\Programs\\Python\\Python312\\python.exe\" -m localai_workers --port 8081",
+    "session": 1
+  },
+  {
+    "image": "python.exe",
+    "exe_path": "C:\\Users\\dev\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+    "cmdline": "\"C:\\Users\\dev\\AppData\\Local\\Programs\\Python\\Python312\\python.exe\" -m localai_workers --port 8082",
+    "session": 1
+  },
+  {
+    "image": "firefox.exe",
+    "exe_path": "C:\\Program Files\\Mozilla Firefox\\firefox.exe",
+    "cmdline": "\"C:\\Program Files\\Mozilla Firefox\\firefox.exe\"",
+    "session": 1
+  },
+  {
+    "image": "firefox.exe",
+    "exe_path": "C:\\Program Files\\Mozilla Firefox\\firefox.exe",
+    "cmdline": "\"C:\\Program Files\\Mozilla Firefox\\firefox.exe\" -contentproc -parentBuildID 20260101000000 tab",
+    "session": 1
+  },
+  {
+    "image": "firefox.exe",
+    "exe_path": "C:\\Program Files\\Mozilla Firefox\\firefox.exe",
+    "cmdline": "\"C:\\Program Files\\Mozilla Firefox\\firefox.exe\" -contentproc -parentBuildID 20260101000000 gpu",
+    "session": 1
+  },
+  {
+    "image": "firefox.exe",
+    "exe_path": "C:\\Program Files\\Mozilla Firefox\\firefox.exe",
+    "cmdline": "\"C:\\Program Files\\Mozilla Firefox\\firefox.exe\" -contentproc -parentBuildID 20260101000000 rdd",
+    "session": 1
+  },
+  {
+    "image": "steam.exe",
+    "exe_path": "C:\\Program Files (x86)\\Steam\\steam.exe",
+    "cmdline": "\"C:\\Program Files (x86)\\Steam\\steam.exe\"",
+    "session": 1
+  },
+  {
+    "image": "steamwebhelper.exe",
+    "exe_path": "C:\\Program Files (x86)\\Steam\\bin\\cef\\cef.win64\\steamwebhelper.exe",
+    "cmdline": "\"C:\\Program Files (x86)\\Steam\\bin\\cef\\cef.win64\\steamwebhelper.exe\" --type=renderer",
+    "session": 1
+  },
+  {
+    "image": "SampleGame.exe",
+    "exe_path": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Sample Game\\SampleGame.exe",
+    "cmdline": "\"C:\\Program Files (x86)\\Steam\\steamapps\\common\\Sample Game\\SampleGame.exe\"",
+    "session": 1
+  },
+  {
+    "image": "pwsh.exe",
+    "exe_path": "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
+    "cmdline": "\"C:\\Program Files\\PowerShell\\7\\pwsh.exe\" -NoProfile -File C:\\Users\\dev\\work\\sample-project\\scripts\\fixtures.ps1",
+    "session": 1
+  },
+  {
+    "image": "bash.exe",
+    "exe_path": "C:\\Program Files\\Git\\usr\\bin\\bash.exe",
+    "cmdline": "\"C:\\Program Files\\Git\\usr\\bin\\bash.exe\" -x /c/Users/dev/work/sample-project/scripts/run-captures.sh",
+    "session": 1
+  },
+  {
+    "image": "python.exe",
+    "exe_path": "C:\\Users\\dev\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+    "cmdline": "\"C:\\Users\\dev\\AppData\\Local\\Programs\\Python\\Python312\\python.exe\" -m http.server 8000",
+    "session": 1
+  },
+  {
+    "image": "uv.exe",
+    "exe_path": "C:\\Users\\dev\\.local\\bin\\uv.exe",
+    "cmdline": "\"C:\\Users\\dev\\.local\\bin\\uv.exe\" run -q python -m http.server 8765",
+    "session": 1
+  },
+  {
+    "image": "cmd.exe",
+    "exe_path": "C:\\Windows\\System32\\cmd.exe",
+    "cmdline": "C:\\Windows\\System32\\cmd.exe /d /s /c npx.cmd --version",
+    "session": 1
+  },
+  {
+    "image": "tail.exe",
+    "exe_path": "C:\\Program Files\\Git\\usr\\bin\\tail.exe",
+    "cmdline": "tail.exe -n 0 -F /c/Users/dev/logs/worker.log",
+    "session": 1
+  },
+  {
+    "image": "tail.exe",
+    "exe_path": "C:\\Program Files\\Git\\usr\\bin\\tail.exe",
+    "cmdline": "tail.exe -n 0 -F C:/Users/dev/AppData/Local/Temp/task-01.output",
+    "session": 1
+  },
+  {
+    "image": "tail.exe",
+    "exe_path": "C:\\Program Files\\Git\\usr\\bin\\tail.exe",
+    "cmdline": "tail.exe -n 0 -F C:/Users/dev/AppData/Local/Temp/task-02.output",
+    "session": 1
+  },
+  {
+    "image": "tail.exe",
+    "exe_path": "C:\\Program Files\\Git\\usr\\bin\\tail.exe",
+    "cmdline": "tail.exe -n 0 -F build.log test.log lint.log",
+    "session": 1
+  },
+  {
+    "image": "tail.exe",
+    "exe_path": "C:\\Program Files\\Git\\usr\\bin\\tail.exe",
+    "cmdline": "tail.exe -f server.log",
+    "session": 1
+  },
+  {
+    "image": "tail.exe",
+    "exe_path": "C:\\Program Files\\Git\\usr\\bin\\tail.exe",
+    "cmdline": "tail.exe -n +1 -F metrics.log",
+    "session": 1
+  },
+  {
+    "image": "grep.exe",
+    "exe_path": "C:\\Program Files\\Git\\usr\\bin\\grep.exe",
+    "cmdline": "grep.exe --line-buffered -E \"ERROR|WARN|FAIL\"",
+    "session": 1
+  },
+  {
+    "image": "rg.exe",
+    "exe_path": "C:\\Users\\dev\\.local\\bin\\rg.exe",
+    "cmdline": "rg.exe -n \"TODO|FIXME\" src/",
+    "session": 1
+  },
+  {
+    "image": "head.exe",
+    "exe_path": "C:\\Program Files\\Git\\usr\\bin\\head.exe",
+    "cmdline": "head.exe -5",
+    "session": 1
+  },
+  {
+    "image": "sleep.exe",
+    "exe_path": "C:\\Program Files\\Git\\usr\\bin\\sleep.exe",
+    "cmdline": "sleep.exe 30",
+    "session": 1
+  },
+  {
+    "image": "cargo.exe",
+    "exe_path": "C:\\Users\\dev\\.cargo\\bin\\cargo.exe",
+    "cmdline": "cargo.exe test --workspace",
+    "session": 1
+  },
+  {
+    "image": "rustc.exe",
+    "exe_path": "C:\\Users\\dev\\.rustup\\toolchains\\stable-x86_64-pc-windows-msvc\\bin\\rustc.exe",
+    "cmdline": "rustc.exe --crate-name demo src/main.rs",
+    "session": 1
+  }
+]

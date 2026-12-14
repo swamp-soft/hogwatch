@@ -1,0 +1,63 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Test workspace
+        run: cargo test --locked --workspace
+      - name: Build and verify release archive
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        shell: bash
+        run: python packaging/release.py --tag "$RELEASE_TAG"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hogwatch-${{ runner.os }}-x64
+          path: dist/candidate/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: native
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: hogwatch-*-x64
+          merge-multiple: true
+          path: packages
+      - name: Verify checksums
+        working-directory: packages
+        run: sha256sum -c *.sha256
+      - uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            packages/*.zip
+            packages/*.zip.sha256
+            packages/*.tar.gz
+            packages/*.tar.gz.sha256

@@ -1,0 +1,46 @@
+# Changelog
+
+All notable changes to `hogwatch` are documented in this file.
+
+## [0.3.0] - Unreleased
+
+### Release candidates
+- Added a read-only Linux x86-64 desktop and terminal preview, procfs sampling, XDG preferences, and native CI archives for both operating systems.
+- Windows executables now use the static MSVC runtime, Control Flow Guard, an as-invoker manifest, version resources, and the application icon. Packages include embedded font licenses and dependency notices.
+- Corrected termination reporting, overlapping tree order, deep ancestry checks, and session file validation. GPU readings distinguish missing samples from zero. JSONL consumers should accept nullable counter fields as documented in the README.
+
+### Added
+- **Shared theme engine, 7 curated presets & OLED burn-in protection (`hogwatch-engine::theme`):**
+  - Built-in themes shared identically across `hogwatch.exe` (GUI) and `hogwatch-tui.exe` (TrueColor TUI): `midnight`, `oled`, `nord`, `gruvbox`, `tokyo-night`, `catppuccin`, and `daylight` (high-legibility light theme).
+  - **`oled` burn-in mitigation:** True `#000000` outer surfaces, low-luminance anti-glare palette, and automatic smooth 1-step serpentine (boustrophedon) pixel shifting (GUI: invariant `2r` px outer margins with repaint wakeup even when paused; TUI: 3×2 cell shift inside pure-black void on terminals `>= 84×26`).
+  - **Custom theme templating system:** Drop `.ini` files into `%LOCALAPPDATA%\hogwatch\themes\` with cycle-safe `extends` inheritance, switch live via GUI header dropdown / `Ctrl+T` or TUI `p` / header pill, persist via `settings.ini`, and bootstrap themes with `--theme`, `--list-themes`, `--export-theme`, and [`themes/template.ini`](themes/template.ini).
+- **Contributor & agent onboarding (`AGENTS.md` + `themes/README.md`):** Public-ready repo map, engineering invariants, extension recipes, and verification checklist.
+- **Leak, hung-app, and structural security rules (`hogwatch-core`):**
+  - `HandleLeak` (`HANDLES`): flags sustained 10-minute handle growth ($+1{,}500$) and extreme open-handle totals (exempting OS system processes).
+  - `ThreadLeak` (`THREADS`): flags sustained 10-minute thread growth ($+100$) and extreme thread counts.
+  - `Hung` (`HUNG`): non-blocking `IsHungAppWindow` detector ($\ge 10\text{ s}$ Warn, $\ge 60\text{ s}$ Critical) plus zero-I/O hot-loop detection (`0 B` I/O over a full 10-minute window on hot shells/runtimes/builds $\ge 30\text{ min}$ old).
+  - `SuspiciousSpawn` (`SECURITY`): Critical alert when core Windows OS image names (`svchost.exe`, `csrss.exe`, `dllhost.exe`, etc.) run outside `%SystemRoot%`, plus Warn heuristics for obfuscated hidden/download PowerShell and suspicious LOLBin invocations (`mshta`, `certutil`, `regsvr32`, `rundll32`, temp `wscript`/`cscript`).
+- **NDJSON telemetry streaming (`hogwatch-tui --jsonl <N>`):** Zero-dependency RFC-8259 JSONL export (`ts_unix_ms`, process metrics, deltas, hung seconds, flags) designed for DuckDB / Polars / separate Apache Parquet flight recorders without adding Arrow/Parquet bloat to the live binaries.
+- **Distribution & architecture templates:** Scoop, Winget, Chocolatey, and Microsoft Store Desktop Bridge MSIX (`runFullTrust`) manifest templates under `packaging/`, plus `docs/ARCHITECTURE.md`, `docs/PUBLISHING.md`, and cross-platform `macos-latest`/`ubuntu-latest` + MSRV 1.88 CI jobs.
+
+### Performance & Reliability
+- Added `StrPool` string interning in `hogwatch-engine` so identical image names, labels, and app names share a single `Arc<str>` allocation across hundreds of processes.
+- Upgraded `--bench` with `p99` latency and per-stage breakdown (`snap`, `gpu`, `hung`, `proc`).
+- GUI and TUI inspect drawers now display 10-minute handle/thread growth deltas and hung-window duration.
+- Hardened TUI terminal restoration via `WriteConsoleA` panic hook + `SetConsoleCtrlHandler`, fixed AltGr international keyboard input, sanitized wide/CJK/emoji/bidi characters to strict 1-cell columns, verified `hogwatch.exe` process ownership in single-instance window activation, bounded sampler shutdown join to 2 s, and separated `PidReused` reporting in `KillReport`.
+
+## [0.2.0] - 2026-12-07
+
+### Added
+- **Native TrueColor TUI & synchronous CLI (`hogwatch-tui.exe`):** Standalone console-subsystem binary (~790 KB, ~9 MB RAM, zero GPU driver or TUI-framework deps) featuring a half-block ASCII gradient banner, 2×4 Unicode Braille sparklines, per-core `▁▂▃▄▅▆▇█` meters, rounded box borders, double-buffered synchronized ANSI diff rendering, mouse click/wheel + full keyboard navigation, inspect drawer, batch-kill modal, help overlay, `--tui-shot` capture mode, and synchronous `--bench`/`--help`/`--version` execution.
+- **Batch & group remediation:** Right-click menu on groups, `End all N…` / `End K flagged…` actions in group details, and inline `End N…` buttons on aggregated alerts, all routed through the scrollable PID-reuse-safe confirmation modal.
+- **Full keyboard navigation:** `↑`/`↓` row stepping, `←`/`→`/`Enter` group collapse/expand, `Delete`/`Shift+Delete` kill confirmation, `Space` pause/resume, and filter-first `Esc` handling.
+- **Responsive layout for small and side-monitor windows:** Automatic compact summary bar below 740 px height, collapsible & scrollable `Needs attention` strip, proportional detail panel with a `×` close button, and dedicated side-by-side layout in group details.
+- **Safety, CLI & persistence:** Frame freeze while a context menu is open, orphan-children warning with one-click switch to tree kill, separate `already exited` count, clickable `Group` and `Parent` links, strict CLI argument validation, single-instance guard, and atomic `%LOCALAPPDATA%\hogwatch\settings.ini` persistence.
+
+### Performance
+- Cached filtered/sorted/expanded table rows, `LazyLock` `semibold` `FontFamily`, dropped unused `\GPU Process Memory(*)\Shared Usage` PDH counter (~25% faster GPU collection), added minimized/paused low-work mode, lifetime-cached static rules, throttled/negative-cached Claude session stats, stack-allocated 4 KB cmdline buffer, and downsampled sparkline meshes.
+
+## [0.1.0] - 2026-12-06
+
+- Initial release: single-syscall `NtQuerySystemInformation` sampler, PDH/DXGI GPU & VRAM monitoring with driver sanity bounds, pure `hogwatch-core` classifier and suspicion rules, and native dark egui/OpenGL desktop window.
