@@ -5,8 +5,63 @@
 | Platform | Desktop and terminal | Platform features |
 |---|---|---|
 | Windows x64 | `hogwatch.exe` and `hogwatch-tui.exe` | GPU and dedicated VRAM when available, window responsiveness, single-instance desktop, and confirmed process actions |
-| Linux x86-64 preview | `hogwatch` and `hogwatch-tui` | Read-only procfs monitoring, X11 or Wayland desktop, terminal over SSH, JSONL export. GPU, VRAM, window responsiveness and termination are unavailable. |
+| Linux x86-64 preview | `hogwatch` and `hogwatch-tui` | Read-only procfs monitoring, X11 or Wayland desktop, terminal over SSH, JSONL export. Hardware sensors depend on system drivers and permissions. GPU utilization, VRAM usage, window responsiveness and termination are unavailable. |
 | macOS | Portable core tests only | No desktop or terminal binary yet |
+
+## Choose a dashboard
+
+The default view combines process groups, resource usage and live hardware tiles. Click a sensor tile to inspect its channels. A wide window keeps the process table beside the sensor details. A narrow window opens the selected sensor group in the detail view.
+
+Press **F2** or start with `--configure`. Checked tiles appear when a source is available. The editor shows which counters are missing and why. Choose all available tiles, just process counters or just hardware tiles, then adjust individual entries. The desktop **Channels & names** tab lets you label a sensor and pin it to its tile. An offline pin stays offline until the same channel returns or you unpin it.
+
+In the terminal, use **↑/↓** to move, **Space** to toggle, **←/→** to cycle a pin, **Backspace** to clear it, **r** to rename, and **o** to change the startup view. **Enter** saves and **Esc** cancels. In the alias editor the first **Enter** accepts the text. Both apps load `dashboard.json` beside `settings.ini` under `%LOCALAPPDATA%\hogwatch` or `$XDG_CONFIG_HOME/hogwatch` (default `~/.config/hogwatch`). Restart other open windows to load changes.
+
+### Situation Room
+
+```text
+hogwatch --room --fullscreen
+hogwatch --room --new-window
+```
+
+Press **R** to switch between the room and the desktop dashboard, and **F11** for full screen. Snap a window to a half or corner to change the layout. The room uses the available area after display scaling. **F2 → Situation Room** controls the five panels. Hiding unavailable hardware or a selected panel makes room for the others. An empty agent panel collapses when the other workloads panel is enabled. The terminal uses its regular dashboard when the saved desktop start view is Situation Room.
+
+| Window | Room layout |
+|---|---|
+| 3840×2160, 2560×1440, 1920×1080 or one 4K corner | Workloads, core activity and alerts, hardware with a selectable trend |
+| 1920×2160 or 1280×1440 | Workloads and hardware above a full-width row of cores and warnings |
+| 3840×1080 or 2560×720 | Separate agent and application columns, cores with alerts, hardware |
+| Small windows | Vertically scrolling panels |
+
+Click a workload to follow its group through resorting. The short agent ID is the last six hex digits of the full CLI ID. Use the full ID in the selection bar to disambiguate matches. Click the CPU or memory heading to rank both lists. In **Hardware**, switch to **All channels** or select a reading to inspect its graph. App names, script names and your sensor labels may be visible on a shared screen.
+
+**The room opens locked.** Its switch guards management in this view only. The normal dashboard and terminal retain their existing controls. Leaving the room, minimizing, opening configuration or finishing a management session locks it again. Unlocking is a local interaction guard. It grants no OS permissions.
+
+- **Processes** freezes the candidate list. On Windows choose a PID, its tree or a group and review the confirmation. The existing system and launcher protections and PID plus creation-time checks still apply. Linux process actions remain read-only.
+- **Fans → RPM alerts** sets optional minimums for individual fans. Three consecutive low readings trigger a warning. One healthy reading clears it. A missing reading resets the history. Keep alerts off for fans designed to stop at idle. Saved alerts keep sensor sampling enabled even with hidden tiles. Pausing, minimizing or closing the app suspends monitoring.
+- **Fans → Cooling controls** can open installed controllers in their standard locations after confirmation. On Windows these include Argus Monitor, AMD Software and Fan Control. On Linux they include CoolerControl and Fancontrol GUI. On compatible Windows installations you can request an existing [Fan Control configuration](https://getfancontrol.com/docs/) from its `Configurations` folder. Starting a controller may apply saved settings. Verify the actual state there. Hogwatch does not write PWM values, modify curves or confirm changes made by another program.
+
+## Hardware sensors
+
+Press **S** from the dashboard or use `hogwatch --sensors` or `hogwatch-tui --sensors`. **Esc** returns to the dashboard. On Windows add `--new-window` to open another desktop instance.
+
+The overview defaults to the hottest reading for each temperature group and the fastest fan or pump. A fan with a warning takes priority unless a channel is pinned. A GPU hotspot, core and memory sensor can all report different temperatures. Check the name when comparing tools. Power tiles select one channel per group, preferring CPU package and GPU board power. Component, rail and package readings can overlap. Hogwatch never adds them to estimate wall power. PSU readings require an exposed sensor on a metered supply.
+
+Rows show the latest reading, minimum, arithmetic mean and maximum since sampling began or stats were reset. Trends retain 120 samples. Click a row and hover over the chart to inspect samples. On short windows click the row again to collapse the chart.
+
+- **Space** pauses updates. Use **Reset stats** or terminal **r** to start a fresh range. Select a group or use terminal **Tab** and **Shift+Tab** to filter the list. Other channels keep updating. In the terminal, **i** changes interval and the arrows or wheel scroll.
+- **Windows** reads GPU temperatures and RPM through WDDM. AMD ADL can add Radeon junction, memory and power readings. Windows storage can supply NVMe temperatures. Firmware can expose ACPI zones and IPMI sensors. Open **Sources** to inspect active providers.
+- **Optional Windows helper**. Build `hogwatch-sensors.exe` separately with .NET 10 and LibreHardwareMonitorLib for CPU temperature and power, board temperatures and fan speeds on compatible systems with PawnIO. Only the helper needs administrator access. Keep both Rust apps running as your normal user. See [`providers/windows/`](providers/windows/) for the local launcher, prerequisites and limitations. An existing LibreHardwareMonitor or Open Hardware Monitor WMI provider can also supply readings.
+- **Linux** reads hwmon temperatures, limits, alarms, RPM and measured or averaged power. It also reads thermal zones and derives CPU package watts from consecutive readable powercap energy counters. A VM, container or WSL instance may expose no host sensors.
+- **NVIDIA**. An installed NVML driver can supply GPU temperature, watts and measured fan RPM on both platforms. Some drivers report a percentage only. Hogwatch never converts it to RPM.
+- **Missing readings**. A reported zero fan speed is valid. An absent channel disappears and loses its history. Multiple sources may expose the same probe. A numbered board sensor or tachometer does not identify its physical header. Name it only after checking the board.
+
+Log hardware during a workload with one JSON object per sample, independent of the process stream.
+
+```text
+hogwatch-tui --sensors --interval 1 --jsonl 60 > sensors.jsonl
+```
+
+Each object has `seq`, completion time `ts_unix_ms`, `helper`, `helper_board` and a `sensors` array. The array can be empty. The helper status is `not_applicable` on Linux. Each channel has a source-specific `id`, `source`, `name`, `group`, `unit` (`celsius`, `rpm` or `watts`), `value`, nullable provider limits `high` and `critical`, and a provider `alarm` flag. Device names can identify hardware. Local aliases and RPM alert preferences stay out of the raw export.
 
 ## Process grouping
 
@@ -117,6 +172,9 @@ Windows process actions show a confirmation with a fixed set of targets. A succe
 
 ```text
 hogwatch                             Open the desktop window (activates existing instance)
+hogwatch --room --fullscreen         Full-screen Situation Room
+hogwatch --configure                 Configure dashboard tiles and startup
+hogwatch --sensors                   Inspect hardware readings and trends
 hogwatch --theme oled                Launch with a built-in or custom theme (e.g. oled, nord, daylight)
 hogwatch --list-themes               List all built-in and custom themes
 hogwatch --export-theme oled f.ini   Write a commented custom theme template based on `oled`
@@ -138,11 +196,55 @@ hogwatch-tui --export-theme oled f   Write a commented custom theme template bas
 hogwatch-tui --interval 2            Set sampling interval: 0.5, 1, 2, or 5 seconds
 hogwatch-tui --bench 30              Headless benchmark: 30 samples at 1 Hz (min/p50/p95/p99/max)
 hogwatch-tui --bench 10 --dump       Headless benchmark + dump all classified groups
+hogwatch-tui --configure             Edit dashboard preferences
+hogwatch-tui --sensors               Inspect sensor channels
+hogwatch-tui --agents                One compact JSON report for an agent
 hogwatch-tui --jsonl 300             Stream 300 NDJSON process snapshots to stdout
 hogwatch-tui --tui-shot out.txt      Capture a live TUI frame (add --ansi for TrueColor)
 hogwatch-tui --help                  Show CLI help
 hogwatch-tui --version               Show version
 ```
+
+### Coordinating agents and builds
+
+Use `hogwatch-tui` for synchronous results, especially in PowerShell. Both binaries accept `--agents` without opening a window or entering terminal mode. The default is one JSON object. A stream emits one object per sample and flushes each line.
+
+```text
+hogwatch-tui --agents --top 5 --sort memory
+hogwatch-tui --agents --jsonl 60 --interval 1 --top 3
+hogwatch-tui --agents --min-idle-cores 3 --min-free-mib 4096 --max-builds 0 --until-ready 30 --no-sensors
+hogwatch-tui --agents --max-gpu-c 80 --min-vram-mib 2048
+```
+
+A PowerShell worker can defer its build when the machine is busy.
+
+```powershell
+$report = hogwatch-tui --agents --min-idle-cores 2 --min-free-mib 2048 --max-builds 0 --until-ready 15 --no-sensors
+$code = $LASTEXITCODE
+if ($code -eq 0) {
+    cargo build --locked
+} elseif ($code -in 3, 4) {
+    ($report | ConvertFrom-Json).check
+} else {
+    throw "Hogwatch could not check capacity. Exit code $code."
+}
+```
+
+| Option | Contract |
+|---|---|
+| `--top N`, `--sort KEY` | Limit each list to 1–100 entries, default 5. Sort workloads by `cpu` (default), `memory`, `gpu` or `vram`. Totals and change counts cover all visible groups. |
+| `--jsonl N`, `--interval S` | Stream 1–86400 reports. Intervals are 0.5, 1, 2 or 5 seconds. Exit status uses the final report. |
+| `--min-idle-cores N`, `--min-free-mib N`, `--min-vram-mib N` | Require idle CPU capacity, available RAM or free dedicated video memory. CPU accepts fractional logical cores. |
+| `--max-builds N`, `--max-agents N` | Limit concurrent visible build processes or agent groups. Counts depend on process visibility and classification. |
+| `--max-cpu-c N`, `--max-gpu-c N`, `--max-board-c N` | Require the hottest reading in the group to be at or below the chosen Celsius limit. Unavailable data cannot pass. |
+| `--no-sensors` | Skip hardware probes. Incompatible with temperature checks. |
+| `--until-ready N` | Wait for two consecutive passing reports within 2–86400 probes. Requires a check. Mutually exclusive with `--jsonl`. Emits only the last report. Probe counts include cached controller readings. |
+
+Exit **0** means ready or unchecked, **1** means sampling or output failed, **2** means invalid options, **3** means at least one limit failed or the ready streak was too short, and **4** means required counters were missing. When checks fail and other data is missing, **3** takes precedence. Inspect `check.insufficient` and `check.unknown`. This observation reserves no resources. Workers sharing an exclusive job slot still need a queue or lock.
+
+The `hogwatch.agents.v1` report contains `seq`, `ts_unix_ms`, `machine`, `hardware`, `check`, `agent_totals`, `changes`, `agents`, `other`, `other_count`, `alerts` and `alert_count`. `changes` is null on the first observation. Later it counts newly seen and departed agent groups. Workloads include an opaque 16-digit hex ID, tool counts, CPU in logical cores, memory in bytes, optional GPU values, and busiest process identity. Use the PID together with its creation time, encoded here as a decimal string. Treat IDs as local to a machine and boot. Reports omit process names, command lines, paths and session titles. They still reveal activity, process IDs and resource use.
+
+Hardware status is `live`, `empty`, `unavailable` or `disabled`. Metrics use `_c`, `_rpm` and `_w` suffixes and retain their source. The agent CLI ignores local display preferences. Missing metrics are absent. Thermal checks use unrounded measurements. Summary values are rounded for display.
 
 ### JSONL and privacy
 
@@ -174,6 +276,9 @@ duckdb -c "COPY (SELECT * FROM read_json_auto('trace.jsonl')) TO 'trace.parquet'
 
 | Action | Desktop GUI (`hogwatch`) | Terminal UI (`hogwatch-tui`) |
 |---|---|---|
+| Configure dashboard | `F2` | `F2` or `,` |
+| Situation Room / full screen | `R` / `F11` | Desktop only |
+| Hardware sensors | `S` | `s` |
 | Filter (name, cmdline, path, group subtitle, flag, PID) | `Ctrl+F` | `/` or `Ctrl+F` |
 | Navigate rows | `↑` / `↓` | `↑` / `↓`, `j` / `k`, `PgUp` / `PgDn`, `Home` / `End` |
 | Expand / collapse group | `→` / `←` / `Enter` | `→` / `l`, `←` / `h`, `Enter` |

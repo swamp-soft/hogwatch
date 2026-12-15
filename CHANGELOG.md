@@ -4,6 +4,16 @@ All notable changes to `hogwatch` are documented in this file.
 
 ## [0.3.0] - Unreleased
 
+### Dashboards and automation
+- Added shared tile visibility, per-channel names and pins, startup choices, availability explanations and a desktop hardware inspector. Press **F2** to configure.
+- Added the desktop Situation Room with full-screen, half-screen and compact layouts. Select groups by stable ID, review a frozen process list and unlock management for one session.
+- Added optional low-RPM alerts, confirmed handoff to installed cooling apps and requests for existing Fan Control profiles. The sensor helper remains read-only.
+- Added `--agents` JSON reports, sorted group summaries and bounded readiness checks for CPU, RAM, VRAM, temperatures and concurrent work. The original process JSONL format is unchanged.
+
+### Hardware monitoring
+- Added read-only providers, trend history and hardware-only JSONL logging via `--sensors --jsonl N`. Supported readings include Celsius, RPM and watts. Linux covers hwmon, thermal zones and readable powercap package energy. The optional NVIDIA driver reader is available on both platforms.
+- Windows can read GPU, NVMe and firmware telemetry directly. An optional Windows helper can provide CPU, board and fan data through LibreHardwareMonitorLib and PawnIO. Build it separately. The default packages still contain two native executables.
+
 ### Release candidates
 - Added a read-only Linux x86-64 desktop and terminal preview, procfs sampling, XDG preferences, and native CI archives for both operating systems.
 - Windows executables now use the static MSVC runtime, Control Flow Guard, an as-invoker manifest, version resources, and the application icon. Packages include embedded font licenses and dependency notices.

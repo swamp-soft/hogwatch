@@ -28,6 +28,10 @@ hogwatch/
 ├── engine/                # `hogwatch-engine` — Windows collectors & shared domain logic
 │   └── src/
 │       ├── sys/           # Single-syscall NtQuerySystemInformation, PDH/DXGI GPU, IsHungAppWindow, details/kill
+│       ├── linux/         # Linux procfs collectors and read-only process support
+│       ├── sensors/       # Read-only temperature, RPM and watt providers and channel history
+│       ├── dashboard.rs   # Shared tiles, availability, pins, aliases and local RPM warnings
+│       ├── report.rs      # Bounded agent JSON reports and readiness checks (--agents)
 │       ├── sampler.rs     # Rolling 10-min checkpoint ring, StrPool interning, Frame assembly
 │       ├── kill.rs        # Leaf-first kill planner, cross-group & orphan warnings, async worker
 │       ├── theme.rs       # Shared Theme, 7 curated presets, OLED serpentine pixel-shift, custom .ini loader
@@ -40,6 +44,8 @@ hogwatch/
 │       ├── main.rs        # CLI flags, single-instance Win32 mutex/activation, eframe bootstrap
 │       └── ui/
 │           ├── app.rs     # Main UI, OLED pixel-shift margins, keyboard nav, cached rows, modals
+│           ├── configure.rs, sensors.rs  # Dashboard settings, sensor summary, inspector and history
+│           ├── room/      # Situation Room geometry, monitoring panels and confirmed actions
 │           ├── theme.rs   # Dynamic GuiPalette bridge + egui Visuals + system font loader
 │           ├── widgets.rs # Custom sparklines, per-core bars, meters, chips, app icon
 │           └── qa.rs      # Headless non-focus-stealing PNG screenshot harness (--qa-shot)
@@ -48,7 +54,10 @@ hogwatch/
 │       ├── main.rs        # CLI flags, interactive loop, --tui-shot capture
 │       ├── canvas.rs      # Double-buffered cell grid, Braille sparklines, DEC sync ANSI diff, cell sanitizer
 │       ├── app.rs         # Layout, OLED cell shift, keyboard/mouse handling, modals
+│       ├── configure.rs, sensors.rs  # Keyboard dashboard settings and hardware view
+│       ├── term_linux.rs  # Linux terminal input, output and restore
 │       └── term.rs        # Raw Win32 console I/O, mouse, AltGr, panic/Ctrl-C restore
+├── providers/windows/     # Optional .NET 10 sensor helper, built and tested separately
 ├── themes/                # Custom theme template (`template.ini`) and theme guide (`README.md`)
 ├── docs/                  # `ARCHITECTURE.md`, `PUBLISHING.md`
 ├── packaging/             # Scoop, Winget, Chocolatey, and Microsoft Store MSIX manifests
@@ -118,6 +127,10 @@ cargo build --locked --release --workspace
 .\target\release\hogwatch.exe --theme oled --qa-shot oled.png --qa-size 1240x820
 .\target\release\hogwatch.exe --theme daylight --qa-shot daylight.png --qa-size 1240x820
 .\target\release\hogwatch-tui.exe --theme oled --tui-shot tui-oled.txt --tui-size 132x38
+.\target\release\hogwatch.exe --room --qa-shot target\room.png --qa-size 1920x1080
+.\target\release\hogwatch.exe --room --qa-panel fans --qa-shot target\fans.png --qa-size 720x520
+.\target\release\hogwatch-tui.exe --agents --no-sensors --top 1
+.\target\release\hogwatch-tui.exe --sensors --jsonl 1
 ```
 
 Inspect screenshots and TUI captures directly before shipping UI changes, and remove temporary capture files before committing.

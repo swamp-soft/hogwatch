@@ -126,7 +126,7 @@ def package(meta, output, repository):
             raise ValueError(f"Unexpected version for {name}: {version}")
     readme = Path("README.md").read_text("utf8")
     revision = os.environ.get("GITHUB_SHA", TAG)
-    for path in ("packaging/", "docs/PUBLISHING.md", "AGENTS.md", "docs/ARCHITECTURE.md"):
+    for path in ("packaging/", "docs/PUBLISHING.md", "AGENTS.md", "docs/ARCHITECTURE.md", "providers/windows/"):
         link = f"[`{path}`]({path})"
         replacement = f"`{path}`"
         if repository:
@@ -137,6 +137,38 @@ def package(meta, output, repository):
     lines = subprocess.check_output([release / BINARIES[1], "--jsonl", "1"], timeout=45).splitlines()
     if not lines or any(json.loads(row)["seq"] != 1 for row in lines):
         raise ValueError("Expected one nonempty sampler frame")
+    sensor_frame = json.loads(subprocess.check_output(
+        [release / BINARIES[1], "--sensors", "--jsonl", "1"], timeout=20
+    ))
+    if sensor_frame["seq"] != 1 or not isinstance(sensor_frame["sensors"], list):
+        raise ValueError("Expected one hardware frame, possibly with no exposed sensors")
+    if sensor_frame["helper"] not in (
+        {"offline", "connected", "empty", "busy", "unavailable", "invalid"}
+        if WINDOWS else {"not_applicable"}
+    ):
+        raise ValueError("Unexpected sensor helper status")
+    if sensor_frame["helper_board"] not in {
+        "active", "retrying", "no_controller", "no_channels", "no_values", "read_error", "unknown"
+    }:
+        raise ValueError("Unexpected motherboard detection status")
+    units = {"Cpu": "celsius", "Gpu": "celsius", "Board": "celsius", "Drive": "celsius",
+             "Other": "celsius", "Fan": "rpm", "CpuPower": "watts", "GpuPower": "watts",
+             "Psu": "watts", "Power": "watts"}
+    for channel in sensor_frame["sensors"]:
+        if channel["unit"] != units[channel["group"]]:
+            raise ValueError("Sensor has incorrect units")
+    agent_frame = json.loads(subprocess.check_output(
+        [release / BINARIES[1], "--agents", "--top", "1", "--no-sensors", "--min-idle-cores", "0"],
+        timeout=45,
+    ))
+    if (agent_frame["schema"] != "hogwatch.agents.v1"
+            or agent_frame["hardware"]["status"] != "disabled"
+            or agent_frame["check"]["state"] != "ready"
+            or any(len(agent_frame[k]) > 1 for k in ("agents", "other", "alerts"))):
+        raise ValueError("Invalid agent snapshot")
+    for field in ("cmdline", "exe", "label", "title", "path", "image", "subtitle"):
+        if f'"{field}":' in json.dumps(agent_frame):
+            raise ValueError("Agent snapshot contains a private process field")
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output) as tmp:
         stage = Path(tmp) / NAME

@@ -27,6 +27,25 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Test workspace
         run: cargo test --locked --workspace
+      - name: Set up the optional Windows sensor helper SDK
+        if: runner.os == 'Windows'
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+      - name: Test the helper and Rust reader without opening hardware
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $project = 'providers/windows/Hogwatch.Sensors.csproj'
+          dotnet restore $project --locked-mode --source https://api.nuget.org/v3/index.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet build $project --no-restore -c Debug
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked -p hogwatch-engine sensor_host_interop -- --ignored
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet publish $project --no-restore -c Release -o target/sensor-helper
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\target\sensor-helper\hogwatch-sensors.exe --self-test
       - name: Build and verify release archive
         run: python packaging/release.py
       - uses: actions/upload-artifact@v7
