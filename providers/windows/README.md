@@ -4,7 +4,7 @@ Hogwatch's desktop and terminal are native Rust executables. Both work independe
 
 ## Local build
 
-Use a .NET 10 x64 SDK and the locked NuGet dependencies. Build as your regular user from the repository root.
+Build as your regular user from the repository root. Use the exact .NET 10 x64 SDK specified in [`global.json`](../../global.json). Run `dotnet --version` there to check the selected SDK. The single-file analyzer is included in the dependency lock and can change between SDK patches. When updating the SDK, regenerate and review `packages.lock.json` in the same change. The Rust binaries build independently of .NET.
 
 ```powershell
 $project = 'providers/windows/Hogwatch.Sensors.csproj'
