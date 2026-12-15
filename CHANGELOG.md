@@ -9,6 +9,7 @@ All notable changes to `hogwatch` are documented in this file.
 - Added the desktop Situation Room with full-screen, half-screen and compact layouts. Select groups by stable ID, review a frozen process list and unlock management for one session.
 - Added optional low-RPM alerts, confirmed handoff to installed cooling apps and requests for existing Fan Control profiles. The sensor helper remains read-only.
 - Added `--agents` JSON reports, sorted group summaries and bounded readiness checks for CPU, RAM, VRAM, temperatures and concurrent work. The original process JSONL format is unchanged.
+- CLI tools now exit cleanly when a pipe reader finishes early, including during benchmarks and hardware streams.
 
 ### Hardware monitoring
 - Added read-only providers, trend history and hardware-only JSONL logging via `--sensors --jsonl N`. Supported readings include Celsius, RPM and watts. Linux covers hwmon, thermal zones and readable powercap package energy. The optional NVIDIA driver reader is available on both platforms.
@@ -17,6 +18,7 @@ All notable changes to `hogwatch` are documented in this file.
 ### Release candidates
 - Added a read-only Linux x86-64 desktop and terminal preview, procfs sampling, XDG preferences, and native CI archives for both operating systems.
 - Windows executables now use the static MSVC runtime, Control Flow Guard, an as-invoker manifest, version resources, and the application icon. Packages include embedded font licenses and dependency notices.
+- Fixed a Windows classification error that could list Registry and Memory Compression as ordinary apps and flag kernel memory compression as runaway work.
 - Corrected termination reporting, overlapping tree order, deep ancestry checks, and session file validation. GPU readings distinguish missing samples from zero. JSONL consumers should accept nullable counter fields as documented in the README.
 
 ### Added

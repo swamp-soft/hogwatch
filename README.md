@@ -121,9 +121,25 @@ Alerts are heuristics. Inspect the process and its work before taking action. Si
 
 ## Installation
 
-### Prebuilt Release (Windows x64)
+### Get a build
 
-Download `hogwatch-vX.Y.Z-x86_64-pc-windows-msvc.zip` from Releases, verify its `.sha256` checksum, and place `hogwatch.exe` and `hogwatch-tui.exe` anywhere on your `PATH`.
+For a preview, open **Actions → CI** in the repository and choose a successful `main` run. Download `hogwatch-Windows-x64` or `hogwatch-Linux-x64` under **Artifacts**. Unzip the download to find the platform archive and its `.sha256` file. CI retains these builds for seven days. Tagged releases use the same archive layout.
+
+### Windows x64
+
+Open PowerShell in the folder containing the platform ZIP and checksum. These commands verify the archive, extract it into a new directory and open the Situation Room.
+
+```powershell
+$zip = 'hogwatch-v0.3.0-x86_64-pc-windows-msvc.zip'
+$expected = ((Get-Content -LiteralPath "$zip.sha256" -Raw) -split '\s+')[0]
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash -ne $expected) {
+    throw 'Hogwatch archive checksum mismatch'
+}
+Expand-Archive -LiteralPath $zip -DestinationPath .\hogwatch-local -ErrorAction Stop
+.\hogwatch-local\hogwatch.exe --new-window --room
+```
+
+Run `.\hogwatch-local\hogwatch-tui.exe --agents` in the same folder for a JSON snapshot. Paths starting with `.\` are relative to your current folder. Add the extracted directory to `PATH` to run the commands below from anywhere. Build the optional sensor helper from [`providers/windows/`](providers/windows/) separately.
 
 The source repository contains distribution templates in [`packaging/`](packaging/) and instructions in [`docs/PUBLISHING.md`](docs/PUBLISHING.md).
 

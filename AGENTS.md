@@ -4,10 +4,10 @@ Welcome to `hogwatch`! This file gives human contributors and AI coding agents e
 
 ## 1. Project Mission & Non-Goals
 
-`hogwatch` is a low-overhead, reference-quality native Windows 64-bit process & AI-agent monitor shipped as **two zero-bloat binaries** sharing one engine:
+`hogwatch` monitors processes, AI agents and hardware on Windows x64 and Linux x86-64. Each platform archive contains **two native Rust binaries** sharing one engine. The optional Windows sensor helper has a separate [build and test guide](providers/windows/README.md).
 
-- **`hogwatch.exe`** (`app/`): Native OpenGL desktop GUI (`eframe`/`egui` + `glow`), single-instance, zero console flash, ~4 MB binary, ~0.1% idle CPU.
-- **`hogwatch-tui.exe`** (`tui/`): Native 24-bit TrueColor ASCII/Braille terminal UI & synchronous CLI (`--bench`, `--jsonl`, `--list-themes`, `--export-theme`, `--tui-shot`), ~800 KB binary, ~9 MB RAM, zero TUI-framework dependencies.
+- **`hogwatch`** in `app/` uses `eframe`, `egui` and `glow` for the OpenGL desktop. Windows reuses the existing window by default. Use `--room --new-window` for a separate display.
+- **`hogwatch-tui`** in `tui/` provides a TrueColor terminal UI and synchronous CLI without a TUI framework. Use `--bench 30` to measure local sampling cost and memory usage. Use `--agents` for a bounded report without command lines or paths.
 
 **Explicit Non-Goals:**
 - Do **not** add async runtimes (`tokio`), TUI frameworks (`ratatui`/`crossterm`), or Apache Arrow/Parquet crates to this workspace. Columnar Parquet recording/analysis belongs in a separate companion tool fed by `hogwatch-tui --jsonl`.
@@ -25,7 +25,7 @@ hogwatch/
 │       ├── classify.rs    # Process classification, agent attribution, game/app grouping, anti-spoofing
 │       ├── flags.rs       # Static (birth-time) & dynamic (per-tick) anomaly & security rules
 │       └── lib.rs
-├── engine/                # `hogwatch-engine` — Windows collectors & shared domain logic
+├── engine/                # `hogwatch-engine` — platform collectors & shared domain logic
 │   └── src/
 │       ├── sys/           # Single-syscall NtQuerySystemInformation, PDH/DXGI GPU, IsHungAppWindow, details/kill
 │       ├── linux/         # Linux procfs collectors and read-only process support
@@ -134,3 +134,9 @@ cargo build --locked --release --workspace
 ```
 
 Inspect screenshots and TUI captures directly before shipping UI changes, and remove temporary capture files before committing.
+
+For the Situation Room, also check a vertical split at 1280×1440 and 853×960, a horizontal split at 2560×720 and a full 3840×2160 display. Store private review evidence under the ignored `target/` directory.
+
+On Linux run the same Cargo checks and use `./target/release/hogwatch-tui` for headless checks over SSH. Run `--qa-shot` only in a graphical session. A VM may return an empty `sensors` array. Check that `--configure` explains unavailable sources. Linux process management remains read-only.
+
+On macOS run `cargo test --locked -p hogwatch-core`. Only the portable core currently targets macOS.
