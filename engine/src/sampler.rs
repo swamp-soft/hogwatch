@@ -329,7 +329,10 @@ impl Sampler {
                     if d.exe_path.is_none() && p.pid > 4 {
                         // Fallback via `SystemProcessIdInformation` (no process handle required) so a
                         // process with a restrictive self-DACL cannot hide its path from anti-spoofing rules.
-                        d.exe_path = ntproc::image_path_by_pid(p.pid, &self.dos_map);
+                        d.exe_path =
+                            ntproc::image_path_by_pid(p.pid, &self.dos_map).filter(|path| {
+                                !ntproc::is_kernel_image_label(p.ppid, p.session_id, &image, path)
+                            });
                     }
                     #[cfg(target_os = "linux")]
                     let (image, d) = (self.interner.intern(&p.name), details::query(p));
@@ -1615,6 +1618,13 @@ mod tests {
         );
         for (i, p) in f.procs.iter().enumerate() {
             assert!(f.groups[p.group].members.contains(&i));
+            #[cfg(windows)]
+            if p.ppid == 4 && matches!(&*p.image, "Registry" | "Memory Compression") {
+                assert_eq!(p.role, Role::System, "{}", p.image);
+                assert_eq!(f.groups[p.group].kind, OwnerKind::System);
+                assert!(p.exe.is_none());
+                assert!(!crate::kill::can_kill(p));
+            }
             if let Some(tp) = p.tree_parent {
                 assert_eq!(f.procs[tp].group, p.group);
                 assert_eq!(f.procs[tp].pid, p.ppid);

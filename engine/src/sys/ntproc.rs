@@ -79,6 +79,21 @@ pub fn image_path_by_pid(pid: u32, dos_map: &[(String, char)]) -> Option<Arc<str
     None
 }
 
+/// Windows can return a bare accounting label instead of an executable path
+/// for these two kernel processes. Match the entire lookup result and the
+/// corresponding snapshot entry. A path with the same basename is still a path.
+pub(crate) fn is_kernel_image_label(
+    parent_pid: u32,
+    session_id: u32,
+    image: &str,
+    lookup: &str,
+) -> bool {
+    matches!(
+        (parent_pid, session_id, image, lookup),
+        (4, 0, "Registry", "Registry") | (4, 0, "Memory Compression", "MemCompression")
+    )
+}
+
 fn translate_nt_device_path(nt_path: &str, dos_map: &[(String, char)]) -> String {
     for (dev, drive) in dos_map {
         if nt_path.len() > dev.len()
@@ -421,6 +436,29 @@ mod tests {
         let n = std::thread::available_parallelism().unwrap().get().min(64);
         assert_eq!(out.len(), n);
         assert!(out.iter().all(|v| (0.0..=1.0).contains(v)));
+    }
+
+    #[test]
+    fn kernel_accounting_labels_require_exact_snapshot_and_lookup_pairs() {
+        for (image, label) in [
+            ("Registry", "Registry"),
+            ("Memory Compression", "MemCompression"),
+        ] {
+            assert!(is_kernel_image_label(4, 0, image, label));
+            for (parent, session, name) in [(44, 0, image), (4, 1, image), (4, 0, "Other")] {
+                assert!(!is_kernel_image_label(parent, session, name, label));
+            }
+            for lookup in [
+                format!(r"C:\Apps\{label}"),
+                format!(r"\Device\Volume\{label}"),
+                format!("{label}.exe"),
+                format!("{label} "),
+            ] {
+                assert!(!is_kernel_image_label(4, 0, image, &lookup));
+            }
+        }
+        assert!(!is_kernel_image_label(4, 0, "Registry", "MemCompression"));
+        assert!(!is_kernel_image_label(4, 0, "Registry.exe", "Registry"));
     }
 
     #[test]
