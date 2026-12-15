@@ -13,11 +13,11 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use hogwatch_engine::bench;
 use hogwatch_engine::export;
 use hogwatch_engine::sampler::{self, Sampler};
 use hogwatch_engine::settings::{Settings, is_valid_interval};
 use hogwatch_engine::theme::{ThemeRegistry, sanitize_theme_id};
+use hogwatch_engine::{bench, cli};
 
 use crate::app::TuiApp;
 use crate::canvas::Canvas;
@@ -70,6 +70,10 @@ enum Mode {
     },
 }
 
+fn cli_output(write: impl FnOnce(&mut dyn std::io::Write) -> std::io::Result<()>) -> ExitCode {
+    ExitCode::from(cli::output(write))
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--agents") {
@@ -92,12 +96,16 @@ fn main() -> ExitCode {
     while i < args.len() {
         match args[i].as_str() {
             "-h" | "--help" => {
-                print!("{HELP}\nAGENT REPORTS:\n{}", hogwatch_engine::report::HELP);
-                return ExitCode::SUCCESS;
+                return cli_output(|out| {
+                    write!(
+                        out,
+                        "{HELP}\nAGENT REPORTS:\n{}",
+                        hogwatch_engine::report::HELP
+                    )
+                });
             }
             "-V" | "--version" => {
-                println!("hogwatch-tui {VERSION}");
-                return ExitCode::SUCCESS;
+                return cli_output(|out| writeln!(out, "hogwatch-tui {VERSION}"));
             }
             "--sensors" => sensors = true,
             "--configure" => configure = true,
@@ -242,18 +250,7 @@ fn main() -> ExitCode {
     }
 
     if list_themes {
-        for t in registry.all() {
-            let flags = match (t.light, t.oled_shift) {
-                (true, _) => " [light]",
-                (false, true) => " [OLED burn-in shift]",
-                _ => "",
-            };
-            println!("{:<14} {}{} — {}", t.id, t.name, flags, t.description);
-        }
-        if let Some(dir) = hogwatch_engine::theme::themes_dir() {
-            println!("\nCustom themes folder: {}", dir.display());
-        }
-        return ExitCode::SUCCESS;
+        return cli_output(|out| cli::list_themes(out, &registry));
     }
 
     if let Some((name, out_path)) = export_theme {
@@ -265,18 +262,22 @@ fn main() -> ExitCode {
             eprintln!("error writing {}: {e}", out_path.display());
             return ExitCode::FAILURE;
         }
-        println!(
-            "Wrote starter theme template based on '{}' to {}",
-            t.id,
-            out_path.display()
-        );
-        if let Some(dir) = hogwatch_engine::theme::themes_dir() {
-            println!(
-                "Drop edited .ini files into {} and launch with --theme <filename>.",
-                dir.display()
-            );
-        }
-        return ExitCode::SUCCESS;
+        return cli_output(|out| {
+            writeln!(
+                out,
+                "Wrote starter theme template based on '{}' to {}",
+                t.id,
+                out_path.display()
+            )?;
+            if let Some(dir) = hogwatch_engine::theme::themes_dir() {
+                writeln!(
+                    out,
+                    "Drop edited .ini files into {} and launch with --theme <filename>.",
+                    dir.display()
+                )?;
+            }
+            Ok(())
+        });
     }
 
     let mode = if let Some(path) = shot_path {
@@ -297,25 +298,15 @@ fn main() -> ExitCode {
 
     let launch = Launch { sensors, configure };
     match mode {
-        Mode::Bench { n, dump } => {
-            bench::run(n, dump);
-            ExitCode::SUCCESS
-        }
-        Mode::Jsonl { n } => {
+        Mode::Bench { n, dump } => cli_output(|out| bench::run(n, dump, out)),
+        Mode::Jsonl { n } => cli_output(|out| {
             let iv = Duration::from_secs_f32(settings.interval);
-            let result = if sensors {
-                hogwatch_engine::sensors::stream_jsonl(n, iv, std::io::stdout())
+            if sensors {
+                hogwatch_engine::sensors::stream_jsonl(n, iv, out)
             } else {
-                export::stream_jsonl(n, iv, std::io::stdout())
-            };
-            match result {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    ExitCode::FAILURE
-                }
+                export::stream_jsonl(n, iv, out)
             }
-        }
+        }),
         Mode::Shot { path, w, h, ansi } => run_shot(path, w, h, ansi, &settings, registry, launch),
         Mode::Interactive => run_interactive(&settings, registry, launch),
     }

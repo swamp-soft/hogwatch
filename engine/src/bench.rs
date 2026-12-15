@@ -1,5 +1,6 @@
 //! Headless sampler benchmark (`--bench N [--dump]`).
 
+use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
 use crate::model::Group;
@@ -8,10 +9,9 @@ use crate::sampler::Sampler;
 const GIB: f64 = 1_073_741_824.0;
 const MIB: f64 = 1_048_576.0;
 
-pub fn run(n: usize, dump: bool) {
+pub fn run(n: usize, dump: bool, out: &mut dyn Write) -> io::Result<()> {
     if n == 0 {
-        println!("samples 0 (pass a count >= 1)");
-        return;
+        return writeln!(out, "samples 0 (pass a count >= 1)");
     }
     let mut s = Sampler::new();
     let _ = s.sample();
@@ -33,14 +33,19 @@ pub fn run(n: usize, dump: bool) {
     costs.sort();
     let ms = |d: Duration| d.as_secs_f64() * 1000.0;
     let Some(f) = last else {
-        println!("no frames");
-        return;
+        return writeln!(out, "no frames");
     };
-    println!("samples {}  wall {:.1}s", costs.len(), wall.as_secs_f64());
+    writeln!(
+        out,
+        "samples {}  wall {:.1}s",
+        costs.len(),
+        wall.as_secs_f64()
+    )?;
     let p99_idx = (costs.len() * 99 / 100).min(costs.len() - 1);
     let other_ms =
         (ms(f.sample_cost) - ms(f.gpu_cost) - ms(f.snap_cost) - ms(f.hung_cost)).max(0.0);
-    println!(
+    writeln!(
+        out,
         "sample cost ms: min {:.2}  p50 {:.2}  p95 {:.2}  p99 {:.2}  max {:.2}   (last: snap {:.2}, gpu {:.2}, hung {:.2}, proc {:.2})",
         ms(costs[0]),
         ms(costs[costs.len() / 2]),
@@ -51,13 +56,15 @@ pub fn run(n: usize, dump: bool) {
         ms(f.gpu_cost),
         ms(f.hung_cost),
         other_ms
-    );
-    println!(
+    )?;
+    writeln!(
+        out,
         "self: cpu {:.3} cores  private ws {:.1} MB",
         f.self_cpu,
         f.self_mem as f64 / MIB
-    );
-    println!(
+    )?;
+    writeln!(
+        out,
         "machine: cpu {:.1}%  procs {}  groups {}  alerts {}  gpu {}  unattributed {:.2} cores",
         f.cpu * 100.0,
         f.procs.len(),
@@ -74,12 +81,13 @@ pub fn run(n: usize, dump: bool) {
             "unavailable".into()
         },
         f.unattributed
-    );
+    )?;
     let mut g: Vec<&Group> = f.groups.iter().collect();
     g.sort_by(|a, b| b.cpu_avg_10m.total_cmp(&a.cpu_avg_10m));
-    println!("top groups by CPU (avg over the run):");
+    writeln!(out, "top groups by CPU (avg over the run):")?;
     for x in g.iter().take(12) {
-        println!(
+        writeln!(
+            out,
             "  {:<44} {:>10?} {:>6.2} cores  {:>8.0} MB  gpu {:>4}  n={}",
             truncate(&x.title, 44),
             x.kind,
@@ -87,10 +95,10 @@ pub fn run(n: usize, dump: bool) {
             x.mem as f64 / MIB,
             crate::fmt::pct(x.gpu),
             x.members.len()
-        );
+        )?;
     }
     if dump || std::env::var_os("HOGWATCH_DUMP").is_some() {
-        println!("all groups:");
+        writeln!(out, "all groups:")?;
         for x in &g {
             let labels: Vec<String> = x
                 .members
@@ -104,16 +112,17 @@ pub fn run(n: usize, dump: bool) {
                     )
                 })
                 .collect();
-            println!(
+            writeln!(
+                out,
                 "  {:<40} {:>10?} n={:<3} {}",
                 truncate(&x.title, 40),
                 x.kind,
                 x.members.len(),
                 labels.join(" | ")
-            );
+            )?;
         }
     }
-    println!("alerts:");
+    writeln!(out, "alerts:")?;
     for a in f.alerts.iter().take(20) {
         let base = a.proc_.map_or_else(
             || f.groups[a.group].title.to_string(),
@@ -124,14 +133,16 @@ pub fn run(n: usize, dump: bool) {
         } else {
             base
         };
-        println!(
+        writeln!(
+            out,
             "  {:?} {:?} {} — {}",
             a.severity,
             a.flag.code,
             crate::fmt::sanitize_meta(&who, 160),
             crate::fmt::sanitize_meta(&a.flag.reason, 256)
-        );
+        )?;
     }
+    Ok(())
 }
 
 fn truncate(s: &str, n: usize) -> String {

@@ -110,6 +110,15 @@ def notices(packages):
     return "\n\n".join(parts) + "\n"
 
 
+def verify_closed_pipe(binary, *args):
+    # Close the reader before spawning to avoid a race with short commands like "head".
+    reader, writer = os.pipe()
+    os.close(reader)
+    with os.fdopen(writer, "wb", buffering=0) as output:
+        subprocess.run([binary, *args], stdout=output, stderr=subprocess.PIPE,
+                       timeout=30, check=True)
+
+
 def package(meta, output, repository):
     release = Path(meta["target_directory"]) / TARGET / "release"
     if WINDOWS:
@@ -132,6 +141,12 @@ def package(meta, output, repository):
         if repository:
             replacement = link.replace(f"]({path})", f"](https://github.com/{repository}/tree/{revision}/{path})")
         readme = readme.replace(link, replacement)
+
+    for name in BINARIES:
+        verify_closed_pipe(release / name, "--bench", "1")
+        verify_closed_pipe(release / name, "--list-themes")
+        verify_closed_pipe(release / name, "--agents", "--help")
+    verify_closed_pipe(release / BINARIES[1], "--sensors", "--jsonl", "1")
 
     # Smoke-test actual sampler output with an independent JSON parser. Never print telemetry.
     lines = subprocess.check_output([release / BINARIES[1], "--jsonl", "1"], timeout=45).splitlines()

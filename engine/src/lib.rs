@@ -1,7 +1,8 @@
-//! Shared Windows sampling engine, termination planner, formatting, settings, and benchmark runner
+//! Shared Windows and Linux sampling engine, termination planner, formatting, settings, and benchmark runner
 //! used by both the desktop GUI (`hogwatch`) and the terminal UI (`hogwatch-tui`).
 
 pub mod bench;
+pub mod cli;
 pub mod dashboard;
 pub mod export;
 pub mod fmt;

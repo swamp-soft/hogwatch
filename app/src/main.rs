@@ -12,11 +12,11 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use eframe::egui;
-use hogwatch_engine::bench;
 use hogwatch_engine::model::Frame;
 use hogwatch_engine::sampler;
 use hogwatch_engine::settings::{Settings, is_valid_interval};
 use hogwatch_engine::theme::{ThemeRegistry, sanitize_theme_id};
+use hogwatch_engine::{bench, cli};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[cfg(windows)]
@@ -79,14 +79,16 @@ fn main() -> eframe::Result {
     while i < args.len() {
         match args[i].as_str() {
             "-h" | "--help" => {
-                ensure_console();
-                print!("{HELP}\nAGENT REPORTS:\n{}", hogwatch_engine::report::HELP);
-                return Ok(());
+                return cli_output(|out| {
+                    write!(
+                        out,
+                        "{HELP}\nAGENT REPORTS:\n{}",
+                        hogwatch_engine::report::HELP
+                    )
+                });
             }
             "-V" | "--version" => {
-                ensure_console();
-                println!("hogwatch {VERSION}");
-                return Ok(());
+                return cli_output(|out| writeln!(out, "hogwatch {VERSION}"));
             }
             "--list-themes" => list_themes = true,
             "--export-theme" => {
@@ -224,19 +226,7 @@ fn main() -> eframe::Result {
     }
 
     if list_themes {
-        ensure_console();
-        for t in registry.all() {
-            let flags = match (t.light, t.oled_shift) {
-                (true, _) => " [light]",
-                (false, true) => " [OLED burn-in shift]",
-                _ => "",
-            };
-            println!("{:<14} {}{} — {}", t.id, t.name, flags, t.description);
-        }
-        if let Some(dir) = hogwatch_engine::theme::themes_dir() {
-            println!("\nCustom themes folder: {}", dir.display());
-        }
-        return Ok(());
+        return cli_output(|out| cli::list_themes(out, &registry));
     }
 
     if let Some((name, out_path)) = export_theme {
@@ -248,12 +238,13 @@ fn main() -> eframe::Result {
         if let Err(e) = std::fs::write(&out_path, t.export_template()) {
             cli_error(&format!("failed writing {out_path}: {e}"));
         }
-        ensure_console();
-        println!(
-            "Wrote starter theme template based on '{}' to {out_path}",
-            t.id
-        );
-        return Ok(());
+        return cli_output(|out| {
+            writeln!(
+                out,
+                "Wrote starter theme template based on '{}' to {out_path}",
+                t.id
+            )
+        });
     }
 
     if launch_tui {
@@ -295,9 +286,7 @@ fn main() -> eframe::Result {
     }
 
     if let Some(n) = bench_n {
-        ensure_console();
-        bench::run(n, dump);
-        return Ok(());
+        return cli_output(|out| bench::run(n, dump, out));
     }
 
     // Single-instance guard: focus the existing window instead of spawning a duplicate OpenGL process.
@@ -377,6 +366,17 @@ fn parse_pair(v: &str, sep: char) -> Option<[f32; 2]> {
     } else {
         None
     }
+}
+
+fn cli_output(
+    write: impl FnOnce(&mut dyn std::io::Write) -> std::io::Result<()>,
+) -> eframe::Result {
+    ensure_console();
+    let status = cli::output(write);
+    if status != 0 {
+        std::process::exit(i32::from(status));
+    }
+    Ok(())
 }
 
 fn cli_error(msg: &str) -> ! {

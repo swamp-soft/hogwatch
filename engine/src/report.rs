@@ -471,8 +471,7 @@ fn stream(o: &Options, mut out: impl Write) -> io::Result<u8> {
 /// never loads preferences, enters terminal mode or writes a settings file.
 pub fn run(args: &[String]) -> u8 {
     if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
-        print!("{HELP}");
-        return 0;
+        return crate::cli::output(|out| out.write_all(HELP.as_bytes()));
     }
     let opts = match parse(args) {
         Ok(o) => o,
@@ -481,14 +480,7 @@ pub fn run(args: &[String]) -> u8 {
             return 2;
         }
     };
-    match stream(&opts, io::stdout().lock()) {
-        Ok(code) => code,
-        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => 0,
-        Err(e) => {
-            eprintln!("error: {e}");
-            1
-        }
-    }
+    crate::cli::status(stream(&opts, io::stdout().lock()))
 }
 
 #[cfg(test)]
