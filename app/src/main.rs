@@ -33,6 +33,10 @@ OPTIONS:
   --theme <NAME>        Theme preset or custom theme (midnight, oled, nord, gruvbox, tokyo-night, catppuccin, daylight)
   --list-themes         List all built-in and custom themes and exit
   --export-theme <N> <P> Write a commented starter theme .ini based on theme N to path P
+  --sensors             Open hardware detail with live readings and history
+  --configure           Choose dashboard tiles and review sensor availability
+  --room                Open the large-format Situation Room (R)
+  --fullscreen          Start in full screen (F11 toggles)
   --new-window          Allow a second window (Windows)
   -t, --tui             Launch the sibling hogwatch-tui terminal UI in a console
   --bench <N>           Headless benchmark: take N samples at 1 Hz (1..=3600)
@@ -47,10 +51,18 @@ Windows PowerShell tip:
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--agents") {
+        ensure_console();
+        std::process::exit(i32::from(hogwatch_engine::report::run(&args)));
+    }
     let mut settings = Settings::load();
     let registry = ThemeRegistry::load();
     let mut bench_n: Option<usize> = None;
     let mut dump = false;
+    let mut sensors = false;
+    let mut configure = false;
+    let mut room = false;
+    let mut fullscreen = false;
     let mut new_window = false;
     let mut launch_tui = false;
     let mut list_themes = false;
@@ -61,13 +73,14 @@ fn main() -> eframe::Result {
     let mut qa_size: Option<[f32; 2]> = None;
     let mut qa_pos: Option<[f32; 2]> = None;
     let mut qa_hold: u32 = 0;
+    let mut qa_panel = None;
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "-h" | "--help" => {
                 ensure_console();
-                print!("{HELP}");
+                print!("{HELP}\nAGENT REPORTS:\n{}", hogwatch_engine::report::HELP);
                 return Ok(());
             }
             "-V" | "--version" => {
@@ -99,6 +112,10 @@ fn main() -> eframe::Result {
                 i += 1;
             }
             "--dump" => dump = true,
+            "--sensors" => sensors = true,
+            "--configure" => configure = true,
+            "--room" => room = true,
+            "--fullscreen" => fullscreen = true,
             "--new-window" => new_window = true,
             "--tui" | "-t" => launch_tui = true,
             "--interval" => {
@@ -151,6 +168,16 @@ fn main() -> eframe::Result {
                 }
                 i += 1;
             }
+            "--qa-panel" => {
+                use ui::qa::RoomPanel;
+                qa_panel = Some(match args.get(i + 1).map(String::as_str) {
+                    Some("fans") => RoomPanel::Fans,
+                    Some("controls") => RoomPanel::Controls,
+                    Some("processes") => RoomPanel::Processes,
+                    _ => cli_error("--qa-panel requires fans, controls or processes"),
+                });
+                i += 1;
+            }
             "--qa-pos" => {
                 let Some(val) = args.get(i + 1) else {
                     cli_error("--qa-pos requires X,Y");
@@ -178,6 +205,20 @@ fn main() -> eframe::Result {
         i += 1;
     }
 
+    if qa_panel.is_some() && (!room || qa_shot.is_none()) {
+        cli_error("--qa-panel is only available with --room and --qa-shot");
+    }
+    if (room && (configure || sensors))
+        || ((room || fullscreen)
+            && (launch_tui || bench_n.is_some() || list_themes || export_theme.is_some()))
+    {
+        cli_error("--room and --fullscreen require a compatible desktop view");
+    }
+    if configure && (sensors || bench_n.is_some() || list_themes || export_theme.is_some()) {
+        cli_error(
+            "--configure opens dashboard preferences and cannot be combined with another mode",
+        );
+    }
     if dump && bench_n.is_none() {
         cli_error("--dump requires --bench <N>");
     }
@@ -222,6 +263,12 @@ fn main() -> eframe::Result {
             let sib = exe.with_file_name(format!("hogwatch-tui{}", std::env::consts::EXE_SUFFIX));
             if sib.exists() {
                 let mut cmd = std::process::Command::new(&sib);
+                if configure {
+                    cmd.arg("--configure");
+                }
+                if sensors {
+                    cmd.arg("--sensors");
+                }
                 if let Some(t) = &theme_override {
                     cmd.arg("--theme").arg(t);
                 }
@@ -277,6 +324,7 @@ fn main() -> eframe::Result {
         .with_title("hogwatch")
         .with_app_id("hogwatch")
         .with_inner_size(size)
+        .with_fullscreen(fullscreen)
         .with_min_inner_size([720.0, 520.0])
         .with_icon(ui::widgets::app_icon());
     if settings.on_top && qa_shot.is_none() {
@@ -307,9 +355,13 @@ fn main() -> eframe::Result {
                 .name("sampler".into())
                 .spawn(move || sampler::run(slot2, rx, move || ctx.request_repaint(), iv))
                 .expect("spawn sampler thread");
-            let app = ui::HogApp::new(slot, tx, handle, settings, registry);
+            let mut app = ui::HogApp::new(slot, tx, handle, settings, registry);
+            app.start_view(sensors, room);
+            if configure {
+                app.configure();
+            }
             Ok(Box::new(match qa_shot {
-                Some(p) => app.with_qa(p, qa_hold),
+                Some(p) => app.with_qa(p, qa_hold, qa_panel),
                 None => app,
             }))
         }),

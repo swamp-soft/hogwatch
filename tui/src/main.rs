@@ -39,6 +39,8 @@ OPTIONS:
   --export-theme <N> <P> Write a commented starter theme .ini based on theme N to path P
   --bench <N>            Headless benchmark: take N samples at 1 Hz and print summary
   --dump                 With --bench, print every classified process group
+  --sensors              Open hardware sensors or use with --jsonl to log hardware
+  --configure            Choose dashboard tiles and review sensor availability
   --jsonl <N>            Stream N process snapshots as NDJSON to stdout (for DuckDB/Parquet)
   --tui-shot <PATH>      Capture a live TUI frame to PATH (UTF-8 text) and exit
   --tui-size <WxH>       Dimensions for --tui-shot (default: 132x38)
@@ -48,7 +50,7 @@ OPTIONS:
 
 KEYS (inside TUI):
   ↑/↓ j/k Nav   ←/→ Expand/Collapse   / Filter   1-7 Tabs   c/m/g/v/n Sort
-  t Now/10m     p Theme   d Inspect   Space Pause   z Compact   ? Help   q Quit
+  F2 Configure  s Sensors     t Now/10m     p Theme   d Inspect   Space Pause   z Compact   ? Help   q Quit
 ";
 
 enum Mode {
@@ -70,11 +72,16 @@ enum Mode {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--agents") {
+        return ExitCode::from(hogwatch_engine::report::run(&args));
+    }
     let mut settings = Settings::load();
     let registry = ThemeRegistry::load();
     let mut bench_n: Option<usize> = None;
     let mut jsonl_n: Option<usize> = None;
     let mut dump = false;
+    let mut sensors = false;
+    let mut configure = false;
     let mut shot_path: Option<PathBuf> = None;
     let mut shot_size: Option<(u16, u16)> = None;
     let mut shot_ansi = false;
@@ -85,13 +92,15 @@ fn main() -> ExitCode {
     while i < args.len() {
         match args[i].as_str() {
             "-h" | "--help" => {
-                print!("{HELP}");
+                print!("{HELP}\nAGENT REPORTS:\n{}", hogwatch_engine::report::HELP);
                 return ExitCode::SUCCESS;
             }
             "-V" | "--version" => {
                 println!("hogwatch-tui {VERSION}");
                 return ExitCode::SUCCESS;
             }
+            "--sensors" => sensors = true,
+            "--configure" => configure = true,
             "--dump" => dump = true,
             "--ansi" => shot_ansi = true,
             "--list-themes" => list_themes = true,
@@ -198,6 +207,20 @@ fn main() -> ExitCode {
         i += 1;
     }
 
+    if configure
+        && (sensors
+            || bench_n.is_some()
+            || jsonl_n.is_some()
+            || list_themes
+            || export_theme.is_some())
+    {
+        eprintln!("error: use --configure alone or with --tui-shot");
+        return ExitCode::from(2);
+    }
+    if sensors && (bench_n.is_some() || list_themes || export_theme.is_some()) {
+        eprintln!("error: use --sensors alone, with --jsonl, or with --tui-shot");
+        return ExitCode::from(2);
+    }
     let mode_count = usize::from(bench_n.is_some())
         + usize::from(jsonl_n.is_some())
         + usize::from(shot_path.is_some())
@@ -272,6 +295,7 @@ fn main() -> ExitCode {
         Mode::Interactive
     };
 
+    let launch = Launch { sensors, configure };
     match mode {
         Mode::Bench { n, dump } => {
             bench::run(n, dump);
@@ -279,7 +303,12 @@ fn main() -> ExitCode {
         }
         Mode::Jsonl { n } => {
             let iv = Duration::from_secs_f32(settings.interval);
-            match export::stream_jsonl(n, iv, std::io::stdout()) {
+            let result = if sensors {
+                hogwatch_engine::sensors::stream_jsonl(n, iv, std::io::stdout())
+            } else {
+                export::stream_jsonl(n, iv, std::io::stdout())
+            };
+            match result {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
                     eprintln!("error: {e}");
@@ -287,8 +316,22 @@ fn main() -> ExitCode {
                 }
             }
         }
-        Mode::Shot { path, w, h, ansi } => run_shot(path, w, h, ansi, &settings, registry),
-        Mode::Interactive => run_interactive(&settings, registry),
+        Mode::Shot { path, w, h, ansi } => run_shot(path, w, h, ansi, &settings, registry, launch),
+        Mode::Interactive => run_interactive(&settings, registry, launch),
+    }
+}
+
+struct Launch {
+    sensors: bool,
+    configure: bool,
+}
+
+impl Launch {
+    fn apply(self, app: &mut TuiApp) {
+        app.sensors.open |= self.sensors;
+        if self.configure {
+            app.configure();
+        }
     }
 }
 
@@ -299,6 +342,7 @@ fn run_shot(
     ansi: bool,
     settings: &Settings,
     registry: ThemeRegistry,
+    launch: Launch,
 ) -> ExitCode {
     let mut s = Sampler::new();
     let _ = s.sample();
@@ -318,6 +362,13 @@ fn run_shot(
     let (tx, _rx) = mpsc::channel();
     let mut app = TuiApp::new(slot, tx, settings, registry);
     app.load_qa_frame(frame);
+    launch.apply(&mut app);
+    if app.needs_sensors()
+        && let Err(error) = app.sensors.capture()
+    {
+        eprintln!("error: {error}");
+        return ExitCode::FAILURE;
+    }
     let mut canvas = Canvas::new(w, h);
     app.render(&mut canvas);
     let content = if ansi {
@@ -332,7 +383,7 @@ fn run_shot(
     ExitCode::SUCCESS
 }
 
-fn run_interactive(settings: &Settings, registry: ThemeRegistry) -> ExitCode {
+fn run_interactive(settings: &Settings, registry: ThemeRegistry, launch: Launch) -> ExitCode {
     let mut term = match Terminal::enter() {
         Ok(t) => t,
         Err(e) => {
@@ -350,6 +401,7 @@ fn run_interactive(settings: &Settings, registry: ThemeRegistry) -> ExitCode {
         .expect("spawn sampler thread");
 
     let mut app = TuiApp::new(slot, tx, settings, registry);
+    launch.apply(&mut app);
     let mut last_prefs = app.prefs_snapshot();
     let (w, h) = term.size();
     let mut canvas = Canvas::new(w, h);

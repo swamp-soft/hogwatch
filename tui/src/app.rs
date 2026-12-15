@@ -1,11 +1,17 @@
 //! Interactive TrueColor TUI application state, layout, rendering, and keyboard/mouse handling.
 
+#[path = "configure.rs"]
+mod configure;
+#[path = "sensors.rs"]
+mod sensors;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use hogwatch_core::{OwnerKind, Severity};
+use hogwatch_engine::dashboard::{Layout, Start, Tile};
 use hogwatch_engine::fmt;
 use hogwatch_engine::kill::{
     KillPlan, KillReport, can_kill, cannot_kill_reason, group_killable_counts, kill_plan_alert,
@@ -76,6 +82,7 @@ enum HitAction {
     CycleTheme,
     ToggleAvg,
     ToggleCompact,
+    Sensor(hogwatch_engine::sensors::Group),
     ToggleAlertsCollapse,
     ToggleAlertsOpen,
     Sort(SortKey),
@@ -131,6 +138,10 @@ pub struct TuiApp {
     oled_origin: Instant,
     last_oled_pos: (u16, u16),
     theme_changed: bool,
+    pub sensors: hogwatch_engine::sensors::Monitor,
+    layout: Layout,
+    editor: Option<configure::Editor>,
+    sensor_scroll: usize,
     pub quit: bool,
 }
 
@@ -143,6 +154,9 @@ impl TuiApp {
     ) -> Self {
         let (kill_tx, kill_rx) = mpsc::channel();
         let theme = themes.resolve(&settings.theme).clone();
+        let layout = Layout::load();
+        let mut sensors = hogwatch_engine::sensors::Monitor::default();
+        sensors.open = layout.start == Start::Sensors;
         Self {
             slot,
             cmd: Some(cmd),
@@ -157,7 +171,11 @@ impl TuiApp {
             desc: settings.desc,
             avg_mode: settings.avg_mode,
             compact_cards: settings.compact_cards,
-            tab: Tab::All,
+            tab: if layout.start == Start::Agents {
+                Tab::Kind(OwnerKind::Agent)
+            } else {
+                Tab::All
+            },
             filter: String::new(),
             filter_focus: false,
             filter_gen: 0,
@@ -182,8 +200,19 @@ impl TuiApp {
             oled_origin: Instant::now(),
             last_oled_pos: (0, 0),
             theme_changed: true,
+            layout,
+            editor: None,
+            sensors,
+            sensor_scroll: 0,
             quit: false,
         }
+    }
+
+    pub fn needs_sensors(&self) -> bool {
+        self.editor.is_some()
+            || self.sensors.open
+            || self.layout.needs_sensors()
+            || self.layout.fan_count() > 0
     }
 
     pub fn prefs_snapshot(&self) -> (u32, bool, SortKey, bool, bool, String) {
@@ -235,7 +264,11 @@ impl TuiApp {
 
     /// Pull latest frame & async kill reports. Returns `true` if a redraw is needed.
     pub fn tick(&mut self) -> bool {
-        let mut dirty = false;
+        let mut dirty = self.sensors.tick(
+            Duration::from_secs_f32(self.interval),
+            self.paused,
+            self.needs_sensors(),
+        );
         while let Ok(rep) = self.kill_rx.try_recv() {
             self.toast = Some((rep.summary(), Instant::now(), rep.is_ok()));
             self.force_refresh = true;
@@ -339,6 +372,11 @@ impl TuiApp {
             return;
         }
 
+        if self.editor.is_some() {
+            self.configure_key(key);
+            return;
+        }
+
         // Filter editing mode.
         if self.filter_focus {
             match key {
@@ -362,6 +400,38 @@ impl TuiApp {
                     self.filter_gen += 1;
                     self.scroll = 0;
                 }
+                _ => {}
+            }
+            return;
+        }
+
+        if matches!(key, Key::Char(',') | Key::F(2)) {
+            self.configure();
+            return;
+        }
+        if matches!(key, Key::Char('s' | 'S')) && !mods.ctrl || self.sensors.open && key == Key::Esc
+        {
+            self.sensors.toggle();
+            self.sensor_scroll = 0;
+            return;
+        }
+        if self.sensors.open && !matches!(key, Key::Char('q' | 'Q' | 'p' | 'P' | 'i' | ' ')) {
+            match key {
+                Key::Char('r' | 'R') => self.sensors.dashboard.reset(),
+                Key::Tab | Key::BackTab => {
+                    self.sensors.dashboard.cycle_group(key == Key::BackTab);
+                    self.sensor_scroll = 0;
+                }
+                Key::Up | Key::Char('k') => {
+                    self.sensor_scroll = self.sensor_scroll.saturating_sub(1)
+                }
+                Key::Down | Key::Char('j') => {
+                    self.sensor_scroll = self.sensor_scroll.saturating_add(1)
+                }
+                Key::PageUp => self.sensor_scroll = self.sensor_scroll.saturating_sub(8),
+                Key::PageDown => self.sensor_scroll = self.sensor_scroll.saturating_add(8),
+                Key::Home => self.sensor_scroll = 0,
+                Key::End => self.sensor_scroll = usize::MAX,
                 _ => {}
             }
             return;
@@ -437,6 +507,22 @@ impl TuiApp {
     }
 
     fn on_mouse(&mut self, x: u16, y: u16, kind: MouseKind) {
+        if self.editor.is_some() {
+            match kind {
+                MouseKind::WheelUp => self.configure_key(Key::Up),
+                MouseKind::WheelDown => self.configure_key(Key::Down),
+                _ => {}
+            }
+            return;
+        }
+        if self.sensors.open {
+            match kind {
+                MouseKind::WheelUp => self.sensor_scroll = self.sensor_scroll.saturating_sub(3),
+                MouseKind::WheelDown => self.sensor_scroll = self.sensor_scroll.saturating_add(3),
+                _ => {}
+            }
+            return;
+        }
         if self.kill.is_some() {
             match kind {
                 MouseKind::WheelUp => self.kill_scroll = self.kill_scroll.saturating_sub(2),
@@ -486,6 +572,11 @@ impl TuiApp {
             HitAction::CycleTheme => self.cycle_theme(),
             HitAction::ToggleAvg => self.avg_mode = !self.avg_mode,
             HitAction::ToggleCompact => self.compact_cards = !self.compact_cards,
+            HitAction::Sensor(group) => {
+                self.sensors.open = true;
+                self.sensors.dashboard.filter = Some(group);
+                self.sensor_scroll = 0;
+            }
             HitAction::ToggleAlertsCollapse => self.alerts_collapsed = !self.alerts_collapsed,
             HitAction::ToggleAlertsOpen => self.alerts_open = !self.alerts_open,
             HitAction::Sort(k) => self.set_sort(k),
@@ -1074,6 +1165,24 @@ impl TuiApp {
             (0, 0, c.w, c.h, None)
         };
 
+        if self.editor.is_some() {
+            if let Some(f) = self.frame.as_ref() {
+                self.draw_configure(c, Rect::new(ox, oy, w, h), f);
+            } else {
+                c.text_elided(
+                    ox,
+                    oy,
+                    w,
+                    "Checking available counters…",
+                    Style::new(self.theme.text, self.theme.bg),
+                );
+            }
+            return;
+        }
+        if self.sensors.open {
+            self.draw_sensors(c, Rect::new(ox, oy, w, h));
+            return;
+        }
         let Some(f) = self.frame.clone() else {
             let msg = "Taking the first samples…";
             let x = ox + w.saturating_sub(msg.len() as u16) / 2;
@@ -1099,17 +1208,25 @@ impl TuiApp {
 
         // 2. Telemetry cards (4 across, 2×2, or 1-row compact bar).
         let use_compact_cards = self.compact_cards || h < 27 || w < 72;
-        let cards_h: u16 = if use_compact_cards {
+        let n = self.layout.resources(&f).count();
+        let cards_h: u16 = if n == 0 {
+            0
+        } else if use_compact_cards {
             1
-        } else if w >= 100 {
+        } else if w >= 100 || n <= 3 {
             5
         } else if h >= 34 {
             8
         } else {
             1
         };
-        self.draw_cards(c, Rect::new(ox, y, w, cards_h), &f);
-        y += cards_h;
+        if cards_h > 0 {
+            self.draw_cards(c, Rect::new(ox, y, w, cards_h), &f);
+            y += cards_h;
+        }
+        if h >= 16 {
+            y += self.overview(c, Rect::new(ox, y, w, if h >= 24 { 3 } else { 2 }));
+        }
 
         // 3. Needs attention strip (collapsible + bounded height so table never collapses).
         let warn_alerts: Vec<usize> = f
@@ -1349,9 +1466,12 @@ impl TuiApp {
         let busy_cores = f.cpu * f.logical_cpus as f32;
         let gpu_ok = f.gpu.available;
 
+        let count = self.layout.resources(f).count() as u16;
+        let enabled =
+            |(tile, _): &(Tile, _)| self.layout.enabled(*tile) && tile.resource_available(f);
         if r.h <= 1 {
             c.fill_rect(r, ' ', Style::new(self.theme.text, self.theme.bg));
-            let cell_w = r.w / 4;
+            let cell_w = r.w / count;
             let concise = cell_w < 28;
             let segs = [
                 (
@@ -1399,7 +1519,12 @@ impl TuiApp {
                     self.theme.vram,
                 ),
             ];
-            for (i, (lbl, val, frac, col)) in segs.iter().enumerate() {
+            for (i, (_, (lbl, val, frac, col))) in Tile::RESOURCES
+                .into_iter()
+                .zip(segs.iter())
+                .filter(enabled)
+                .enumerate()
+            {
                 let cx = r.x + i as u16 * cell_w + 1;
                 c.set(cx, r.y, '●', Style::new(*col, self.theme.bg));
                 let lw = c.text_elided(
@@ -1436,8 +1561,8 @@ impl TuiApp {
             return;
         }
 
-        let per_row: u16 = if r.w >= 100 { 4 } else { 2 };
-        let card_h = if per_row == 4 { r.h } else { r.h / 2 };
+        let per_row: u16 = if r.h >= 8 { 2 } else { count };
+        let card_h = r.h / count.div_ceil(per_row);
         let card_w = r.w / per_row;
         struct TuiCard<'a> {
             title: &'a str,
@@ -1502,7 +1627,12 @@ impl TuiApp {
                 cores: None,
             },
         ];
-        for (i, sp) in specs.iter().enumerate() {
+        for (i, (_, sp)) in Tile::RESOURCES
+            .into_iter()
+            .zip(specs.iter())
+            .filter(|(t, _)| self.layout.enabled(*t) && t.resource_available(f))
+            .enumerate()
+        {
             let TuiCard {
                 title,
                 ref val,
@@ -1885,7 +2015,7 @@ impl TuiApp {
         }
 
         // Column layout.
-        let cols = TableCols::new(r.x, r.w);
+        let cols = TableCols::new(r.x, r.w, f.gpu.available, f.gpu.vram_total > 0);
         let head_y = r.y + 1;
         c.fill_rect(
             Rect::new(r.x, head_y, r.w, 1),
@@ -2651,7 +2781,11 @@ impl TuiApp {
 
     fn draw_footer(&self, c: &mut Canvas, r: Rect) {
         c.fill_rect(r, ' ', Style::new(self.theme.text3, self.theme.panel));
-        let keys = " ↑↓ Nav  ←→ Tree  / Filter  1-7 Tab  c/m/g/v/n Sort  t Avg  p Theme  d Inspect  x/X/K End  Space Pause  z Compact  ? Help  q Quit";
+        let keys = if r.w < 84 {
+            " F2 Configure  s Sensors  ? Help  q Quit  / Filter  Space Pause  ↑↓ Nav"
+        } else {
+            " F2 Configure  s Sensors  ↑↓ Nav  ←→ Tree  / Filter  1-7 Tab  d Inspect  ? Help  q Quit  Space Pause  z Compact  p Theme"
+        };
         c.text_elided(
             r.x,
             r.y,
@@ -2839,8 +2973,8 @@ impl TuiApp {
                 "Cycle theme (Midnight, OLED shift, Nord, Daylight…)",
             ),
             (
-                "d  ·  z  ·  a / A",
-                "Toggle Inspect · Compact cards · Alerts",
+                "F2 / ,  ·  s  ·  d  ·  z  ·  a / A",
+                "Configure · Sensors · Inspect · Compact · Alerts",
             ),
             (
                 "x / Del  ·  X / Shift+Del",
@@ -2897,7 +3031,7 @@ struct TableCols {
 }
 
 impl TableCols {
-    fn new(x0: u16, width: u16) -> Self {
+    fn new(x0: u16, width: u16, has_gpu: bool, has_vram: bool) -> Self {
         let mut x = x0 + width.saturating_sub(1);
         let mut take = |w: u16| -> (u16, u16) {
             let r = (x.saturating_sub(w), x);
@@ -2905,8 +3039,8 @@ impl TableCols {
             r
         };
         let trend = (width >= 116).then(|| take(16));
-        let vram = (width >= 96).then(|| take(10));
-        let gpu = (width >= 82).then(|| take(7));
+        let vram = (width >= 96 && has_gpu && has_vram).then(|| take(10));
+        let gpu = (width >= 82 && has_gpu).then(|| take(7));
         let mem = take(10);
         let cpu = take(9);
         Self {

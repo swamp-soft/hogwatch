@@ -27,8 +27,16 @@ const CRC32_TABLE: [u32; 256] = {
     table
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoomPanel {
+    Fans,
+    Controls,
+    Processes,
+}
+
 #[derive(Debug)]
 pub struct Qa {
+    pub panel: Option<RoomPanel>,
     pub path: PathBuf,
     /// Sampler frames to wait before capturing (`--qa-hold`), for steady-state measurements.
     pub hold_frames: u32,
@@ -41,6 +49,7 @@ pub struct Qa {
 impl Qa {
     pub fn new(path: PathBuf, hold_frames: u32) -> Self {
         Self {
+            panel: None,
             path,
             hold_frames,
             frames_seen: 0,

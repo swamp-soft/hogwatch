@@ -1,0 +1,303 @@
+use super::{Canvas, Rect, Style, TuiApp};
+use hogwatch_engine::sensors::{Dashboard, Group};
+
+impl TuiApp {
+    pub(super) fn overview(&mut self, c: &mut Canvas, r: Rect) -> u16 {
+        let cards = self.layout.sensors(&self.sensors.dashboard);
+        if cards.is_empty() {
+            return 0;
+        }
+        let per_row = ((r.w / 17).max(1) as usize).min(cards.len());
+        let cols = cards.len().div_ceil(cards.len().div_ceil(per_row));
+        let t = &self.theme;
+        let mut used = 0;
+        for (row, line) in cards.chunks(cols).take(usize::from(r.h)).enumerate() {
+            let y = r.y + row as u16;
+            c.fill_rect(Rect::new(r.x, y, r.w, 1), ' ', Style::new(t.text, t.card));
+            let width = r.w / line.len() as u16;
+            for (i, ch) in line.iter().enumerate() {
+                let x = r.x + i as u16 * width;
+                let s = &ch.reading;
+                let col = if self.layout.warning(ch) {
+                    t.warn
+                } else {
+                    match s.group {
+                        Group::Cpu | Group::CpuPower => t.cpu,
+                        Group::Gpu | Group::GpuPower => t.gpu,
+                        Group::Fan | Group::Psu => t.vram,
+                        _ => t.ram,
+                    }
+                };
+                let label = match s.group {
+                    Group::CpuPower => "CPU",
+                    Group::GpuPower => "GPU",
+                    Group::Drive => "Disk",
+                    g => g.label(),
+                };
+                c.text_elided(
+                    x + 1,
+                    y,
+                    width - 2,
+                    &format!("{} {}", label, s.group.format(s.value)),
+                    Style::new(col, t.card).bold(),
+                );
+                self.hits.push(super::HitBox {
+                    rect: Rect::new(x, y, width, 1),
+                    action: super::HitAction::Sensor(s.group),
+                });
+            }
+            used += 1;
+        }
+        used
+    }
+
+    pub(super) fn draw_sensors(&mut self, c: &mut Canvas, r: Rect) {
+        let t = &self.theme;
+        let normal = Style::new(t.text, t.bg);
+        let dim = Style::new(t.text2, t.bg);
+        let accent = |group| match group {
+            Group::Cpu | Group::CpuPower => t.cpu,
+            Group::Gpu | Group::GpuPower => t.gpu,
+            Group::Board => t.ram,
+            Group::Fan | Group::Psu => t.vram,
+            _ => t.text2,
+        };
+        let d = &self.sensors.dashboard;
+        let status = if self.paused {
+            "Paused"
+        } else {
+            self.sensors.status()
+        };
+        let group = d.filter.map_or("All", Group::label);
+        let count = d.count(d.filter);
+        let header = format!(
+            " HOGWATCH  /  Sensors    {status}   ·   {}s   ·   {}",
+            self.interval,
+            d.sample_label()
+        );
+        c.text_elided(r.x, r.y, r.w, &header, Style::new(t.text, t.panel).bold());
+        let cards = self.layout.sensors(d);
+        let mut y = r.y + 2;
+        if !cards.is_empty() && r.w >= 76 && r.h >= 20 && r.w >= cards.len() as u16 * 15 {
+            let w = r.w / cards.len() as u16;
+            for (i, s) in cards.iter().enumerate() {
+                let g = s.reading.group;
+                let x = r.x + i as u16 * w;
+                let col = if self.layout.warning(s) {
+                    t.warn
+                } else {
+                    accent(g)
+                };
+                c.draw_box(
+                    Rect::new(x, y, w, 5),
+                    t.card,
+                    t.border,
+                    Some((g.label(), col)),
+                );
+                let val = g.format(s.reading.value);
+                c.text_elided(x + 2, y + 1, w - 4, &val, Style::new(t.text, t.card).bold());
+                if s.history.len() > 1 {
+                    c.draw_braille_graph(
+                        Rect::new(x + 2, y + 2, w - 4, 2),
+                        &s.history,
+                        s.max.max(1.) * 1.08,
+                        col,
+                        t.track,
+                        t.card,
+                    );
+                }
+            }
+            y += 6;
+        }
+        if count == 0 {
+            if d.samples > 0 {
+                let [title, help] = Dashboard::empty_guidance();
+                c.text_elided(r.x + 1, y, r.w - 2, title, normal.bold());
+                c.text_elided(r.x + 1, y + 1, r.w - 2, help, dim);
+                if let Some(hint) = d.hint() {
+                    c.text_elided(r.x + 1, y + 2, r.w - 2, hint, dim);
+                }
+            }
+            c.text_elided(
+                r.x,
+                r.bottom() - 1,
+                r.w,
+                " s/Esc Back   F2 Configure   Space Pause   i Interval   p Theme   q Quit",
+                Style::new(t.text, t.panel),
+            );
+            return;
+        }
+        let stats = if r.w >= 80 {
+            4
+        } else if r.w >= 56 {
+            2
+        } else {
+            1
+        };
+        let trend = if r.w >= 112 { 22 } else { 0 };
+        let step = 12;
+        let right = r.right() - 1 - trend;
+        let name_x = r.x + if r.w >= 56 { 10 } else { 1 };
+        let name_w = right - name_x - step * stats;
+        let mut columns = vec![("NOW", 0)];
+        if stats == 4 {
+            columns.extend([("MIN", 1), ("AVG", 2)]);
+        }
+        if stats >= 2 {
+            columns.push(("MAX", 3));
+        }
+        c.text_elided(
+            r.x + 1,
+            y,
+            name_x + name_w - r.x - 1,
+            if r.w >= 56 {
+                "GROUP    SENSOR"
+            } else {
+                "SENSOR"
+            },
+            dim.bold(),
+        );
+        for (i, (title, _)) in columns.iter().enumerate() {
+            c.text_right(
+                right - step * (stats - 1 - i as u16),
+                y,
+                step,
+                title,
+                dim.bold(),
+            );
+        }
+        if trend > 0 {
+            c.text_right(r.right() - 2, y, trend, "TREND", dim.bold());
+        }
+        y += 1;
+        let visible = ((r.bottom() - y - 3) / 2) as usize;
+        self.sensor_scroll = self.sensor_scroll.min(count.saturating_sub(visible));
+        {
+            let first = self.sensor_scroll + 1;
+            let last = (self.sensor_scroll + visible).min(count);
+            c.text_elided(
+                r.x + 1,
+                r.y + 1,
+                r.w - 2,
+                &format!("{group}   {first}-{last} of {count}    Tab Group"),
+                dim,
+            );
+        }
+        for ch in d.filtered().skip(self.sensor_scroll).take(visible) {
+            let s = &ch.reading;
+            let col = if self.layout.warning(ch) {
+                t.warn
+            } else {
+                accent(s.group)
+            };
+            if r.w >= 56 {
+                c.text_elided(r.x + 1, y, 8, s.group.label(), Style::new(col, t.bg).bold());
+            }
+            c.text_elided(name_x, y, name_w, self.layout.name(s), normal.bold());
+            let mut detail = s.source.to_string();
+            if s.alarm {
+                detail.push_str("  ALARM");
+            }
+            if let Some(rpm) = self.layout.fan_minimum(s) {
+                let status = if self.layout.low_fan(ch).is_some() {
+                    "LOW"
+                } else {
+                    "Min"
+                };
+                detail.push_str(&format!("  {status} {rpm} rpm"));
+            }
+            if let Some(v) = s.high {
+                detail.push_str(&format!("  High {}", s.group.format(v)));
+            }
+            if let Some(v) = s.critical {
+                detail.push_str(&format!("  Critical {}", s.group.format(v)));
+            }
+            c.text_elided(
+                name_x,
+                y + 1,
+                right - name_x,
+                &detail,
+                if self.layout.warning(ch) {
+                    Style::new(col, t.bg)
+                } else {
+                    dim
+                },
+            );
+            let values = [s.value, ch.min, ch.average(), ch.max];
+            for (i, (_, index)) in columns.iter().enumerate() {
+                let style = if i == 0 {
+                    Style::new(col, t.bg).bold()
+                } else {
+                    normal
+                };
+                c.text_right(
+                    right - step * (stats - 1 - i as u16),
+                    y,
+                    step,
+                    &s.group.format(values[*index]),
+                    style,
+                );
+            }
+            if trend > 0 && ch.history.len() > 1 {
+                c.draw_braille_graph(
+                    Rect::new(right + 2, y, trend - 3, 2),
+                    &ch.history,
+                    ch.max.max(1.) * 1.08,
+                    col,
+                    t.track,
+                    t.bg,
+                );
+            }
+            y += 2;
+        }
+        let hint = d
+            .hint()
+            .unwrap_or("Each tile shows one channel. Trends cover up to 120 readings.");
+        c.text_elided(r.x + 1, r.bottom() - 2, r.w - 2, hint, dim);
+        c.text_elided(
+            r.x,
+            r.bottom() - 1,
+            r.w,
+            " s/Esc Back  F2 Configure  r Reset  Space Pause  ↑↓ Scroll  i Interval  q Quit",
+            Style::new(t.text, t.panel),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::term::{Event, Key, Modifiers};
+    use hogwatch_engine::{settings::Settings, theme::ThemeRegistry};
+    use std::sync::{Arc, Mutex, mpsc};
+
+    #[test]
+    fn sensor_screen_handles_narrow_sizes_and_blocks_process_actions() {
+        let (tx, _rx) = mpsc::channel();
+        let mut app = TuiApp::new(
+            Arc::new(Mutex::new(None)),
+            tx,
+            &Settings::default(),
+            ThemeRegistry::load(),
+        );
+        let press = |app: &mut TuiApp, k| app.handle_event(Event::Key(k, Modifiers::default()));
+        app.sensors.open = false;
+        press(&mut app, Key::Char('s'));
+        assert!(app.sensors.open);
+        for (w, h) in [(40, 12), (56, 14), (76, 16), (80, 24), (132, 38)] {
+            let mut screen = Canvas::new(w, h);
+            app.render(&mut screen);
+            let text = screen.to_plain_text();
+            assert!(text.contains("Sensors") && text.contains("Esc"));
+        }
+        let old_sort = app.desc;
+        press(&mut app, Key::Char('r'));
+        assert_eq!(app.desc, old_sort);
+        press(&mut app, Key::Char(' '));
+        assert!(app.paused);
+        press(&mut app, Key::Delete);
+        assert!(app.kill.is_none());
+        press(&mut app, Key::Esc);
+        assert!(!app.sensors.open);
+    }
+}

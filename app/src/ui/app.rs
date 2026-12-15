@@ -12,6 +12,7 @@ use eframe::egui::{
     Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 use hogwatch_core::{OwnerKind, Role, Severity, ToolKind};
+use hogwatch_engine::dashboard::{Layout, Panel, Start, Tile};
 use hogwatch_engine::fmt;
 use hogwatch_engine::kill::{
     KillPlan, KillReport, can_kill, cannot_kill_reason, group_killable_counts, kill_plan_alert,
@@ -103,6 +104,13 @@ pub struct HogApp {
     themes: ThemeRegistry,
     active_theme: Theme,
     oled_origin: Instant,
+    layout: Layout,
+    room: super::room::Room,
+    management: Option<super::room::Management>,
+    editor: Option<super::configure::Editor>,
+    dock: Option<hogwatch_engine::sensors::Group>,
+    sensor_focus: Option<String>,
+    pub sensors: hogwatch_engine::sensors::Monitor,
     qa: Option<super::qa::Qa>,
 }
 
@@ -116,6 +124,9 @@ impl HogApp {
     ) -> Self {
         let (kill_tx, kill_rx) = mpsc::channel();
         let active_theme = themes.resolve(&settings.theme).clone();
+        let layout = Layout::load();
+        let mut sensors = hogwatch_engine::sensors::Monitor::default();
+        sensors.open = layout.start == Start::Sensors;
         Self {
             slot,
             cmd: Some(cmd),
@@ -133,7 +144,11 @@ impl HogApp {
             desc: settings.desc,
             avg_mode: settings.avg_mode,
             compact_cards: settings.compact_cards,
-            tab: Tab::All,
+            tab: if layout.start == Start::Agents {
+                Tab::Kind(OwnerKind::Agent)
+            } else {
+                Tab::All
+            },
             filter: String::new(),
             filter_gen: 0,
             focus_filter: false,
@@ -152,7 +167,41 @@ impl HogApp {
             themes,
             active_theme,
             oled_origin: Instant::now(),
+            sensor_focus: None,
+            layout,
+            room: Default::default(),
+            management: None,
+            editor: None,
+            dock: None,
+            sensors,
             qa: None,
+        }
+    }
+
+    pub fn start_view(&mut self, sensors: bool, room: bool) {
+        self.room
+            .open(room || !sensors && self.layout.start == Start::Room);
+        self.sensors.open = !self.room.open && (sensors || self.layout.start == Start::Sensors);
+    }
+
+    fn toggle_pause(&mut self) {
+        self.paused = !self.paused;
+        self.paused_at = self.paused.then(fmt::local_hms);
+        self.send_cmd(Command::SetPaused(self.paused));
+    }
+
+    fn toggle_fullscreen(ctx: &egui::Context) {
+        let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
+    }
+
+    pub fn configure(&mut self) {
+        if self.kill.is_none() {
+            self.room.lock();
+            self.editor = Some(super::configure::Editor::new(
+                &self.layout,
+                self.compact_cards,
+            ));
         }
     }
 
@@ -241,8 +290,15 @@ impl HogApp {
         Some((dx, dy))
     }
 
-    pub fn with_qa(mut self, path: std::path::PathBuf, hold_frames: u32) -> Self {
-        self.qa = Some(super::qa::Qa::new(path, hold_frames));
+    pub fn with_qa(
+        mut self,
+        path: std::path::PathBuf,
+        hold_frames: u32,
+        panel: Option<super::qa::RoomPanel>,
+    ) -> Self {
+        let mut qa = super::qa::Qa::new(path, hold_frames);
+        qa.panel = panel;
+        self.qa = Some(qa);
         self
     }
 
@@ -322,9 +378,20 @@ impl eframe::App for HogApp {
         let min_now = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         if min_now != self.minimized {
             self.minimized = min_now;
+            if min_now {
+                self.room.lock();
+                self.management = None;
+                if self.room.open {
+                    self.kill = None;
+                }
+            }
             self.send_cmd(Command::SetMinimized(min_now));
         }
-        if !min_now {
+        if !min_now
+            && !ctx.input(|i| {
+                i.viewport().fullscreen.unwrap_or(false) || i.viewport().maximized.unwrap_or(false)
+            })
+        {
             let rect = ctx.content_rect();
             if rect.width() >= 720.0 && rect.height() >= 520.0 {
                 self.last_window_size = [rect.width(), rect.height()];
@@ -341,6 +408,10 @@ impl eframe::App for HogApp {
         // menu is open (prevents 1 Hz CPU re-sorting from dismissing open menus or shifting targets).
         if (!self.paused || self.force_refresh)
             && !self.menu_open_last_frame
+            && !matches!(
+                self.management,
+                Some(super::room::Management::Processes { .. })
+            )
             && self.kill.is_none()
             && let Some(f) = self.slot.lock().unwrap_or_else(|e| e.into_inner()).clone()
         {
@@ -366,26 +437,104 @@ impl eframe::App for HogApp {
             return;
         };
 
-        self.ensure_rows(&f);
+        if !self.sensors.open && !self.room.open {
+            self.ensure_rows(&f);
+        }
         self.shortcuts(ctx, &f);
         self.drive_qa(ctx, &f);
         let oled_offset = self.apply_oled_shift(ctx);
-        self.header(ctx, &f, oled_offset);
+        if !self.room.open || self.editor.is_some() {
+            self.header(ctx, &f, oled_offset);
+        }
+        let enabled = self.sensors.open
+            || matches!(self.management, Some(super::room::Management::Fans(_)))
+            || self.qa.as_ref().is_some_and(|qa| qa.panel.is_some())
+            || self.layout.fan_count() > 0
+            || self.editor.is_some()
+            || (self.layout.needs_sensors()
+                && (!self.room.open || self.layout.panel(Panel::Hardware)));
+        let interval = Duration::from_secs_f32(self.interval);
+        self.sensors
+            .tick(interval, self.paused || self.minimized, enabled);
+        if enabled && !self.paused && !self.minimized {
+            ctx.request_repaint_after(
+                self.sensors
+                    .next_poll(Duration::from_secs_f32(self.interval)),
+            );
+        }
+        if let Some(editor) = &mut self.editor {
+            use super::configure::Outcome;
+            match editor.show(ctx, &f, &self.sensors, self.paused) {
+                Outcome::Editing => {}
+                Outcome::Cancel => self.editor = None,
+                Outcome::Apply => {
+                    self.layout = editor.layout.clone();
+                    self.compact_cards = editor.compact;
+                    self.dock = None;
+                    self.editor = None;
+                }
+            }
+            return;
+        }
+        if self.room.open {
+            self.show_room(ctx, &f);
+            return;
+        }
+        let wide = ctx.content_rect().width() >= 1120. && ctx.content_rect().height() >= 650.;
+        if self.sensors.open {
+            super::sensors::show(
+                ctx,
+                &mut self.sensors,
+                self.paused,
+                &mut self.sensor_focus,
+                &self.layout,
+            );
+            return;
+        }
         self.cards(ctx, &f);
+        let compact = self.compact_cards || ctx.content_rect().height() < 740.;
+        if let Some((group, id)) = super::sensors::overview(
+            ctx,
+            &self.layout,
+            &self.sensors.dashboard,
+            compact,
+            self.dock,
+        ) && self.kill.is_none()
+        {
+            self.sensor_focus = Some(id);
+            if wide {
+                self.dock = (self.dock != Some(group)).then_some(group);
+            } else {
+                self.sensors.open = true;
+                self.sensors.dashboard.filter = Some(group);
+            }
+        }
+        if !wide {
+            self.dock = None;
+        }
+        if let Some(group) = self.dock {
+            use super::sensors::DockAction;
+            match super::sensors::dock(
+                ctx,
+                group,
+                &self.sensors.dashboard,
+                &self.layout,
+                &mut self.sensor_focus,
+            ) {
+                DockAction::Close => self.dock = None,
+                DockAction::Expand => {
+                    self.sensors.open = true;
+                    self.sensors.dashboard.filter = Some(group);
+                    self.dock = None;
+                }
+                DockAction::Stay => {}
+            }
+        }
         self.attention(ctx, &f);
         self.detail(ctx, &f);
         self.table(ctx, &f);
         self.kill_modal(ctx, &f);
         self.toast_overlay(ctx);
-
-        if let Some((_, at, _)) = &self.toast {
-            let left = Duration::from_secs(5).saturating_sub(at.elapsed());
-            if left.is_zero() {
-                self.toast = None;
-            } else {
-                ctx.request_repaint_after(left);
-            }
-        }
     }
 }
 
@@ -397,7 +546,89 @@ impl HogApp {
         Id::new("hogwatch-filter-box")
     }
 
+    fn show_room(&mut self, ctx: &egui::Context, f: &Frame) {
+        use super::room::{Action, Management, Outcome, View};
+        let view = View {
+            frame: f,
+            layout: &self.layout,
+            monitor: &self.sensors,
+            interval: self.interval,
+            paused: self.paused,
+            fullscreen: ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)),
+            theme_name: &self.active_theme.name,
+        };
+        let action = self.room.show(ctx, view);
+        if let Some(panel) = self.qa.as_ref().and_then(|qa| qa.panel) {
+            if let Some(mut dialog) = Management::preview(panel, f, &self.layout) {
+                let _ = dialog.show(ctx, f, &self.sensors, &mut self.layout, self.paused, true);
+            }
+            return;
+        }
+        if self.kill.is_none() && self.management.is_none() && self.qa.is_none() {
+            match action {
+                Action::Stay => {}
+                Action::Dashboard => self.room.open(false),
+                Action::Configure => self.configure(),
+                Action::Pause => self.toggle_pause(),
+                Action::Theme => {
+                    let id = self.themes.next_after(&self.active_theme.id).id.clone();
+                    self.select_theme(ctx, &id);
+                }
+                Action::Fullscreen => Self::toggle_fullscreen(ctx),
+                Action::Confirm(plan) => {
+                    self.room.lock();
+                    self.kill = Some(plan);
+                }
+                Action::Fans => {
+                    self.management = Some(Management::fans(&self.layout));
+                }
+                Action::Processes(i) => {
+                    self.management = Some(Management::processes(f, i));
+                }
+            }
+        }
+        if let Some(management) = &mut self.management {
+            let outcome = management.show(
+                ctx,
+                f,
+                &self.sensors,
+                &mut self.layout,
+                self.paused,
+                self.qa.is_some(),
+            );
+            if !matches!(outcome, Outcome::Stay) {
+                self.management = None;
+                self.room.lock();
+                match outcome {
+                    Outcome::Stay | Outcome::Cancel => {}
+                    Outcome::Confirm(plan) => self.kill = Some(plan),
+                    Outcome::Saved => self.set_toast("Fan alerts saved", true),
+                    Outcome::Opened(message) => self.set_toast(message, true),
+                }
+            }
+        }
+        self.kill_modal(ctx, f);
+        self.toast_overlay(ctx);
+    }
+
     fn shortcuts(&mut self, ctx: &egui::Context, f: &Frame) {
+        if self.management.is_some() {
+            return;
+        }
+        if self.kill.is_none() && ctx.input(|i| i.key_pressed(Key::F11)) {
+            Self::toggle_fullscreen(ctx);
+            return;
+        }
+        if self.editor.is_some() {
+            if ctx.input(|i| i.key_pressed(Key::Escape)) {
+                self.editor = None;
+            }
+            return;
+        }
+        if self.kill.is_none() && ctx.input(|i| i.key_pressed(Key::F2)) {
+            self.configure();
+            return;
+        }
         let filter_id = Self::filter_id();
         let filter_focused = ctx.memory(|m| m.has_focus(filter_id));
         let wants_kb = ctx.wants_keyboard_input();
@@ -430,7 +661,52 @@ impl HogApp {
             }
         });
 
-        if cmd_f {
+        if self.kill.is_none()
+            && !wants_kb
+            && ctx.input(|i| i.modifiers.is_none() && i.key_pressed(Key::R))
+        {
+            self.room.open(!self.room.open);
+            self.sensors.open = false;
+            self.dock = None;
+            return;
+        }
+        if self.room.open {
+            if self.kill.is_some() {
+                if esc {
+                    self.kill = None;
+                }
+                return;
+            }
+            if space {
+                self.toggle_pause();
+            }
+            if cmd_t {
+                let id = self.themes.next_after(&self.active_theme.id).id.clone();
+                self.select_theme(ctx, &id);
+            }
+            if esc {
+                if ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
+                    self.room.lock();
+                    Self::toggle_fullscreen(ctx);
+                } else {
+                    self.room.escape();
+                }
+            }
+            return;
+        }
+        if self.kill.is_none()
+            && !wants_kb
+            && ctx.input(|i| i.modifiers.is_none() && i.key_pressed(Key::S))
+        {
+            self.dock = None;
+            self.sensors.toggle();
+            return;
+        }
+        if self.sensors.open && esc {
+            self.sensors.toggle();
+            return;
+        }
+        if cmd_f && !self.sensors.open {
             self.focus_filter = true;
         }
         if cmd_t {
@@ -450,6 +726,8 @@ impl HogApp {
                 if filter_focused {
                     ctx.memory_mut(|m| m.surrender_focus(filter_id));
                 }
+            } else if self.dock.is_some() {
+                self.dock = None;
             } else if self.selected.is_some() {
                 self.selected = None;
             }
@@ -457,12 +735,13 @@ impl HogApp {
         }
 
         if space {
-            self.paused = !self.paused;
-            self.paused_at = self.paused.then(fmt::local_hms);
-            self.send_cmd(Command::SetPaused(self.paused));
+            self.toggle_pause();
             return;
         }
 
+        if self.sensors.open {
+            return;
+        }
         if (down || up) && !self.rows.is_empty() {
             let cur = self
                 .selected
@@ -562,7 +841,7 @@ impl HogApp {
                         };
                         let (br, _) = ui.allocate_exact_size(vec2(108.0, 22.0), Sense::hover());
                         widgets::chip(ui.painter(), pos2(br.left(), br.center().y), &badge, theme::warn());
-                    } else if width >= 1180.0 {
+                    } else if width >= 1260.0 && !self.sensors.open {
                         let m = &f.mem;
                         ui.label(
                             RichText::new(format!(
@@ -628,30 +907,51 @@ impl HogApp {
                             }
                         });
                         mb.response.on_hover_text(theme_tip);
-                        let compact = ui
-                            .add(egui::Button::selectable(self.compact_cards, "Compact"))
-                            .on_hover_text("Use compact telemetry bar to maximize process table height");
-                        if compact.clicked() {
-                            self.compact_cards = !self.compact_cards;
+                        if self.kill.is_none() && self.editor.is_none() && ui.button(if width>=1000. {"Situation Room"}else{"Room"})
+                            .on_hover_text("Large-format monitoring (R). Toggle full screen with F11.").clicked() {
+                            self.room.open(true);
+                            self.dock=None;
+                            self.sensors.open=false;
+                        }
+                        let button = if self.sensors.open { "Dashboard" } else { "Sensors" };
+                        if self.kill.is_none() && self.editor.is_none() && ui.add(egui::Button::selectable(self.sensors.open, button))
+                            .on_hover_text("Switch between processes and hardware sensors (S)").clicked() {
+                            self.dock = None;
+                            self.sensors.toggle();
+                        }
+                        if self.kill.is_none() && ui.add(egui::Button::selectable(self.editor.is_some(),"Configure"))
+                            .on_hover_text("Choose tiles, name channels and check availability (F2)").clicked()
+                            && self.editor.is_none() {
+                            self.configure();
                         }
                         let pause = ui
                             .add(egui::Button::selectable(self.paused, if self.paused { "Resume" } else { "Pause" }))
                             .on_hover_text("Pause/resume live UI updates (Space)");
                         if pause.clicked() {
-                            self.paused = !self.paused;
-                            self.paused_at = self.paused.then(fmt::local_hms);
-                            self.send_cmd(Command::SetPaused(self.paused));
+                            self.toggle_pause();
                         }
                         ui.add_space(4.0);
-                        for &(secs, label) in INTERVALS.iter().rev() {
+                        if width<895. {
+                            ui.menu_button(format!("{}s",self.interval),|ui|{
+                                for (secs,label) in INTERVALS {
+                                    if ui.selectable_label(self.interval==secs,label).clicked(){
+                                        self.interval=secs;
+                                        self.send_cmd(Command::SetInterval(Duration::from_secs_f32(secs)));
+                                        ui.close();
+                                    }
+                                }
+                            });
+                        } else {for &(secs, label) in INTERVALS.iter().rev() {
                             let on = (self.interval - secs).abs() < 1e-3;
                             if ui.add(egui::Button::selectable(on, label)).on_hover_text("Sample interval").clicked() && !on {
                                 self.interval = secs;
                                 self.send_cmd(Command::SetInterval(Duration::from_secs_f32(secs)));
                             }
                         }
+                        }
                         ui.add_space(8.0);
-                        let own = if width >= 960.0 {
+                        if ui.available_width() < 135.0 { return; }
+                        let own = if ui.available_width() >= 205.0 {
                             format!(
                                 "self {} · {} · {:.1} ms",
                                 fmt::cpu_pct(f.self_cpu, f.logical_cpus),
@@ -686,6 +986,11 @@ impl HogApp {
         let used = m.phys_total.saturating_sub(m.phys_avail);
         let busy_cores = f.cpu * f.logical_cpus as f32;
         let gpu_ok = f.gpu.available;
+        let count = self.layout.resources(f).count();
+        if count == 0 {
+            return;
+        }
+        let visible = |t: Tile| self.layout.enabled(t) && t.resource_available(f);
 
         egui::TopBottomPanel::top("cards")
             .show_separator_line(false)
@@ -698,7 +1003,7 @@ impl HogApp {
             .show(ctx, |ui| {
                 let gap = 10.0;
                 if compact {
-                    let w = ((ui.available_width() - gap * 3.0) / 4.0)
+                    let w = ((ui.available_width() - gap * (count - 1) as f32) / count as f32)
                         .floor()
                         .max(120.0);
                     let items = [
@@ -754,7 +1059,12 @@ impl HogApp {
                     ];
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = gap;
-                        for (lbl, val, frac, col, tip) in items {
+                        for (tile, (lbl, val, frac, col, tip)) in
+                            Tile::RESOURCES.into_iter().zip(items)
+                        {
+                            if !visible(tile) {
+                                continue;
+                            }
                             let (rect, resp) =
                                 ui.allocate_exact_size(vec2(w, 38.0), Sense::hover());
                             let p = ui.painter_at(rect);
@@ -797,7 +1107,11 @@ impl HogApp {
                     return;
                 }
 
-                let per_row = if ui.available_width() >= 900.0 { 4 } else { 2 };
+                let per_row = if ui.available_width() < 900.0 && count == 4 {
+                    2
+                } else {
+                    count
+                };
                 let w =
                     ((ui.available_width() - gap * (per_row - 1) as f32) / per_row as f32).floor();
                 let h = 104.0;
@@ -856,6 +1170,11 @@ impl HogApp {
                         cores: None,
                     },
                 ];
+                let specs: Vec<_> = Tile::RESOURCES
+                    .into_iter()
+                    .zip(specs)
+                    .filter_map(|(tile, card)| visible(tile).then_some(card))
+                    .collect();
                 for row in specs.chunks(per_row) {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = gap;
@@ -891,7 +1210,13 @@ impl HogApp {
             theme::warn()
         };
         let vp_h = ctx.content_rect().height();
-        let collapsed_cap = if vp_h < 620.0 { 2 } else { 3 };
+        let collapsed_cap = if vp_h < 620.0 {
+            1
+        } else if vp_h < 760. {
+            2
+        } else {
+            3
+        };
 
         egui::TopBottomPanel::top("attention")
             .show_separator_line(false)
@@ -1177,7 +1502,8 @@ impl HogApp {
             .show(ctx, |ui| {
                 self.toolbar(ui, f);
                 ui.add_space(6.0);
-                let cols = Columns::new(ui.available_width());
+                let cols =
+                    Columns::new(ui.available_width(), f.gpu.available, f.gpu.vram_total > 0);
                 self.table_header(ui, &cols);
                 self.ensure_rows(f);
 
@@ -1506,7 +1832,9 @@ impl HogApp {
         );
         head(Some(SortKey::Cpu), cols.cpu.0, cols.cpu.1, cpu_label, true);
         head(Some(SortKey::Mem), cols.mem.0, cols.mem.1, "MEMORY", true);
-        head(Some(SortKey::Gpu), cols.gpu.0, cols.gpu.1, "GPU", true);
+        if let Some(g) = cols.gpu {
+            head(Some(SortKey::Gpu), g.0, g.1, "GPU", true);
+        }
         if let Some(v) = cols.vram {
             head(Some(SortKey::Vram), v.0, v.1, "VRAM", true);
         }
@@ -1704,7 +2032,16 @@ impl HogApp {
         };
         let vp = ctx.content_rect();
         let max_h = if vp.width() >= 1032.0 { 206.0 } else { 228.0 };
-        let detail_h = (vp.height() * 0.31).clamp(138.0, max_h);
+        // Preserve room for the two-line toolbar, column headings and
+        // at least one full group. The facts pane scrolls independently.
+        let table_reserve = if ctx.available_rect().width() < 1080. {
+            170.
+        } else {
+            140.
+        };
+        let detail_h = (vp.height() * 0.31)
+            .clamp(138., max_h)
+            .min((ctx.available_rect().height() - table_reserve).max(112.));
         let mut close_detail = false;
         let mut action: Option<DetailAction> = None;
 
@@ -1872,7 +2209,8 @@ impl HogApp {
         } else if confirm {
             let plan = self.kill.take().expect("plan");
             // Advance selection to the next surviving row instead of closing the inspector.
-            if let Some(cur_sel) = self.selected
+            if !self.room.open
+                && let Some(cur_sel) = self.selected
                 && let Some(ri) = self.rows.iter().position(|&r| is_sel(f, r, cur_sel))
             {
                 let killed: HashSet<(u32, i64)> = plan
@@ -1908,7 +2246,19 @@ impl HogApp {
         }
     }
 
-    fn toast_overlay(&self, ctx: &egui::Context) {
+    fn expire_toast(&mut self, ctx: &egui::Context) {
+        if let Some((_, at, _)) = &self.toast {
+            let left = Duration::from_secs(5).saturating_sub(at.elapsed());
+            if left.is_zero() {
+                self.toast = None;
+            } else {
+                ctx.request_repaint_after(left);
+            }
+        }
+    }
+
+    fn toast_overlay(&mut self, ctx: &egui::Context) {
+        self.expire_toast(ctx);
         let Some((msg, _, ok)) = &self.toast else {
             return;
         };
@@ -1940,13 +2290,13 @@ struct Columns {
     name_right: f32,
     cpu: (f32, f32),
     mem: (f32, f32),
-    gpu: (f32, f32),
+    gpu: Option<(f32, f32)>,
     vram: Option<(f32, f32)>,
     trend: Option<(f32, f32)>,
 }
 
 impl Columns {
-    fn new(width: f32) -> Self {
+    fn new(width: f32, has_gpu: bool, has_vram: bool) -> Self {
         let mut x = width;
         let mut take = |w: f32| {
             let r = (x - w, x);
@@ -1954,8 +2304,8 @@ impl Columns {
             r
         };
         let trend = (width >= 980.0).then(|| take(150.0));
-        let vram = (width >= 760.0).then(|| take(104.0));
-        let gpu = take(80.0);
+        let vram = (has_gpu && has_vram && width >= 760.0).then(|| take(104.0));
+        let gpu = has_gpu.then(|| take(80.0));
         let mem = take(124.0);
         let cpu = take(124.0);
         Self {
@@ -2118,15 +2468,17 @@ fn paint_row(
                 theme::ram(),
                 true,
             );
-            metric_cell(
-                &p,
-                cols.gpu,
-                cy,
-                &fmt::pct(g.gpu),
-                g.gpu.unwrap_or_default() / 100.0,
-                theme::gpu(),
-                true,
-            );
+            if let Some(gpu) = cols.gpu {
+                metric_cell(
+                    &p,
+                    gpu,
+                    cy,
+                    &fmt::pct(g.gpu),
+                    g.gpu.unwrap_or_default() / 100.0,
+                    theme::gpu(),
+                    true,
+                );
+            }
             if let Some(v) = cols.vram {
                 let txt = if g.vram == 0 && g.vram_unknown {
                     "?".to_string()
@@ -2232,15 +2584,17 @@ fn paint_row(
                 theme::ram(),
                 false,
             );
-            metric_cell(
-                &p,
-                cols.gpu,
-                cy,
-                &fmt::pct(pr.gpu),
-                pr.gpu.unwrap_or_default() / 100.0,
-                theme::gpu(),
-                false,
-            );
+            if let Some(gpu) = cols.gpu {
+                metric_cell(
+                    &p,
+                    gpu,
+                    cy,
+                    &fmt::pct(pr.gpu),
+                    pr.gpu.unwrap_or_default() / 100.0,
+                    theme::gpu(),
+                    false,
+                );
+            }
             if let Some(v) = cols.vram {
                 let (txt, frac) = match pr.vram {
                     Some(0) | None if pr.vram_raw == 0 => ("—".to_string(), 0.0),
@@ -2810,6 +3164,7 @@ fn proc_detail(ui: &mut Ui, f: &Frame, i: usize, close: &mut bool) -> Option<Det
 
     ScrollArea::vertical()
         .id_salt("proc-detail-scroll")
+        .min_scrolled_height(20.)
         .auto_shrink([false, false])
         .show(ui, |ui| {
             let per_row = if ui.available_width() >= 900.0 { 6 } else { 4 };
@@ -2988,12 +3343,15 @@ mod tests {
 
     #[test]
     fn columns_drop_trend_then_vram_as_the_window_narrows() {
-        let wide = Columns::new(1400.0);
+        let wide = Columns::new(1400.0, true, true);
         assert!(wide.trend.is_some() && wide.vram.is_some());
-        let mid = Columns::new(900.0);
+        let mid = Columns::new(900.0, true, true);
         assert!(mid.trend.is_none() && mid.vram.is_some());
-        let narrow = Columns::new(700.0);
+        let narrow = Columns::new(700.0, true, true);
         assert!(narrow.vram.is_none());
         assert!(narrow.name_right > 200.0);
+        let cpu_only = Columns::new(1400., false, false);
+        assert!(cpu_only.gpu.is_none() && cpu_only.vram.is_none());
+        assert!(cpu_only.name_right > wide.name_right);
     }
 }
