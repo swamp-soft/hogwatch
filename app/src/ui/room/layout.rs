@@ -26,14 +26,16 @@ impl Grid {
     pub fn new(size: Vec2) -> Self {
         use Format::*;
         let (w, h) = (size.x, size.y);
-        let (format, k) = if w < 940. || h < 580. {
-            (Compact, 0.9)
-        } else if h > w * 1.025 {
+        // At 150% scaling a vertical half of a 1440p desktop is about
+        // 853 x 960 points before window chrome. Keep both columns in view.
+        let (format, k) = if w >= 800. && h >= 840. && h > w * 1.025 {
             if w >= 1660. && h >= 1810. {
                 (HalfUltraHd, (w / 1320.).min(h / 1480.))
             } else {
                 (HalfQhd, (w / 1280.).min(h / 1440.))
             }
+        } else if w < 940. || h < 580. {
+            (Compact, 0.9)
         } else if w > h * 2.25 {
             (Wide, (h / 790.).min(w / 2400.))
         } else if w >= 3120. && h >= 1640. {
@@ -62,15 +64,15 @@ impl Grid {
         let mut panes = Vec::new();
         let mut area = r;
         if !tiles.is_empty() {
-            let cols = if r.width() / k < 965. && tiles.len() > 2 {
+            let cols = if compact && r.width() / k < 965. && tiles.len() > 2 {
                 2
             } else {
                 tiles.len()
             };
             let rows = tiles.len().div_ceil(cols);
-            let base = if portrait {
+            let base = if portrait && r.height() >= 1100. * k {
                 174.
-            } else if short || compact {
+            } else if portrait || short || compact {
                 122.
             } else {
                 181.
@@ -220,6 +222,12 @@ mod tests {
             (1920., 2160., HalfUltraHd),
             (2560., 1440., Qhd),
             (1280., 1440., HalfQhd),
+            (1024., 1152., HalfQhd),
+            (960., 1080., HalfQhd),
+            (853., 960., HalfQhd),
+            (824., 882., HalfQhd),
+            (800., 840., HalfQhd),
+            (944., 590., FullHd),
             (1920., 1080., FullHd),
             (2560., 720., Wide),
             (3840., 1080., Wide),
@@ -242,6 +250,9 @@ mod tests {
                 for n in 0..=4 {
                     let plan = grid.plan(bounds, &Tile::RESOURCES[..n], &panels);
                     assert_eq!(plan.panes.len(), panels.len());
+                    if matches!(kind, HalfQhd | HalfUltraHd) {
+                        assert!(plan.cards.iter().all(|(_, r)| r.top() == bounds.top()));
+                    }
                     let sections: Vec<_> = plan
                         .panes
                         .iter()

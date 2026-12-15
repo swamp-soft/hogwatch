@@ -261,11 +261,19 @@ impl Board<'_, '_> {
         let cpu = groups.iter().fold(0.0_f32, |total, g| total + g.cpu);
         let mem = groups.iter().map(|g| g.mem).sum::<u64>();
         let count = groups.iter().map(|g| g.members.len()).sum::<usize>();
-        let status = format!(
-            "{} groups   /   {count} processes   /   {cpu:.1} cores   /   {}",
-            groups.len(),
-            fmt::bytes(mem)
-        );
+        let status = if r.width() < 535. * k {
+            format!(
+                "{} groups  ·  {count} procs  ·  {cpu:.1} cores  ·  {}",
+                groups.len(),
+                fmt::bytes(mem)
+            )
+        } else {
+            format!(
+                "{} groups   /   {count} processes   /   {cpu:.1} cores   /   {}",
+                groups.len(),
+                fmt::bytes(mem)
+            )
+        };
         let mut body = panel(&p, r, k, kind.title(), &status);
         if groups.is_empty() {
             quiet(
@@ -501,7 +509,7 @@ impl Board<'_, '_> {
             ideal.clamp(1, max_cols).min(n)
         };
         let rows = n.div_ceil(cols);
-        let h = (body.height() / rows as f32).max(48. * k);
+        let h = row_height(body.height(), rows, 39. * k, f32::MAX);
         list(self.ui, body, Panel::Cores, h, rows, |ui, line, row| {
             let p = ui.painter_at(line);
             let w = line.width() / cols as f32;
@@ -526,7 +534,7 @@ impl Board<'_, '_> {
                 p.text(
                     pos2(
                         rect.right() - 8. * k,
-                        rect.center().y + if slim { 0. } else { 4. * k },
+                        rect.center().y + if slim { -k } else { 4. * k },
                     ),
                     Align2::RIGHT_CENTER,
                     format!("{:.0}%", v * 100.),

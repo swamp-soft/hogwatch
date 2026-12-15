@@ -74,7 +74,12 @@ fn text_rect(frame: &FullOutput, text: &str) -> Option<Rect> {
 
 #[test]
 fn management_requires_unlock_and_a_stable_selection() {
-    for size in [vec2(720., 520.), vec2(1920., 1080.), vec2(1280., 1440.)] {
+    for size in [
+        vec2(720., 520.),
+        vec2(853., 960.),
+        vec2(1920., 1080.),
+        vec2(1280., 1440.),
+    ] {
         let ctx = egui::Context::default();
         theme::install_fonts(&ctx);
         let mut room = Room::default();
