@@ -163,7 +163,7 @@ fn write_json_str(w: &mut impl Write, s: &str) -> io::Result<()> {
     w.write_all(b"\"")
 }
 
-fn owner_str(k: OwnerKind) -> &'static str {
+pub(crate) fn owner_str(k: OwnerKind) -> &'static str {
     match k {
         OwnerKind::Agent => "Agent",
         OwnerKind::Game => "Game",
@@ -183,7 +183,7 @@ fn role_str(r: Role) -> &'static str {
     }
 }
 
-fn tool_str(t: ToolKind) -> &'static str {
+pub(crate) fn tool_str(t: ToolKind) -> &'static str {
     match t {
         ToolKind::Shell => "Shell",
         ToolKind::Runtime => "Runtime",
@@ -200,7 +200,7 @@ fn tool_str(t: ToolKind) -> &'static str {
     }
 }
 
-fn severity_str(s: Severity) -> &'static str {
+pub(crate) fn severity_str(s: Severity) -> &'static str {
     match s {
         Severity::Info => "Info",
         Severity::Warn => "Warn",
@@ -208,7 +208,7 @@ fn severity_str(s: Severity) -> &'static str {
     }
 }
 
-fn flag_code_str(c: FlagCode) -> &'static str {
+pub(crate) fn flag_code_str(c: FlagCode) -> &'static str {
     match c {
         FlagCode::Runaway => "Runaway",
         FlagCode::MemoryHog => "MemoryHog",

@@ -1,4 +1,6 @@
 /target
+/providers/windows/bin/
+/providers/windows/obj/
 /dist
 /*.png
 qa-*.png

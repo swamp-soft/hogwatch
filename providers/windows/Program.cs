@@ -1,0 +1,306 @@
+// This optional host has a single output: local, read-only hardware snapshots.
+// It never accepts commands, process information, paths, settings, or plugin names.
+using System.Diagnostics;
+using System.IO.Pipes;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using LibreHardwareMonitor.Hardware;
+
+namespace Hogwatch.Sensors;
+
+internal sealed record Channel(string Id, string Name, string Kind, float Value);
+internal sealed record Snapshot(int Version, string Board, Channel[] Channels);
+
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSerializable(typeof(Snapshot))]
+internal partial class Protocol : JsonSerializerContext;
+
+internal static class Program
+{
+    private const int MaxChannels = 128;
+    private const int MaxBytes = 65536;
+    private static readonly TimeSpan IdleTimeout = TimeSpan.FromSeconds(90);
+
+    public static int Main(string[] args)
+    {
+        try
+        {
+#if DEBUG
+            if (args is ["--interop-test"])
+            {
+                using var tester = WindowsIdentity.GetCurrent();
+                using var expiry = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+                string testPipe = $"hogwatch.sensor-test.{Environment.ProcessId}";
+                byte[] sample = Example();
+                Serve(testPipe, tester.User!, () => sample, expiry.Token, 8);
+                return 0;
+            }
+#endif
+            if (args is ["--self-test"])
+                return Check();
+            if (args is ["--help"] or ["-h"])
+            {
+                Console.WriteLine("hogwatch-sensors [--once | --self-test]");
+                Console.WriteLine("On-demand CPU power, temperatures and fan telemetry for Hogwatch.");
+                Console.WriteLine("Run as administrator with PawnIO installed. Ctrl+C stops the session.");
+                return 0;
+            }
+            if (args is not ([] or ["--once"]))
+            {
+                Console.Error.WriteLine("Unknown arguments. Use --help.");
+                return 2;
+            }
+
+            using var identity = WindowsIdentity.GetCurrent();
+            if (!new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
+            {
+                Console.Error.WriteLine("Use Run as administrator on hogwatch-sensors.exe only.");
+                Console.Error.WriteLine("Keep hogwatch and hogwatch-tui running as your normal user.");
+                return 3;
+            }
+
+            using var stop = new CancellationTokenSource();
+            Console.CancelKeyPress += (_, e) =>
+            {
+                e.Cancel = true;
+                stop.Cancel();
+            };
+
+            // Default in-memory settings leave every fan control undefined.
+            // Do not read the user's monitoring profiles or instantiate other hardware groups.
+            var computer = new Computer { IsCpuEnabled = true, IsMotherboardEnabled = true };
+            try
+            {
+                Console.Error.WriteLine("Reading CPU power, motherboard and cooling sensors…");
+                computer.Open();
+                var sampler = new Sampler(computer, allowRetry: args.Length == 0);
+                byte[] data = sampler.Read();
+                if (args is ["--once"])
+                {
+                    using var output = Console.OpenStandardOutput();
+                    output.Write(data);
+                    return 0;
+                }
+
+                if (sampler.Count == 0)
+                    Console.Error.WriteLine("No channels yet. Check that PawnIO is installed and the board is supported.");
+                Console.Error.WriteLine($"Hogwatch sensors   ·   {sampler.Count} readings   ·   read only");
+                Console.Error.WriteLine("Open Hogwatch. Ctrl+C exits. Closes after 90 seconds without a reader.");
+                using var process = Process.GetCurrentProcess();
+                string name = $"hogwatch.sensors.v1.{process.SessionId}";
+                Serve(name, identity.User!, sampler.Read, stop.Token);
+                return 0;
+            }
+            finally
+            {
+                computer.Close();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            return 0;
+        }
+        catch (Exception error)
+        {
+#if DEBUG
+            Console.Error.WriteLine(error);
+#endif
+            Console.Error.WriteLine($"Sensor host stopped ({error.GetType().Name}). Check for another host or an unsupported driver.");
+            return 1;
+        }
+    }
+
+    private sealed class Sampler(Computer computer, bool allowRetry)
+    {
+        // Multiple UIs can share the same physical poll. Limit bus access to once a second.
+        private readonly Stopwatch age = new();
+        private byte[]? cached;
+        private bool retryPending;
+        private bool retried;
+        private string? lastBoardState;
+        public int Count { get; private set; }
+
+        public byte[] Read()
+        {
+            if (cached != null && age.Elapsed < TimeSpan.FromSeconds(1))
+                return cached;
+
+            // Board detection in the library runs once on open. Other monitoring
+            // tools can briefly own the bus. Retry discovery only once, on demand.
+            if (retryPending)
+            {
+                retryPending = false;
+                retried = true;
+                computer.IsMotherboardEnabled = false;
+                computer.IsMotherboardEnabled = true;
+            }
+
+            var items = new List<Channel>();
+            var board = new BoardProbe();
+            foreach (IHardware hardware in computer.Hardware)
+                Collect(hardware, items, hardware.HardwareType == HardwareType.Motherboard ? board : null);
+            Count = items.Count;
+            retryPending = allowRetry && !retried && board.State == "no_controller";
+            string state = retryPending ? "retrying" : board.State;
+            if (state != lastBoardState)
+            {
+                Console.Error.WriteLine($"Board probe   ·   {state}   ·   {board.Controllers} controllers   ·   {board.Channels} channels");
+                lastBoardState = state;
+            }
+            cached = Encode(items.ToArray(), state);
+            age.Restart();
+            return cached;
+        }
+
+        private sealed class BoardProbe
+        {
+            public int Controllers;
+            public int Channels;
+            public int Readings;
+            public bool Failed;
+            public string State => this switch
+            {
+                { Readings: > 0 } => "active",
+                { Failed: true } => "read_error",
+                { Controllers: 0 } => "no_controller",
+                { Channels: 0 } => "no_channels",
+                _ => "no_values"
+            };
+        }
+
+        private static void Collect(IHardware hardware, List<Channel> items, BoardProbe? board)
+        {
+            if (board != null && hardware.HardwareType != HardwareType.Motherboard)
+                board.Controllers++;
+            try
+            {
+                hardware.Update();
+                foreach (ISensor sensor in hardware.Sensors)
+                {
+                    if (items.Count >= MaxChannels)
+                        return;
+                    bool power = sensor.SensorType == SensorType.Power;
+                    if (sensor.SensorType is not (SensorType.Fan or SensorType.Temperature) && !power)
+                        continue;
+                    if (board != null && !power)
+                        board.Channels++;
+                    if (sensor.Value is not float value)
+                        continue;
+                    var row = ToChannel(hardware.HardwareType, sensor.SensorType,
+                        sensor.Identifier.ToString(), sensor.Name, value);
+                    if (row == null)
+                        continue;
+                    if (board != null && !power)
+                        board.Readings++;
+                    items.Add(row);
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                // Never replay stale hardware values or export driver error details.
+                if (board != null)
+                    board.Failed = true;
+            }
+            foreach (IHardware child in hardware.SubHardware)
+                Collect(child, items, board);
+        }
+    }
+
+    private static Channel? ToChannel(HardwareType hardware, SensorType type, string id, string name, float value)
+    {
+        if (id.Length is 0 or > 192 || name.Length is 0 or > 96 || !float.IsFinite(value))
+            return null;
+        return type switch
+        {
+            SensorType.Power when value is >= 0 and <= 100000 =>
+                new(id, name, hardware == HardwareType.Cpu ? "cpu_power" : "power", value),
+            SensorType.Fan when value is >= 0 and <= 200000 => new(id, name, "fan", value),
+            SensorType.Temperature when value is >= -100 and <= 250 =>
+                new(id, name, hardware == HardwareType.Cpu ? "cpu" : "board", value),
+            _ => null
+        };
+    }
+
+    private static byte[] Encode(Channel[] rows, string board)
+    {
+        byte[] data = JsonSerializer.SerializeToUtf8Bytes(new Snapshot(1, board, rows), Protocol.Default.Snapshot);
+        if (data.Length > MaxBytes)
+            throw new InvalidDataException();
+        return data;
+    }
+
+    private static NamedPipeServerStream OpenPipe(string name, SecurityIdentifier user)
+    {
+        // Allow a non-elevated reader under the same Windows account. No client writes,
+        // network clients, or impersonation are needed for this one-way protocol.
+        var acl = new PipeSecurity();
+        acl.SetAccessRuleProtection(true, false);
+        var network = new SecurityIdentifier(WellKnownSidType.NetworkSid, null);
+        acl.AddAccessRule(new PipeAccessRule(network, PipeAccessRights.FullControl, AccessControlType.Deny));
+        acl.AddAccessRule(new PipeAccessRule(user, PipeAccessRights.Read | PipeAccessRights.Synchronize,
+            AccessControlType.Allow));
+        return NamedPipeServerStreamAcl.Create(name, PipeDirection.Out, 1, PipeTransmissionMode.Message,
+            PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance, 0, MaxBytes, acl);
+    }
+
+    private static void Serve(string name, SecurityIdentifier user, Func<byte[]> snapshot,
+        CancellationToken stop, int remaining = int.MaxValue)
+    {
+        while (!stop.IsCancellationRequested && remaining-- > 0)
+        {
+            using var pipe = OpenPipe(name, user);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop);
+            timeout.CancelAfter(IdleTimeout);
+            pipe.WaitForConnectionAsync(timeout.Token).GetAwaiter().GetResult();
+            try
+            {
+                byte[] bytes = snapshot();
+                timeout.CancelAfter(TimeSpan.FromSeconds(2));
+                pipe.WriteAsync(bytes, timeout.Token).AsTask().GetAwaiter().GetResult();
+            }
+            catch (IOException)
+            {
+                // A closing client may disconnect while a reading is being prepared.
+            }
+        }
+    }
+
+    private static int Check()
+    {
+        // Use a unique endpoint so test data can never appear in an actual dashboard.
+        using var identity = WindowsIdentity.GetCurrent();
+        string name = $"hogwatch.sensor-test.{Guid.NewGuid():N}";
+        using var server = OpenPipe(name, identity.User!);
+        using var client = new NamedPipeClientStream(".", name, PipeDirection.In,
+            PipeOptions.Asynchronous, TokenImpersonationLevel.Anonymous);
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var connected = server.WaitForConnectionAsync(limit.Token);
+        client.Connect(3000);
+        connected.GetAwaiter().GetResult();
+        byte[] data = Example();
+        server.WriteAsync(data, limit.Token).AsTask().GetAwaiter().GetResult();
+        var bytes = new byte[data.Length];
+        client.ReadExactlyAsync(bytes, limit.Token).AsTask().GetAwaiter().GetResult();
+        var frame = JsonSerializer.Deserialize(bytes, Protocol.Default.Snapshot);
+        if (frame is not { Version: 1, Board: "active", Channels: [{ Kind: "cpu" }, { Kind: "board" }, { Kind: "fan", Value: 0 }, { Kind: "cpu_power", Value: 62.5f }] })
+            return 1;
+        Console.WriteLine("Sensor filters and one-way local pipe passed. No hardware was opened.");
+        return 0;
+    }
+
+    private static byte[] Example()
+    {
+        Channel?[] rows = [
+            ToChannel(HardwareType.Cpu, SensorType.Temperature, "/cpu/0", "CPU", 54.5f),
+            ToChannel(HardwareType.SuperIO, SensorType.Temperature, "/board/1", "Board", 40f),
+            ToChannel(HardwareType.SuperIO, SensorType.Fan, "/fan/1", "CPU Fan", 0f),
+            ToChannel(HardwareType.Cpu, SensorType.Power, "/cpu/power/0", "CPU Package", 62.5f),
+            ToChannel(HardwareType.Cpu, SensorType.Power, "/cpu/power/1", "Invalid", -1f),
+            ToChannel(HardwareType.SuperIO, SensorType.Control, "/ctl/0", "Ignored", 60f),
+            ToChannel(HardwareType.Cpu, SensorType.Temperature, "/cpu/1", "Invalid", float.NaN),
+        ];
+        return Encode(rows.OfType<Channel>().ToArray(), "active");
+    }
+}

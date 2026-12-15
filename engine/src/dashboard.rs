@@ -1,0 +1,458 @@
+//! Shared dashboard preferences and capability descriptions for both front ends.
+//! Layout changes are committed explicitly, separately from per-window settings.
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::model::Frame;
+use crate::sensors::{Channel, Dashboard, Group, Monitor, Reading};
+use crate::settings::config_dir;
+
+#[derive(Debug, Clone, Copy, Eq, Ord, PartialEq, PartialOrd, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tile {
+    Cpu,
+    Memory,
+    Gpu,
+    Vram,
+    Sensor(Group),
+}
+
+impl Tile {
+    pub const RESOURCES: [Self; 4] = [Self::Cpu, Self::Memory, Self::Gpu, Self::Vram];
+
+    pub fn all() -> impl Iterator<Item = Self> {
+        Self::RESOURCES
+            .into_iter()
+            .chain(Group::ALL.into_iter().map(Self::Sensor))
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Cpu => "CPU usage",
+            Self::Memory => "Memory",
+            Self::Gpu => "GPU usage",
+            Self::Vram => "Video memory",
+            Self::Sensor(group) => match group {
+                Group::Cpu => "CPU temperature",
+                Group::Gpu => "GPU temperature",
+                Group::Board => "Motherboard",
+                Group::Fan => "Fan speed",
+                Group::Drive => "Drive temperature",
+                Group::Other => "Other temperatures",
+                Group::CpuPower => "CPU power",
+                Group::GpuPower => "GPU power",
+                Group::Psu => "PSU power",
+                Group::Power => "Other power",
+            },
+        }
+    }
+
+    pub fn resource_available(self, f: &Frame) -> bool {
+        match self {
+            Self::Cpu => f.logical_cpus > 0,
+            Self::Memory => f.mem.phys_total > 0,
+            Self::Gpu => f.gpu.available,
+            Self::Vram => f.gpu.available && f.gpu.vram_total > 0,
+            Self::Sensor(_) => false,
+        }
+    }
+
+    /// None means the source is available. An unchecked item can still have a
+    /// live source and a checked item can be unavailable on this host.
+    pub fn reason(self, f: &Frame, monitor: &Monitor) -> Option<&'static str> {
+        if self.resource_available(f) {
+            return None;
+        }
+        Some(match self {
+            Self::Cpu => "The OS has not reported a processor count.",
+            Self::Memory => "The OS did not return physical memory totals.",
+            Self::Gpu | Self::Vram if cfg!(target_os = "linux") => {
+                "GPU usage and VRAM counters are unavailable in this Linux build."
+            }
+            Self::Gpu => "No Windows GPU performance counters. Check the display driver.",
+            Self::Vram => "The display driver did not report dedicated video memory.",
+            Self::Sensor(_) if monitor.unavailable => {
+                "Sensor provider timed out or stopped. Hogwatch will retry."
+            }
+            Self::Sensor(_) if monitor.dashboard.samples == 0 => {
+                "Waiting for the first sensor sample."
+            }
+            Self::Sensor(g) if monitor.dashboard.count(Some(g)) > 0 => return None,
+            Self::Sensor(g) => missing_reason(g, &monitor.dashboard),
+        })
+    }
+}
+
+#[cfg(windows)]
+fn missing_reason(g: Group, d: &Dashboard) -> &'static str {
+    use crate::sensors::HelperStatus;
+    if matches!(g, Group::Cpu | Group::Board | Group::Fan | Group::CpuPower) {
+        if matches!(g, Group::Board | Group::Fan)
+            && let Some(diagnostic) = d.board_probe.message()
+        {
+            return diagnostic;
+        }
+        match d.helper {
+            HelperStatus::Offline => {
+                return "No native reading. Start hogwatch-sensors.exe as admin or use WMI.";
+            }
+            HelperStatus::Connected => {}
+            _ => {
+                if let Some(msg) = d.hint() {
+                    return msg;
+                }
+            }
+        }
+    }
+    match g {
+        Group::Cpu | Group::CpuPower => {
+            "The helper is connected. This CPU has no reading for this metric."
+        }
+        Group::Gpu => "No temperature from the graphics driver or hardware provider.",
+        Group::Board => "No temperature channels from the board controller or firmware.",
+        Group::Fan => "No fan tachometer values from the GPU or motherboard.",
+        Group::Drive => "No compatible NVMe or WMI temperature data from storage.",
+        Group::Other => "No additional ACPI or firmware temperature zones.",
+        Group::GpuPower => "The display driver and WMI providers report no GPU watts.",
+        Group::Psu => "No PSU telemetry. Requires a metered supply exposed via WMI or IPMI.",
+        Group::Power => "No other watt readings from firmware or monitoring providers.",
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn missing_reason(g: Group, _: &Dashboard) -> &'static str {
+    match g {
+        Group::CpuPower => "No CPU power yet. Check hwmon or access to two powercap samples.",
+        Group::Psu => "No metered power supply exposed by a supported hwmon driver.",
+        Group::Fan => "No fan RPM in hwmon. A VM may hide host devices.",
+        Group::GpuPower | Group::Power => "No readable hwmon power input or average.",
+        Group::Cpu => "No CPU thermal zone or hwmon reading. Check coretemp or k10temp.",
+        Group::Gpu => "No GPU thermal zone or hwmon reading from the graphics driver.",
+        Group::Board => "No supported board controller in hwmon. Check the host drivers.",
+        Group::Drive => "No readable NVMe or drivetemp channel in hwmon.",
+        Group::Other => "No additional hwmon sensors or thermal zones.",
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Start {
+    #[default]
+    Dashboard,
+    Agents,
+    Sensors,
+    Room,
+}
+
+impl Start {
+    pub const ALL: [Self; 4] = [Self::Dashboard, Self::Agents, Self::Sensors, Self::Room];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Dashboard => "Dashboard",
+            Self::Agents => "Agents",
+            Self::Sensors => "Sensors",
+            Self::Room => "Situation Room",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Panel {
+    Agents,
+    Workloads,
+    Hardware,
+    Cores,
+    Alerts,
+}
+
+impl Panel {
+    pub const ALL: [Self; 5] = [
+        Self::Agents,
+        Self::Workloads,
+        Self::Hardware,
+        Self::Cores,
+        Self::Alerts,
+    ];
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Agents => "Agent activity",
+            Self::Workloads => "Other workloads",
+            Self::Hardware => "Hardware",
+            Self::Cores => "Logical processors",
+            Self::Alerts => "Needs attention",
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Layout {
+    hidden_panels: BTreeSet<Panel>,
+    hidden: BTreeSet<Tile>,
+    pins: BTreeMap<Group, String>,
+    aliases: BTreeMap<String, String>,
+    fan_minima: BTreeMap<String, u32>,
+    pub start: Start,
+}
+
+fn identity(r: &Reading) -> String {
+    // Include the provider and device name so a different device reusing an
+    // OS slot cannot inherit another sensor's pin or label.
+    format!("{}:{}{}", r.id.len(), r.id, r.name)
+}
+
+impl Layout {
+    pub fn load() -> Self {
+        config_dir()
+            .and_then(|p| std::fs::File::open(p.join("dashboard.json")).ok())
+            .and_then(crate::read_small_text)
+            .and_then(|text| Self::parse(&text))
+            .unwrap_or_default()
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        let mut value: Self = serde_json::from_str(text).ok()?;
+        value
+            .aliases
+            .retain(|_, s| clean_label(s) == *s && !s.is_empty());
+        value
+            .fan_minima
+            .retain(|_, rpm| (1..=Self::MAX_RPM).contains(rpm));
+        Some(value)
+    }
+
+    pub fn save(&self) -> io::Result<()> {
+        let dir = config_dir().ok_or_else(|| io::Error::other("No settings folder"))?;
+        self.write_to(&dir)
+    }
+
+    fn write_to(&self, dir: &Path) -> io::Result<()> {
+        let json = serde_json::to_vec_pretty(self)?;
+        if json.len() > 64 * 1024 {
+            return Err(io::Error::other(
+                "Too many saved sensor names. Reset unused names first.",
+            ));
+        }
+        std::fs::create_dir_all(dir)?;
+        let tmp = dir.join(format!("dashboard.tmp.{}", std::process::id()));
+        let result = std::fs::write(&tmp, json)
+            .and_then(|()| std::fs::rename(&tmp, dir.join("dashboard.json")));
+        if result.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        result
+    }
+
+    pub fn enabled(&self, item: Tile) -> bool {
+        !self.hidden.contains(&item)
+    }
+
+    pub fn set(&mut self, item: Tile, on: bool) {
+        if on {
+            self.hidden.remove(&item);
+        } else {
+            self.hidden.insert(item);
+        }
+    }
+
+    pub fn panel(&self, panel: Panel) -> bool {
+        !self.hidden_panels.contains(&panel)
+    }
+
+    pub fn set_panel(&mut self, panel: Panel, on: bool) {
+        if on {
+            self.hidden_panels.remove(&panel);
+        } else {
+            self.hidden_panels.insert(panel);
+        }
+    }
+
+    pub fn needs_sensors(&self) -> bool {
+        Group::ALL
+            .into_iter()
+            .any(|g| self.enabled(Tile::Sensor(g)))
+    }
+
+    pub fn resources<'a>(&'a self, f: &'a Frame) -> impl Iterator<Item = Tile> + 'a {
+        Tile::RESOURCES
+            .into_iter()
+            .filter(|t| self.enabled(*t) && t.resource_available(f))
+    }
+
+    pub fn preset(&mut self, resources: bool, sensors: bool) {
+        for item in Tile::all() {
+            self.set(
+                item,
+                if matches!(item, Tile::Sensor(_)) {
+                    sensors
+                } else {
+                    resources
+                },
+            );
+        }
+    }
+
+    pub fn pin(&mut self, group: Group, reading: Option<&Reading>) {
+        if let Some(r) = reading.filter(|r| r.group == group) {
+            self.pins.insert(group, identity(r));
+        } else {
+            self.pins.remove(&group);
+        }
+    }
+
+    pub fn is_pin(&self, r: &Reading) -> bool {
+        self.pins
+            .get(&r.group)
+            .is_some_and(|key| identity(r) == *key)
+    }
+
+    pub fn pinned(&self, group: Group) -> bool {
+        self.pins.contains_key(&group)
+    }
+
+    pub fn alias(&self, r: &Reading) -> Option<&str> {
+        if self.aliases.is_empty() {
+            return None;
+        }
+        self.aliases.get(&identity(r)).map(String::as_str)
+    }
+
+    pub fn name<'a>(&'a self, r: &'a Reading) -> &'a str {
+        self.alias(r).unwrap_or(&r.name)
+    }
+
+    pub fn rename(&mut self, r: &Reading, value: &str) {
+        let label = clean_label(value);
+        if label.is_empty() || label == r.name {
+            self.aliases.remove(&identity(r));
+        } else {
+            self.aliases.insert(identity(r), label);
+        }
+    }
+
+    pub fn reset_names(&mut self) {
+        self.aliases.clear();
+        self.pins.clear();
+    }
+
+    pub const MAX_RPM: u32 = 200_000;
+
+    /// Local warning thresholds are separate from firmware alarms. A reported
+    /// zero counts, a missing fan does not. Gaps and renames reset the history.
+    pub fn fan_minimum(&self, r: &Reading) -> Option<u32> {
+        if r.group != Group::Fan || self.fan_minima.is_empty() {
+            return None;
+        }
+        self.fan_minima.get(&identity(r)).copied()
+    }
+
+    pub fn set_fan_minimum(&mut self, r: &Reading, rpm: u32) {
+        if r.group != Group::Fan {
+            return;
+        }
+        if (1..=Self::MAX_RPM).contains(&rpm) {
+            self.fan_minima.insert(identity(r), rpm);
+        } else {
+            self.fan_minima.remove(&identity(r));
+        }
+    }
+
+    pub fn fan_count(&self) -> usize {
+        self.fan_minima.len()
+    }
+
+    pub fn clear_fan_minima(&mut self) {
+        self.fan_minima.clear();
+    }
+
+    /// Returns the violated threshold after three consecutive low readings.
+    pub fn low_fan(&self, c: &Channel) -> Option<u32> {
+        self.fan_minimum(&c.reading).filter(|&limit| {
+            c.history.len() >= 3
+                && c.history
+                    .iter()
+                    .rev()
+                    .take(3)
+                    .all(|&rpm| rpm < limit as f32)
+        })
+    }
+
+    pub fn warning(&self, c: &Channel) -> bool {
+        c.reading.warning() || self.low_fan(c).is_some()
+    }
+
+    pub fn selected<'a>(&self, d: &'a Dashboard, g: Group) -> Option<&'a Channel> {
+        if let Some(pin) = self.pins.get(&g) {
+            return d
+                .rows()
+                .find(|c| c.reading.group == g && identity(&c.reading) == *pin);
+        }
+        if g == Group::Fan
+            && let Some(c) = d.rows().find(|c| c.reading.group == g && self.warning(c))
+        {
+            return Some(c);
+        }
+        d.representative(g)
+    }
+
+    pub fn sensors<'a>(&self, d: &'a Dashboard) -> Vec<&'a Channel> {
+        Group::ALL
+            .into_iter()
+            .filter(|&g| self.enabled(Tile::Sensor(g)))
+            .filter_map(|g| self.selected(d, g))
+            .collect()
+    }
+}
+
+fn clean_label(value: &str) -> String {
+    value
+        .trim()
+        .chars()
+        .filter(|c| {
+            !c.is_control() && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        .take(36)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presets_do_not_erase_sensor_preferences() {
+        let mut layout = Layout::default();
+        assert!(layout.needs_sensors());
+        layout.preset(true, false);
+        layout.start = Start::Agents;
+        assert!(!layout.needs_sensors());
+        let mut f = Frame {
+            logical_cpus: 8,
+            ..Default::default()
+        };
+        f.mem.phys_total = 32768;
+        assert_eq!(
+            layout.resources(&f).collect::<Vec<_>>(),
+            [Tile::Cpu, Tile::Memory]
+        );
+        let m = Monitor::default();
+        assert!(Tile::Gpu.reason(&f, &m).is_some());
+        assert_eq!(Tile::Memory.reason(&f, &m), None);
+        assert_eq!(
+            Layout::parse(&serde_json::to_string(&layout).unwrap()),
+            Some(layout.clone())
+        );
+        layout.preset(false, true);
+        assert_eq!(layout.start, Start::Agents);
+        assert!(layout.enabled(Tile::Sensor(Group::CpuPower)));
+        assert_eq!(layout.resources(&f).count(), 0);
+        assert!(Layout::parse("{").is_none());
+    }
+}
