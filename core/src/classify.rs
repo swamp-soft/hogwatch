@@ -20,7 +20,7 @@ const MAX_LABEL_CHARS: usize = 48;
 /// 4. [`Role::Game`] — games launched from known game library roots or matching known game names.
 /// 5. [`Role::Plain`] — user applications, shells, runtimes, compilers, watchers, and tools.
 pub fn classify(f: &ProcFacts<'_>) -> Class {
-    let stem = image_stem(f.image);
+    let stem = rule_stem(f);
     let args = parse_args(f);
 
     if is_launcher(f.pid, stem, f.exe_path, f.system_root) {
@@ -2581,6 +2581,69 @@ fn image_stem(image: &str) -> &str {
     if stem.is_empty() { "unknown" } else { stem }
 }
 
+/// The image stem the role rules match. Claude Code's native installer runs each release from
+/// `…/claude/versions/<version>`, so its image is the version (`2.1.334`) rather than `claude`.
+/// Security flags keep using the reported image.
+fn rule_stem<'a>(f: &ProcFacts<'a>) -> &'a str {
+    let stem = image_stem(f.image);
+    if is_claude_release_binary(stem, f.exe_path) {
+        "claude"
+    } else {
+        stem
+    }
+}
+
+/// Linux reports at most 15 bytes of a process name (`TASK_COMM_LEN` less its terminator).
+const LINUX_COMM_MAX: usize = 15;
+
+/// True when the executable is `…/claude/versions/<release>` and the image names that file.
+fn is_claude_release_binary(stem: &str, exe_path: Option<&str>) -> bool {
+    if !stem.starts_with(|c: char| c.is_ascii_digit()) {
+        return false;
+    }
+    let Some(path) = exe_path else {
+        return false;
+    };
+    let mut segments = strip_nt_prefix(path.trim()).rsplit(['\\', '/']);
+    let Some(file) = segments.next().map(strip_exe_suffix) else {
+        return false;
+    };
+    is_release_version(file)
+        && image_names_file(stem, file)
+        && segments
+            .next()
+            .is_some_and(|dir| dir.eq_ignore_ascii_case("versions"))
+        && segments
+            .next()
+            .is_some_and(|dir| dir.eq_ignore_ascii_case("claude"))
+}
+
+/// The image is the file name, or the first 15 bytes of a longer one as Linux reports it.
+fn image_names_file(stem: &str, file: &str) -> bool {
+    stem.eq_ignore_ascii_case(file)
+        || (stem.len() == LINUX_COMM_MAX
+            && file.len() > LINUX_COMM_MAX
+            && starts_with_icase(file, stem))
+}
+
+/// `2.1.334`, `2.2.0-beta.1` or `2.2.0+build.5`: two or more dot-separated numbers, then an
+/// optional `-` or `+` suffix of letters, digits, dots, hyphens and plus signs.
+fn is_release_version(s: &str) -> bool {
+    let (numbers, suffix) = s.split_at(s.find(['-', '+']).unwrap_or(s.len()));
+    let mut count = 0;
+    for part in numbers.split('.') {
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        count += 1;
+    }
+    count >= 2
+        && suffix.len() != 1
+        && suffix
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
+}
+
 fn strip_exe_suffix(s: &str) -> &str {
     if ends_with_icase(s, ".exe") {
         &s[..s.len() - 4]
@@ -2844,6 +2907,106 @@ mod tests {
         assert_eq!(resumed.role, Role::Agent(AgentKind::ClaudeCode));
         assert_eq!(resumed.agent_detail.as_deref(), Some("resume"));
         assert_eq!(resumed.label, "claude · resume");
+    }
+
+    #[test]
+    fn claude_native_install_named_after_its_version_classifies_as_claude_code() {
+        // The native installer runs each release from `…/claude/versions/<version>`, so the
+        // collectors report the version as the image name.
+        let mac = classify(&proc_facts(
+            "2.1.334",
+            Some("/Users/user/.local/share/claude/versions/2.1.334"),
+            None,
+        ));
+        assert_eq!(mac.role, Role::Agent(AgentKind::ClaudeCode));
+        assert_eq!(mac.app_name, "Claude Code");
+        assert_eq!(mac.label, "claude");
+        assert_eq!(mac.agent_detail, None);
+
+        let linux = classify(&proc_facts(
+            "2.1.334",
+            Some("/home/user/.local/share/claude/versions/2.1.334"),
+            Some("/home/user/.local/share/claude/versions/2.1.334 --resume"),
+        ));
+        assert_eq!(linux.role, Role::Agent(AgentKind::ClaudeCode));
+        assert_eq!(linux.agent_detail.as_deref(), Some("resume"));
+        assert_eq!(linux.label, "claude · resume");
+
+        let windows = classify(&proc_facts(
+            "2.1.334.exe",
+            Some(r"C:\Users\me\.local\share\claude\versions\2.1.334.exe"),
+            None,
+        ));
+        assert_eq!(windows.role, Role::Agent(AgentKind::ClaudeCode));
+        assert_eq!(windows.app_name, "Claude Code");
+    }
+
+    #[test]
+    fn version_named_images_outside_a_claude_release_folder_stay_plain() {
+        for (image, exe_path) in [
+            ("2.1.334", None),
+            ("2.1.334", Some("/home/user/tools/versions/2.1.334")),
+            ("2.1.334", Some("/home/user/.local/share/claude/2.1.334")),
+            (
+                "2.1.334",
+                Some("/home/user/.local/share/claude-tools/versions/2.1.334"),
+            ),
+            (
+                "2.1.334",
+                Some("/home/user/.local/share/claude/versions/2.1.335"),
+            ),
+            ("node", Some("/home/user/.local/share/claude/versions/node")),
+        ] {
+            let class = classify(&proc_facts(image, exe_path, None));
+            assert_eq!(class.role, Role::Plain, "{image} at {exe_path:?}");
+        }
+    }
+
+    #[test]
+    fn claude_release_names_must_be_dotted_numbers_with_an_optional_suffix() {
+        for name in ["2.2.0-beta.1", "2.2.0+build.5", "10.0"] {
+            let exe = format!("/home/user/.local/share/claude/versions/{name}");
+            let class = classify(&proc_facts(name, Some(&exe), None));
+            assert_eq!(class.role, Role::Agent(AgentKind::ClaudeCode), "{name}");
+        }
+        for name in [
+            "1.sh", "1.foo", "2..", "2.", ".2.1", "2", "2.1.x", "2.1.334-",
+        ] {
+            let exe = format!("/home/user/.local/share/claude/versions/{name}");
+            let class = classify(&proc_facts(name, Some(&exe), None));
+            assert_eq!(class.role, Role::Plain, "{name}");
+        }
+    }
+
+    #[test]
+    fn claude_release_with_a_symlink_argv0_keeps_its_detail() {
+        // Started through the `~/.local/bin/claude` link, so argv[0] differs from the image.
+        let class = classify(&proc_facts(
+            "2.1.334",
+            Some("/home/user/.local/share/claude/versions/2.1.334"),
+            Some("claude --resume"),
+        ));
+        assert_eq!(class.role, Role::Agent(AgentKind::ClaudeCode));
+        assert_eq!(class.agent_detail.as_deref(), Some("resume"));
+    }
+
+    #[test]
+    fn linux_truncated_claude_release_names_match_their_full_file_name() {
+        // Linux reports at most 15 bytes of a process name.
+        let exe = "/home/user/.local/share/claude/versions/2.1.334-beta.123";
+        let truncated = classify(&proc_facts(
+            "2.1.334-beta.12",
+            Some(exe),
+            Some("claude --resume"),
+        ));
+        assert_eq!(truncated.role, Role::Agent(AgentKind::ClaudeCode));
+        assert_eq!(truncated.agent_detail.as_deref(), Some("resume"));
+
+        // Only a full 15-byte prefix counts as truncation.
+        let short = classify(&proc_facts("2.1.334-beta.1", Some(exe), None));
+        assert_eq!(short.role, Role::Plain);
+        let other = classify(&proc_facts("2.1.335-beta.12", Some(exe), None));
+        assert_eq!(other.role, Role::Plain);
     }
 
     #[test]
