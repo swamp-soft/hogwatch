@@ -62,10 +62,11 @@ fn map_selection_and_placement_use_independent_targets() {
     for (w, h) in [(684., 365.), (817., 812.), (1204., 672.)] {
         for room in [false, true] {
             let ctx = egui::Context::default();
-            theme::install_fonts(&ctx);
+            theme::apply(&ctx, &hogwatch_engine::theme::Theme::midnight());
             let mut view = DisplayView::capture(snapshot());
             let mut prefs = Preferences::default();
-            let screen = Rect::from_min_size(Pos2::ZERO, vec2(w, h));
+            // The menu may flip above its button into the header area.
+            let screen = Rect::from_min_size(Pos2::ZERO, vec2(w + 36., h + 155.));
             let mut draw = |view: &mut DisplayView, events| {
                 let mut requested = None;
                 let out = ctx.run(
@@ -76,7 +77,12 @@ fn map_selection_and_placement_use_independent_targets() {
                     },
                     |ctx| {
                         egui::CentralPanel::default()
-                            .frame(egui::Frame::NONE)
+                            .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+                                left: 18,
+                                right: 18,
+                                top: 120,
+                                bottom: 35,
+                            }))
                             .show(ctx, |ui| {
                                 requested = view.show(ui, &mut prefs, room, [900., 675.]);
                             });
@@ -119,6 +125,23 @@ fn map_selection_and_placement_use_independent_targets() {
             }
             let plan = click(&mut view, "Move now").expect("placement preview");
             assert_eq!(plan.display, if room { 1 } else { 2 });
+            // With the default egui dropdown height, the last entry was
+            // clipped at the bottom. All seven choices must be reachable.
+            let active = if room { "Work area" } else { "Center" };
+            assert!(click(&mut view, active).is_none());
+            draw(&mut view, vec![]);
+            let (menu, _) = draw(&mut view, vec![]);
+            for choice in Position::ALL {
+                let label = choice.label();
+                let visible = menu.shapes.iter().any(|s| match &s.shape {
+                    Shape::Text(t) if t.galley.text() == label => {
+                        let rect = Rect::from_min_size(t.pos, t.galley.size());
+                        s.clip_rect.expand(1.).contains_rect(rect) && screen.contains_rect(rect)
+                    }
+                    _ => false,
+                });
+                assert!(visible, "{label} clipped at {w}x{h}");
+            }
             assert_eq!(
                 prefs,
                 Preferences::default(),

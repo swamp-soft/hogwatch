@@ -706,7 +706,8 @@ impl HogApp {
             return;
         }
         if self.editor.is_some() {
-            if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            // Let the open menu handle Escape before discarding the draft.
+            if ctx.input(|i| i.key_pressed(Key::Escape)) && !egui::Popup::is_any_open(ctx) {
                 self.editor = None;
             }
             return;

@@ -13,6 +13,10 @@ use std::time::{Duration, Instant};
 #[cfg(test)]
 mod tests;
 
+// Include every placement and panel type at the desktop's normal row height.
+// egui still constrains the popup when the viewport has less space.
+const MENU_HEIGHT: f32 = 300.;
+
 #[derive(Debug, Default)]
 pub(super) struct DisplayView {
     inventory: Option<Inventory>,
@@ -547,6 +551,7 @@ fn detail(ui: &mut Ui, d: &Display, prefs: &mut Preferences) {
                 let auto = d.panel.map_or("Unreported", Panel::label);
                 if d.model_key().is_some() {
                     egui::ComboBox::from_id_salt(("panel-type", d.number))
+                        .height(MENU_HEIGHT)
                         .width(if narrow { 100. } else { 125. })
                         .selected_text(choice.map_or(auto, Panel::label))
                         .show_ui(ui, |ui| {
@@ -657,6 +662,7 @@ fn rule_row(
             other => other.label(),
         };
         egui::ComboBox::from_id_salt("destination")
+            .height(MENU_HEIGHT)
             .width(136.)
             .selected_text(choice)
             .show_ui(ui, |ui| {
@@ -674,6 +680,7 @@ fn rule_row(
                 }
             });
         egui::ComboBox::from_id_salt("place")
+            .height(MENU_HEIGHT)
             .width(117.)
             .selected_text(rule.position.label())
             .show_ui(ui, |ui| {
