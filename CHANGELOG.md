@@ -9,6 +9,7 @@ All notable changes to `hogwatch` are documented in this file.
 - Added optional `--agents --roots` tree totals for terminal sessions. Each process belongs to at most one requested root. PID lifetime changes invalidate a root for the stream.
 - Shared seven palettes, the template format, OLED movement and title-bar controls with Pirogue. Hog remains the default for new profiles.
 - Added platform setup guides, a queue walkthrough, offline user documentation and archive verification.
+- Fixed Claude Code detection for the native installer, which runs each release from `…/claude/versions/<version>`. On macOS and Linux those sessions appeared as plain processes named after the version. They now form Claude Code agent groups with their child processes.
 
 ### Dashboards and automation
 - Integrated window controls into the desktop toolbar, including Hardware and Situation Room. Use `--native-frame` for system decorations.

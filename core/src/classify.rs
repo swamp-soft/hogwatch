@@ -20,7 +20,7 @@ const MAX_LABEL_CHARS: usize = 48;
 /// 4. [`Role::Game`] — games launched from known game library roots or matching known game names.
 /// 5. [`Role::Plain`] — user applications, shells, runtimes, compilers, watchers, and tools.
 pub fn classify(f: &ProcFacts<'_>) -> Class {
-    let stem = image_stem(f.image);
+    let stem = rule_stem(f);
     let args = parse_args(f);
 
     if is_launcher(f.pid, stem, f.exe_path, f.system_root) {
@@ -2581,6 +2581,46 @@ fn image_stem(image: &str) -> &str {
     if stem.is_empty() { "unknown" } else { stem }
 }
 
+/// The image stem the role rules match. Claude Code's native installer runs each release from
+/// `…/claude/versions/<version>`, so its image is the version (`2.1.334`) rather than `claude`.
+/// Security flags keep using the reported image.
+fn rule_stem<'a>(f: &ProcFacts<'a>) -> &'a str {
+    let stem = image_stem(f.image);
+    if is_claude_release_binary(stem, f.exe_path) {
+        "claude"
+    } else {
+        stem
+    }
+}
+
+/// True when the executable is `…/claude/versions/<stem>` and the stem is a version number.
+fn is_claude_release_binary(stem: &str, exe_path: Option<&str>) -> bool {
+    if !is_version_like(stem) {
+        return false;
+    }
+    let Some(path) = exe_path else {
+        return false;
+    };
+    let mut segments = strip_nt_prefix(path.trim()).rsplit(['\\', '/']);
+    segments
+        .next()
+        .is_some_and(|file| strip_exe_suffix(file).eq_ignore_ascii_case(stem))
+        && segments
+            .next()
+            .is_some_and(|dir| dir.eq_ignore_ascii_case("versions"))
+        && segments
+            .next()
+            .is_some_and(|dir| dir.eq_ignore_ascii_case("claude"))
+}
+
+/// `2.1.334` or `2.2.0-beta.1`: a leading digit, at least one dot, and only version characters.
+fn is_version_like(s: &str) -> bool {
+    s.starts_with(|c: char| c.is_ascii_digit())
+        && s.contains('.')
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
+}
+
 fn strip_exe_suffix(s: &str) -> &str {
     if ends_with_icase(s, ".exe") {
         &s[..s.len() - 4]
@@ -2844,6 +2884,59 @@ mod tests {
         assert_eq!(resumed.role, Role::Agent(AgentKind::ClaudeCode));
         assert_eq!(resumed.agent_detail.as_deref(), Some("resume"));
         assert_eq!(resumed.label, "claude · resume");
+    }
+
+    #[test]
+    fn claude_native_install_named_after_its_version_classifies_as_claude_code() {
+        // The native installer runs each release from `…/claude/versions/<version>`, so the
+        // collectors report the version as the image name.
+        let mac = classify(&proc_facts(
+            "2.1.334",
+            Some("/Users/user/.local/share/claude/versions/2.1.334"),
+            None,
+        ));
+        assert_eq!(mac.role, Role::Agent(AgentKind::ClaudeCode));
+        assert_eq!(mac.app_name, "Claude Code");
+        assert_eq!(mac.label, "claude");
+        assert_eq!(mac.agent_detail, None);
+
+        let linux = classify(&proc_facts(
+            "2.1.334",
+            Some("/home/user/.local/share/claude/versions/2.1.334"),
+            Some("/home/user/.local/share/claude/versions/2.1.334 --resume"),
+        ));
+        assert_eq!(linux.role, Role::Agent(AgentKind::ClaudeCode));
+        assert_eq!(linux.agent_detail.as_deref(), Some("resume"));
+        assert_eq!(linux.label, "claude · resume");
+
+        let windows = classify(&proc_facts(
+            "2.1.334.exe",
+            Some(r"C:\Users\me\.local\share\claude\versions\2.1.334.exe"),
+            None,
+        ));
+        assert_eq!(windows.role, Role::Agent(AgentKind::ClaudeCode));
+        assert_eq!(windows.app_name, "Claude Code");
+    }
+
+    #[test]
+    fn version_named_images_outside_a_claude_release_folder_stay_plain() {
+        for (image, exe_path) in [
+            ("2.1.334", None),
+            ("2.1.334", Some("/home/user/tools/versions/2.1.334")),
+            ("2.1.334", Some("/home/user/.local/share/claude/2.1.334")),
+            (
+                "2.1.334",
+                Some("/home/user/.local/share/claude-tools/versions/2.1.334"),
+            ),
+            (
+                "2.1.334",
+                Some("/home/user/.local/share/claude/versions/2.1.335"),
+            ),
+            ("node", Some("/home/user/.local/share/claude/versions/node")),
+        ] {
+            let class = classify(&proc_facts(image, exe_path, None));
+            assert_eq!(class.role, Role::Plain, "{image} at {exe_path:?}");
+        }
     }
 
     #[test]
