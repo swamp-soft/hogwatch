@@ -10,6 +10,8 @@
 
 ## Choose a dashboard
 
+Press **F5** in the terminal for the [agent workspace and local task queue](#agent-workspace-and-local-queue). Press **F4** in either app for sensor coverage and setup.
+
 The default view combines process groups, resource usage and live hardware tiles. Click a sensor tile to inspect its channels. A wide window keeps the process table beside the sensor details. A narrow window opens the selected sensor group in the detail view.
 
 Press **F2** or start with `--configure`. Checked tiles appear when a source is available. The editor shows which counters are missing and why. Choose all available tiles, just process counters or just hardware tiles, then adjust individual entries. The desktop **Channels & names** tab lets you label a sensor and pin it to its tile. An offline pin stays offline until the same channel returns or you unpin it.
@@ -72,13 +74,15 @@ Click a workload to follow its group through resorting. The short agent ID is th
 
 Press **S** from the dashboard or use `hogwatch --sensors` or `hogwatch-tui --sensors`. **Esc** returns to the dashboard. On Windows add `--new-window` to open another desktop instance.
 
+**F4** or **Sources** shows the current reading, channel count and provider for each main group. Open it directly with `hogwatch-tui --sensor-setup`. GPU or storage readings can be live while CPU and board temperatures are missing. On Windows, check the helper status. In a paired build, choose **Start helper** or press **C**, review the file and confirm with **Y** in the terminal. Only the read-only helper requests administrator access. It exits after 90 seconds without a reader.
+
 The overview defaults to the hottest reading for each temperature group and the fastest fan or pump. A fan with a warning takes priority unless a channel is pinned. A GPU hotspot, core and memory sensor can all report different temperatures. Check the name when comparing tools. Power tiles select one channel per group, preferring CPU package and GPU board power. Component, rail and package readings can overlap. Hogwatch never adds them to estimate wall power. PSU readings require an exposed sensor on a metered supply.
 
 Rows show the latest reading, minimum, arithmetic mean and maximum since sampling began or stats were reset. Trends retain 120 samples. Click a row and hover over the chart to inspect samples. On short windows click the row again to collapse the chart.
 
 - **Space** pauses updates. Use **Reset stats** or terminal **r** to start a fresh range. Select a group or use terminal **Tab** and **Shift+Tab** to filter the list. Other channels keep updating. In the terminal, **i** changes interval and the arrows or wheel scroll.
 - **Windows** reads GPU temperatures and RPM through WDDM. AMD ADL can add Radeon junction, memory and power readings. Windows storage can supply NVMe temperatures. Firmware can expose ACPI zones and IPMI sensors. Open **Sources** to inspect active providers.
-- **Optional Windows helper**. Build `hogwatch-sensors.exe` separately with .NET 10 and LibreHardwareMonitorLib for CPU temperature and power, board temperatures and fan speeds on compatible systems with PawnIO. Only the helper needs administrator access. Keep both Rust apps running as your normal user. See [`providers/windows/`](providers/windows/) for the local launcher, prerequisites and limitations. An existing LibreHardwareMonitor or Open Hardware Monitor WMI provider can also supply readings.
+- **Optional Windows helper**. Build `hogwatch-sensors.exe` separately with .NET 10 and LibreHardwareMonitorLib for CPU temperature and power, board temperatures and fan speeds on compatible systems with PawnIO. To enable the F4 connection button, run `.\providers\windows\Build-Sensors.ps1` from the repository root, then use the executables under `target\release`. Standard archives support an independently started helper. Keep both Rust apps running as your normal user. See [`providers/windows/`](providers/windows/) for the local launcher, prerequisites and limitations. An existing LibreHardwareMonitor or Open Hardware Monitor WMI provider can also supply readings.
 - **Linux** reads hwmon temperatures, limits, alarms, RPM and measured or averaged power. It also reads thermal zones and derives CPU package watts from consecutive readable powercap energy counters. A VM, container or WSL instance may expose no host sensors.
 - **NVIDIA**. An installed NVML driver can supply GPU temperature, watts and measured fan RPM on both platforms. Some drivers report a percentage only. Hogwatch never converts it to RPM.
 - **Missing readings**. A reported zero fan speed is valid. An absent channel disappears and loses its history. Multiple sources may expose the same probe. A numbered board sensor or tachometer does not identify its physical header. Name it only after checking the board.
@@ -246,12 +250,61 @@ hogwatch-tui --configure             Edit dashboard preferences
 hogwatch-tui --display-view          Inspect a display snapshot
 hogwatch-tui --displays              Display details and predicted placements as JSON
 hogwatch-tui --sensors               Inspect sensor channels
+hogwatch-tui --sensor-setup          Inspect available providers and gaps
+hogwatch-tui --agent-view            Open live agents, capacity and local tasks
+hogwatch-tui --queue status          Inspect tasks and estimated slots as JSON
 hogwatch-tui --agents                One compact JSON report for an agent
 hogwatch-tui --jsonl 300             Stream 300 NDJSON process snapshots to stdout
 hogwatch-tui --tui-shot out.txt      Capture a live TUI frame (add --ansi for TrueColor)
 hogwatch-tui --help                  Show CLI help
 hogwatch-tui --version               Show version
 ```
+
+### Agent workspace and local queue
+
+Run `hogwatch-tui --agent-view` or press **F5**. The left pane ranks detected agent groups by CPU or memory. The right pane shows waiting tasks, the resource limiting each task, and each worker’s progress and remaining lease time. Smaller terminals stack the panes or show one at a time. Worker IDs are supplied by cooperating tools. Hogwatch makes no assumption about which process owns a task.
+
+| Key | In the agent workspace |
+|---|---|
+| **Tab**, **←/→** | Switch between agent groups and tasks. |
+| **↑/↓**, **PgUp/PgDn**, **Home/End** | Select a row. A manual agent selection follows its ID across rank changes. **Home** follows the top group again. |
+| **c**, **m** | Rank by CPU cores or working memory. |
+| **[** and **]** | Preview a different budget per task. The choice applies to the next task you add. |
+| **a**, **Enter** | Add a short task ID with that budget. Use **Esc** to discard the draft. |
+| **d**, **Y** | Cancel a selected waiting task after review. A worker must release or finish a claimed task. |
+| **F4**, **Space**, **Esc**, **q** | Inspect sensors, pause the view, go back or quit. Pausing does not stop a lease clock. |
+
+| Preset | Logical cores | RAM (MiB) | Dedicated VRAM (MiB) |
+|---|---:|---:|---:|
+| Light | 0.25 | 256 | 0 |
+| Standard | 1 | 1024 | 0 |
+| Build | 2 | 4096 | 0 |
+| Large | 4 | 8192 | 0 |
+| GPU | 1 | 2048 | 2048 |
+
+**What a slot means.** Each slot is one more task of the selected size that appears to fit now. Hogwatch keeps 10% of logical cores and 10% of physical memory in reserve, capped at one core and 1024 MiB. It subtracts all outstanding claims from measured headroom, even for work that may already be consuming resources. It divides each remaining resource by its requested amount and rounds the smallest result down. A GPU budget of zero skips VRAM. A missing required reading yields `null`. For example, 2.5 usable cores and 1500 MiB fit one Standard task or five Light tasks.
+
+**Coordination is local to one user on one machine.** A worker claims a task, runs its own work and reports back. Hogwatch never executes queue entries, controls the worker or enforces resource limits. Use short opaque IDs with no paths, commands or secrets. IDs are case-sensitive, 1–48 ASCII letters, digits, dots, hyphens or underscores and must start with a letter or digit. There are at most 128 tasks.
+
+```text
+hogwatch-tui --queue status --cores 1.5 --memory-mib 2048 --jsonl 3 --interval 1
+hogwatch-tui --queue add build-a --cores 2 --memory-mib 4096
+hogwatch-tui --queue add gpu-a --cores 1 --memory-mib 2048 --vram-mib 4096
+hogwatch-tui --queue claim --worker worker-1 --ttl 300
+```
+
+Both executables accept `--queue` as the first argument. Status returns `hogwatch.queue.v1` with `capacity`, `estimate`, waiting and claimed counts, `tasks` and the first fitting task in `next`. Multiple tasks can fit individually without fitting together. Claiming rechecks capacity under the queue lock. To require a specific task use `--queue claim build-a --worker worker-1`. Only begin work on exit **0**. Keep the returned `task` and `lease` values.
+
+```text
+hogwatch-tui --queue renew TASK --lease N --progress 50
+hogwatch-tui --queue finish TASK --lease N
+hogwatch-tui --queue release TASK --lease N
+hogwatch-tui --queue cancel TASK --id ID
+```
+
+Replace `TASK`, `N` and `ID` with the task ID, lease number and pending row’s numeric `id` respectively. Renew before expiry. Leases default to 300 seconds and accept `--ttl 10` through `--ttl 86400` on claim or renewal. Progress is optional and cannot decrease. Finish removes the task. Release or expiry returns it to the tail. Expiry cannot stop the old worker, so make retries safe and stop work if renewal fails. Cancel only removes waiting tasks. Pass `--id` to protect against a stale selection.
+
+Queue exit codes are **0** success, **1** storage or sampling error, **2** invalid arguments or progress, **3** busy or empty, **4** missing or stale capacity, and **5** conflict, missing task or full queue. The queue stores IDs, estimates and claims in `queue-v1.json` beside the settings file. Only trusted local participants should share it. Status, F5 and terminal captures can include task and worker IDs. Use `--agents --with-queue` for a summary without those IDs.
 
 ### Coordinating agents and builds
 
@@ -285,10 +338,11 @@ if ($code -eq 0) {
 | `--min-idle-cores N`, `--min-free-mib N`, `--min-vram-mib N` | Require idle CPU capacity, available RAM or free dedicated video memory. CPU accepts fractional logical cores. |
 | `--max-builds N`, `--max-agents N` | Limit concurrent visible build processes or agent groups. Counts depend on process visibility and classification. |
 | `--max-cpu-c N`, `--max-gpu-c N`, `--max-board-c N` | Require the hottest reading in the group to be at or below the chosen Celsius limit. Unavailable data cannot pass. |
+| `--with-queue` | Add local counts, available capacity and a Standard slot estimate under `queue`. An unreadable queue reports `unavailable`. The readiness check remains independent. |
 | `--no-sensors` | Skip hardware probes. Incompatible with temperature checks. |
 | `--until-ready N` | Wait for two consecutive passing reports within 2–86400 probes. Requires a check. Mutually exclusive with `--jsonl`. Emits only the last report. Probe counts include cached controller readings. |
 
-Exit **0** means ready or unchecked, **1** means sampling or output failed, **2** means invalid options, **3** means at least one limit failed or the ready streak was too short, and **4** means required counters were missing. When checks fail and other data is missing, **3** takes precedence. Inspect `check.insufficient` and `check.unknown`. This observation reserves no resources. Workers sharing an exclusive job slot still need a queue or lock.
+Exit **0** means ready or unchecked, **1** means sampling or output failed, **2** means invalid options, **3** means at least one limit failed or the ready streak was too short, and **4** means required counters were missing. When checks fail and other data is missing, **3** takes precedence. Inspect `check.insufficient` and `check.unknown`. This observation reserves no resources. Use the local queue to coordinate participating workers.
 
 The `hogwatch.agents.v1` report contains `seq`, `ts_unix_ms`, `machine`, `hardware`, `check`, `agent_totals`, `changes`, `agents`, `other`, `other_count`, `alerts` and `alert_count`. `changes` is null on the first observation. Later it counts newly seen and departed agent groups. Workloads include an opaque 16-digit hex ID, tool counts, CPU in logical cores, memory in bytes, optional GPU values, and busiest process identity. Use the PID together with its creation time, encoded here as a decimal string. Treat IDs as local to a machine and boot. Reports omit process names, command lines, paths and session titles. They still reveal activity, process IDs and resource use.
 
@@ -326,6 +380,8 @@ duckdb -c "COPY (SELECT * FROM read_json_auto('trace.jsonl')) TO 'trace.parquet'
 |---|---|---|
 | Configure dashboard | `F2` | `F2` or `,` |
 | Displays | `F3` map and placement | `F3` snapshot |
+| Sensor setup | `F4` | `F4` |
+| Agent workspace | `--queue` CLI | `F5` or `--agent-view` |
 | Situation Room / full screen | `R` / `F11` | Desktop only |
 | Hardware sensors | `S` | `s` |
 | Filter (name, cmdline, path, group subtitle, flag, PID) | `Ctrl+F` | `/` or `Ctrl+F` |

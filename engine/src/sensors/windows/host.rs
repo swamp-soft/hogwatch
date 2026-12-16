@@ -1,5 +1,6 @@
 //! Optional same-session sensor host. One read-only, anonymous connection per
-//! snapshot. The desktop and terminal never start a privileged process.
+//! snapshot. Collecting telemetry never launches anything. The separately
+//! confirmed interactive action lives in `sensors::setup`.
 use super::super::{Batch, BoardProbe, Group, HelperStatus, Reading};
 use serde::Deserialize;
 use std::collections::HashSet;

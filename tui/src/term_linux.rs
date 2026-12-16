@@ -194,6 +194,8 @@ fn decode(bytes: &[u8]) -> Option<(usize, Option<Event>)> {
                 b"P" | b"11~" => Key::F(1),
                 b"Q" | b"12~" => Key::F(2),
                 b"R" | b"13~" => Key::F(3),
+                b"S" | b"14~" => Key::F(4),
+                b"15~" => Key::F(5),
                 [b'<', body @ .., b'M'] => return Some((used, mouse(body))),
                 _ => return Some((used, None)),
             }
@@ -265,6 +267,20 @@ pub fn copy_to_clipboard(text: &str) -> bool {
 #[test]
 fn decodes_utf8_and_fragmented_terminal_events() {
     assert_eq!(decode(b"\x1b["), None);
+    for (bytes, n) in [
+        (b"\x1bOS".as_slice(), 4),
+        (b"\x1b[14~", 4),
+        (b"\x1b[15~", 5),
+    ] {
+        assert_eq!(decode(&bytes[..bytes.len() - 1]), None);
+        assert_eq!(
+            decode(bytes),
+            Some((
+                bytes.len(),
+                Some(Event::Key(Key::F(n), Modifiers::default()))
+            ))
+        );
+    }
     assert_eq!(
         decode(b"\x1b[Bq"),
         Some((3, Some(Event::Key(Key::Down, Modifiers::default()))))

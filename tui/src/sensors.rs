@@ -1,54 +1,46 @@
-use super::{Canvas, Rect, Style, TuiApp};
-use hogwatch_engine::sensors::{Dashboard, Group};
+use super::{Canvas, Rect, Style, Theme, TuiApp};
+use hogwatch_engine::dashboard::Layout;
+use hogwatch_engine::sensors::{Channel, Dashboard, Group};
 
 impl TuiApp {
     pub(super) fn overview(&mut self, c: &mut Canvas, r: Rect) -> u16 {
-        let cards = self.layout.sensors(&self.sensors.dashboard);
-        if cards.is_empty() {
-            return 0;
-        }
-        let per_row = ((r.w / 17).max(1) as usize).min(cards.len());
-        let cols = cards.len().div_ceil(cards.len().div_ceil(per_row));
+        let d = &self.sensors.dashboard;
+        let cards = self.layout.sensors(d);
         let t = &self.theme;
         let mut used = 0;
-        for (row, line) in cards.chunks(cols).take(usize::from(r.h)).enumerate() {
-            let y = r.y + row as u16;
-            c.fill_rect(Rect::new(r.x, y, r.w, 1), ' ', Style::new(t.text, t.card));
-            let width = r.w / line.len() as u16;
-            for (i, ch) in line.iter().enumerate() {
-                let x = r.x + i as u16 * width;
-                let s = &ch.reading;
-                let col = if self.layout.warning(ch) {
-                    t.warn
-                } else {
-                    match s.group {
-                        Group::Cpu | Group::CpuPower => t.cpu,
-                        Group::Gpu | Group::GpuPower => t.gpu,
-                        Group::Fan | Group::Psu => t.vram,
-                        _ => t.ram,
-                    }
-                };
-                let label = match s.group {
-                    Group::CpuPower => "CPU",
-                    Group::GpuPower => "GPU",
-                    Group::Drive => "Disk",
-                    g => g.label(),
-                };
-                c.text_elided(
-                    x + 1,
-                    y,
-                    width - 2,
-                    &format!("{} {}", label, s.group.format(s.value)),
-                    Style::new(col, t.card).bold(),
-                );
-                self.hits.push(super::HitBox {
-                    rect: Rect::new(x, y, width, 1),
-                    action: super::HitAction::Sensor(s.group),
-                });
-            }
+        if let Some(gap) = self.layout.sensor_gap(d, false)
+            && r.h > 0
+        {
+            let status = format!(
+                "F4 Sensor setup  ·  {}  ·  {gap} unavailable",
+                d.helper.label()
+            );
+            c.text_elided(
+                r.x + 1,
+                r.y,
+                r.w.saturating_sub(2),
+                &status,
+                Style::new(t.warn, t.bg),
+            );
+            self.hits.push(super::HitBox {
+                rect: Rect::new(r.x, r.y, r.w, 1),
+                action: super::HitAction::SensorSetup,
+            });
             used += 1;
         }
-        used
+        used + compact_rows(
+            c,
+            Rect::new(r.x, r.y + used, r.w, r.h - used),
+            &cards,
+            t,
+            &self.layout,
+            |rect, group| {
+                self.hits.push(super::HitBox {
+                    rect,
+                    action: super::HitAction::Sensor(group),
+                })
+            },
+        )
     }
 
     pub(super) fn draw_sensors(&mut self, c: &mut Canvas, r: Rect) {
@@ -108,13 +100,33 @@ impl TuiApp {
                 }
             }
             y += 6;
+        } else if r.h >= 16 {
+            y += compact_rows(
+                c,
+                Rect::new(r.x, y, r.w, 5),
+                &cards,
+                t,
+                &self.layout,
+                |_, _| {},
+            );
         }
+        let gap = self.layout.sensor_gap(d, true);
+        let message = gap.map(|gap| {
+            if r.w >= 72 {
+                format!(
+                    "F4 Sensor setup  ·  {}  ·  {gap} unavailable",
+                    d.helper.label()
+                )
+            } else {
+                format!("F4 Setup  ·  {}", d.helper.label())
+            }
+        });
         if count == 0 {
             if d.samples > 0 {
                 let [title, help] = Dashboard::empty_guidance();
                 c.text_elided(r.x + 1, y, r.w - 2, title, normal.bold());
                 c.text_elided(r.x + 1, y + 1, r.w - 2, help, dim);
-                if let Some(hint) = d.hint() {
+                if let Some(hint) = message.as_deref().or_else(|| d.hint()) {
                     c.text_elided(r.x + 1, y + 2, r.w - 2, hint, dim);
                 }
             }
@@ -122,7 +134,7 @@ impl TuiApp {
                 r.x,
                 r.bottom() - 1,
                 r.w,
-                " s/Esc Back   F2 Configure   Space Pause   i Interval   p Theme   q Quit",
+                sensor_keys(r.w),
                 Style::new(t.text, t.panel),
             );
             return;
@@ -250,17 +262,82 @@ impl TuiApp {
             }
             y += 2;
         }
-        let hint = d
-            .hint()
+        let hint = message
+            .as_deref()
+            .or_else(|| d.hint())
             .unwrap_or("Each tile shows one channel. Trends cover up to 120 readings.");
-        c.text_elided(r.x + 1, r.bottom() - 2, r.w - 2, hint, dim);
+        let style = if gap.is_some() {
+            Style::new(t.warn, t.bg)
+        } else {
+            dim
+        };
+        c.text_elided(r.x + 1, r.bottom() - 2, r.w - 2, hint, style);
         c.text_elided(
             r.x,
             r.bottom() - 1,
             r.w,
-            " s/Esc Back  F2 Configure  r Reset  Space Pause  ↑↓ Scroll  i Interval  q Quit",
+            sensor_keys(r.w),
             Style::new(t.text, t.panel),
         );
+    }
+}
+
+fn compact_rows(
+    c: &mut Canvas,
+    r: Rect,
+    cards: &[&Channel],
+    t: &Theme,
+    layout: &Layout,
+    mut tile: impl FnMut(Rect, Group),
+) -> u16 {
+    if cards.is_empty() || r.h == 0 {
+        return 0;
+    }
+    let mut used = 0;
+    let per_row = ((r.w / 17).max(1) as usize).min(cards.len());
+    let cols = cards.len().div_ceil(cards.len().div_ceil(per_row));
+    for line in cards.chunks(cols).take(usize::from(r.h)) {
+        let y = r.y + used;
+        c.fill_rect(Rect::new(r.x, y, r.w, 1), ' ', Style::new(t.text, t.card));
+        let width = r.w / line.len() as u16;
+        for (i, ch) in line.iter().enumerate() {
+            let x = r.x + i as u16 * width;
+            let s = &ch.reading;
+            let col = if layout.warning(ch) {
+                t.warn
+            } else {
+                match s.group {
+                    Group::Cpu | Group::CpuPower => t.cpu,
+                    Group::Gpu | Group::GpuPower => t.gpu,
+                    Group::Fan | Group::Psu => t.vram,
+                    _ => t.ram,
+                }
+            };
+            let label = match s.group {
+                Group::CpuPower => "CPU",
+                Group::GpuPower => "GPU",
+                Group::Drive => "Disk",
+                g => g.label(),
+            };
+            c.text_elided(
+                x + 1,
+                y,
+                width - 2,
+                &format!("{} {}", label, s.group.format(s.value)),
+                Style::new(col, t.card).bold(),
+            );
+            tile(Rect::new(x, y, width, 1), s.group);
+        }
+        used += 1;
+    }
+    used
+}
+
+fn sensor_keys(w: u16) -> &'static str {
+    match w {
+        0..=52 => " Esc Back  F4 Setup  ↑↓ Scroll  q Quit",
+        53..=77 => " Esc Back  F4 Setup  F2 Config  ↑↓ Scroll  q Quit",
+        _ => " Esc Back  F4 Setup  F2 Config  r Reset  Space Pause  ↑↓ Scroll  i Rate  q Quit",
     }
 }
 

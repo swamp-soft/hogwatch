@@ -114,6 +114,7 @@ pub struct HogApp {
     dock: Option<hogwatch_engine::sensors::Group>,
     sensor_focus: Option<String>,
     pub sensors: hogwatch_engine::sensors::Monitor,
+    setup: hogwatch_engine::sensors::setup::Setup,
     qa: Option<super::qa::Qa>,
 }
 
@@ -174,6 +175,7 @@ impl HogApp {
             editor: None,
             dock: None,
             sensors: Default::default(),
+            setup: Default::default(),
             qa: None,
         }
     }
@@ -501,6 +503,7 @@ impl eframe::App for HogApp {
             self.header(ctx, &f, oled_offset);
         }
         let enabled = self.sensors.open
+            || self.setup.is_open()
             || matches!(self.management, Some(super::room::Management::Fans(_)))
             || self.qa.as_ref().is_some_and(|qa| qa.panel.is_some())
             || self.layout.fan_count() > 0
@@ -510,11 +513,39 @@ impl eframe::App for HogApp {
         let interval = Duration::from_secs_f32(self.interval);
         self.sensors
             .tick(interval, self.paused || self.minimized, enabled);
+        self.setup.poll(&self.sensors.dashboard);
+        if self.setup.pending() {
+            ctx.request_repaint_after(Duration::from_millis(150));
+        }
         if enabled && !self.paused && !self.minimized {
             ctx.request_repaint_after(
                 self.sensors
                     .next_poll(Duration::from_secs_f32(self.interval)),
             );
+        }
+        let room = self.room.open && self.editor.is_none();
+        let layout = self.editor.as_ref().map_or(&self.layout, |e| &e.layout);
+        if self.kill.is_none() && self.management.is_none() {
+            if self.editor.as_ref().is_none_or(|e| e.editing_sensors())
+                && (!room || layout.panel(Panel::Hardware))
+                && let Some(gap) = layout.sensor_gap(
+                    &self.sensors.dashboard,
+                    self.sensors.open && self.editor.is_none(),
+                )
+            {
+                super::sensor_setup::notice(
+                    ctx,
+                    gap,
+                    &self.sensors,
+                    &mut self.setup,
+                    room,
+                    self.paused,
+                );
+            }
+            if self.setup.is_open() && self.qa.is_none() {
+                self.room.lock();
+                super::sensor_setup::dialog(ctx, &self.sensors, &mut self.setup, self.paused);
+            }
         }
         if let Some(editor) = &mut self.editor {
             use super::configure::Outcome;
@@ -565,6 +596,7 @@ impl eframe::App for HogApp {
                 self.paused,
                 &mut self.sensor_focus,
                 &self.layout,
+                &mut self.setup,
             );
             return;
         }
@@ -691,6 +723,16 @@ impl HogApp {
 
     fn shortcuts(&mut self, ctx: &egui::Context, f: &Frame) {
         if self.management.is_some() {
+            return;
+        }
+        if self.setup.is_open() {
+            if ctx.input(|i| i.key_pressed(Key::F4)) {
+                self.setup.close();
+            }
+            return;
+        }
+        if self.kill.is_none() && self.qa.is_none() && ctx.input(|i| i.key_pressed(Key::F4)) {
+            self.setup.open();
             return;
         }
         if self.kill.is_none() && ctx.input(|i| i.key_pressed(Key::F11)) {

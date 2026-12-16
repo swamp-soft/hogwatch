@@ -9,6 +9,7 @@ pub mod export;
 pub mod fmt;
 pub mod kill;
 pub mod model;
+pub mod queue;
 pub mod report;
 pub mod sampler;
 pub mod sensors;

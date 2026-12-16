@@ -153,6 +153,37 @@ def verify_display_report(binary):
                 raise ValueError("Placement without desktop geometry")
 
 
+def verify_queue(release):
+    # Both front ends must share the same queue. Never touch a developer's
+    # actual tasks or depend on the CI machine having spare capacity.
+    with tempfile.TemporaryDirectory() as tmp:
+        env = dict(os.environ, LOCALAPPDATA=tmp, APPDATA=tmp, XDG_CONFIG_HOME=tmp)
+
+        def invoke(index, *args, expected=0):
+            result = subprocess.run([release / BINARIES[index], *args], env=env,
+                                    capture_output=True, timeout=45)
+            if result.returncode != expected:
+                raise ValueError(f"Unexpected exit code for {args[0]} {args[1]}")
+            return json.loads(result.stdout)
+
+        status = invoke(1, "--queue", "status")
+        if status["tasks"] or (Path(tmp) / "hogwatch").exists():
+            raise ValueError("Queue status must be read-only on a clean profile")
+        job = invoke(0, "--queue", "add", "test-budget", "--cores", "0.5", "--memory-mib", "256")
+        duplicate = invoke(1, "--queue", "add", "test-budget", expected=5)
+        status = invoke(1, "--queue", "status")
+        if (status["schema"] != "hogwatch.queue.v1" or status["waiting"] != 1
+                or status["tasks"][0]["demand"]["millicores"] != 500
+                or duplicate["reason"] != "duplicate_task" or "lease" in status["tasks"][0]):
+            raise ValueError("Invalid queue snapshot")
+        agent = invoke(1, "--agents", "--with-queue", "--top", "1", "--no-sensors")
+        if agent["queue"]["waiting"] != 1 or "test-budget" in json.dumps(agent):
+            raise ValueError("Agent report must only include aggregate queue data")
+        invoke(1, "--queue", "cancel", "test-budget", "--id", str(job["id"]))
+        if invoke(0, "--queue", "status")["tasks"]:
+            raise ValueError("Canceled task is still pending")
+
+
 def package(meta, output, repository):
     release = Path(meta["target_directory"]) / TARGET / "release"
     if WINDOWS:
@@ -180,9 +211,11 @@ def package(meta, output, repository):
         verify_closed_pipe(release / name, "--bench", "1")
         verify_closed_pipe(release / name, "--list-themes")
         verify_closed_pipe(release / name, "--agents", "--help")
+        verify_closed_pipe(release / name, "--queue", "--help")
         verify_closed_pipe(release / name, "--displays")
         verify_display_report(release / name)
     verify_closed_pipe(release / BINARIES[1], "--sensors", "--jsonl", "1")
+    verify_queue(release)
 
     # Smoke-test actual sampler output with an independent JSON parser. Never print telemetry.
     lines = subprocess.check_output([release / BINARIES[1], "--jsonl", "1"], timeout=45).splitlines()

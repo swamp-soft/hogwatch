@@ -33,6 +33,10 @@ pub(super) enum Outcome {
 }
 
 impl Editor {
+    pub fn editing_sensors(&self) -> bool {
+        matches!(self.page, Page::Tiles | Page::Names)
+    }
+
     pub fn new(layout: &Layout, compact: bool) -> Self {
         Self {
             layout: layout.clone(),

@@ -554,57 +554,13 @@ fn history(ui: &mut egui::Ui, c: &Channel, layout: &Layout) {
     );
 }
 
-fn sources(ui: &mut egui::Ui, d: &Dashboard) {
-    ui.set_width(340.);
-    ui.spacing_mut().item_spacing.y = 6.;
-    ui.strong("Sensor sources");
-    let mut counts = std::collections::BTreeMap::new();
-    for channel in d.rows() {
-        *counts.entry(channel.reading.source).or_insert(0usize) += 1;
-    }
-    for (source, n) in counts {
-        ui.label(format!("{source}   ·   {n}"));
-    }
-    ui.separator();
-    #[cfg(windows)]
-    {
-        use hogwatch_engine::sensors::HelperStatus;
-        let state = match d.helper {
-            HelperStatus::Offline => "Offline",
-            HelperStatus::Connected => "Connected",
-            HelperStatus::Empty => "Connected without readings",
-            HelperStatus::Busy => "Busy",
-            HelperStatus::Unavailable => "Unavailable",
-            HelperStatus::Invalid => "Incompatible data",
-        };
-        ui.strong(format!("Optional helper   ·   {state}"));
-        if let Some(message) = d.board_probe.message() {
-            ui.label(message);
-        }
-        if matches!(d.helper, HelperStatus::Connected | HelperStatus::Empty) {
-            ui.label("The helper reads hardware at most once per second. It closes after 90 seconds without a reader.");
-            ui.label("Numbered fan and temperature labels follow the controller. Check the physical connections before identifying a fan.");
-        } else {
-            ui.label("For CPU, board and fan readings, run hogwatch-sensors.exe separately as administrator. It requires PawnIO and .NET 10.");
-            ui.label(
-                "Keep Hogwatch running as your normal user. The next sample checks for the helper.",
-            );
-            ui.label("LibreHardwareMonitor and Open Hardware Monitor can also share readings through WMI.");
-        }
-    }
-    #[cfg(target_os = "linux")]
-    ui.label("Linux reads hwmon, thermal zones, powercap and supported NVIDIA drivers. A VM may hide host sensors.");
-    ui.separator();
-    ui.label("Each power tile shows one measured channel. Device watts can overlap. Click any row to inspect its last 120 samples.");
-    ui.label("Monitoring only. No fan or power settings are changed.");
-}
-
 pub(super) fn show(
     ctx: &egui::Context,
     monitor: &mut Monitor,
     paused: bool,
     focus: &mut Option<String>,
     layout: &Layout,
+    setup: &mut hogwatch_engine::sensors::setup::Setup,
 ) {
     let frame = egui::Frame::new()
         .fill(theme::bg())
@@ -620,7 +576,13 @@ pub(super) fn show(
                     .color(theme::text2()),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.menu_button("Sources", |ui| sources(ui, &monitor.dashboard));
+                if ui
+                    .button("Sources")
+                    .on_hover_text("Sensor setup and live sources (F4)")
+                    .clicked()
+                {
+                    setup.open();
+                }
                 let reset = ui.add_enabled(
                     monitor.dashboard.samples > 0,
                     egui::Button::new("Reset stats"),
@@ -666,7 +628,9 @@ pub(super) fn show(
                         );
                         ui.add_space(3.);
                         ui.label(RichText::new(help).size(13.).color(theme::text2()));
-                        if let Some(hint) = d.hint() {
+                        if layout.sensor_gap(d, true).is_none()
+                            && let Some(hint) = d.hint()
+                        {
                             ui.label(RichText::new(hint).size(13.).color(theme::text2()));
                         }
                     });
@@ -697,7 +661,9 @@ pub(super) fn show(
                 });
             }
         });
-        if let Some(hint) = d.hint() {
+        if layout.sensor_gap(d, true).is_none()
+            && let Some(hint) = d.hint()
+        {
             ui.label(RichText::new(hint).size(12.).color(theme::text2()));
         }
         ui.add_space(8.);
@@ -774,6 +740,7 @@ mod tests {
             let mut monitor = Monitor::default();
             monitor.dashboard.samples = 4;
             let mut focus = None;
+            let mut setup = hogwatch_engine::sensors::setup::Setup::default();
             let screen = Rect::from_min_size(Pos2::ZERO, size);
             let mut frame = |events| {
                 let input = RawInput {
@@ -782,11 +749,21 @@ mod tests {
                     ..Default::default()
                 };
                 ctx.run(input, |ctx| {
-                    show(ctx, &mut monitor, false, &mut focus, &Layout::default())
+                    show(
+                        ctx,
+                        &mut monitor,
+                        false,
+                        &mut focus,
+                        &Layout::default(),
+                        &mut setup,
+                    );
+                    if setup.is_open() {
+                        super::super::sensor_setup::dialog(ctx, &monitor, &mut setup, false);
+                    }
                 })
             };
             let mut output = frame(vec![]);
-            for (button, expected) in [("Reset stats", "1 sample"), ("Sources", "Sensor sources")] {
+            for (button, expected) in [("Reset stats", "1 sample"), ("Sources", "Sensor setup")] {
                 let rect = find_text(&output, button).unwrap();
                 assert!(screen.contains_rect(rect));
                 let pos = rect.center();

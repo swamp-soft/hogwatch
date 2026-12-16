@@ -40,6 +40,9 @@ OPTIONS:
   --bench <N>            Headless benchmark: take N samples at 1 Hz and print summary
   --dump                 With --bench, print every classified process group
   --display-view         Open the read-only display inspector (F3)
+  --sensor-setup         Inspect sensor coverage and providers (F4)
+  --agent-view           Agent workloads, estimated slots and task queue (F5)
+  --queue <ACTION>       Coordinate tasks locally. See --queue --help
   --displays             Report display state and placement as JSON. Use --jsonl to watch
   --sensors              Open hardware sensors or use with --jsonl to log hardware
   --configure            Choose dashboard tiles and review sensor availability
@@ -52,7 +55,7 @@ OPTIONS:
 
 KEYS (inside TUI):
   ↑/↓ j/k Nav   ←/→ Expand/Collapse   / Filter   1-7 Tabs   c/m/g/v/n Sort
-  F2 Configure  F3 Displays  s Sensors     t Now/10m     p Theme   d Inspect   Space Pause   z Compact   ? Help   q Quit
+  F2 Configure  F3 Displays  F4 Sensor setup  F5 Agents  s Sensors  p Theme   d Inspect   Space Pause   z Compact   ? Help   q Quit
 ";
 
 enum Mode {
@@ -78,6 +81,9 @@ fn cli_output(write: impl FnOnce(&mut dyn std::io::Write) -> std::io::Result<()>
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--queue") {
+        return ExitCode::from(hogwatch_engine::queue::run(&args));
+    }
     if args
         .iter()
         .any(|a| matches!(a.as_str(), "--displays" | "--monitors"))
@@ -95,6 +101,8 @@ fn main() -> ExitCode {
     let mut sensors = false;
     let mut configure = false;
     let mut display_view = false;
+    let mut sensor_setup = false;
+    let mut agent_view = false;
     let mut shot_path: Option<PathBuf> = None;
     let mut shot_size: Option<(u16, u16)> = None;
     let mut shot_ansi = false;
@@ -119,6 +127,8 @@ fn main() -> ExitCode {
             "--sensors" => sensors = true,
             "--configure" => configure = true,
             "--display-view" => display_view = true,
+            "--sensor-setup" => sensor_setup = true,
+            "--agent-view" => agent_view = true,
             "--dump" => dump = true,
             "--ansi" => shot_ansi = true,
             "--list-themes" => list_themes = true,
@@ -225,15 +235,19 @@ fn main() -> ExitCode {
         i += 1;
     }
 
-    if (configure || display_view)
-        && ((configure && display_view)
+    let views = [configure, display_view, sensor_setup, agent_view]
+        .into_iter()
+        .filter(|v| *v)
+        .count();
+    if views > 0
+        && (views > 1
             || sensors
             || bench_n.is_some()
             || jsonl_n.is_some()
             || list_themes
             || export_theme.is_some())
     {
-        eprintln!("error: choose one of --configure or --display-view, alone or with --tui-shot");
+        eprintln!("error: choose a single interactive view, alone or with --tui-shot");
         return ExitCode::from(2);
     }
     if sensors && (bench_n.is_some() || list_themes || export_theme.is_some()) {
@@ -311,6 +325,8 @@ fn main() -> ExitCode {
         sensors,
         configure,
         display_view,
+        sensor_setup,
+        agent_view,
     };
     match mode {
         Mode::Bench { n, dump } => cli_output(|out| bench::run(n, dump, out)),
@@ -331,6 +347,8 @@ struct Launch {
     sensors: bool,
     configure: bool,
     display_view: bool,
+    sensor_setup: bool,
+    agent_view: bool,
 }
 
 impl Launch {
@@ -340,6 +358,10 @@ impl Launch {
             app.configure();
         } else if self.display_view {
             app.show_displays();
+        } else if self.sensor_setup {
+            app.show_setup();
+        } else if self.agent_view {
+            app.show_agents();
         }
     }
 }

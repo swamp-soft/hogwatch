@@ -18,6 +18,7 @@ pub const HELP: &str = "\
     --top <N>               Up to N agents, other groups and alerts each (1..100, default 5)
     --sort <KEY>            cpu, memory, gpu or vram (default cpu)
     --no-sensors            Skip all hardware sensor probes
+    --with-queue            Include local queue counts and estimated standard slots, no IDs
     --min-idle-cores <N>    Require at least N idle logical cores (fractional OK)
     --min-free-mib <N>      Require N MiB available physical RAM
     --min-vram-mib <N>      Require N MiB free dedicated video RAM
@@ -51,6 +52,7 @@ struct Options {
     top: usize,
     rank: Rank,
     sensors: bool,
+    with_queue: bool,
     cores: Option<f32>,
     ram: Option<u64>,
     vram: Option<u64>,
@@ -68,6 +70,7 @@ impl Default for Options {
             top: 5,
             rank: Rank::Cpu,
             sensors: true,
+            with_queue: false,
             cores: None,
             ram: None,
             vram: None,
@@ -92,6 +95,10 @@ fn parse(args: &[String]) -> Result<Options, String> {
         }
         if key == "--no-sensors" {
             o.sensors = false;
+            continue;
+        }
+        if key == "--with-queue" {
+            o.with_queue = true;
             continue;
         }
         let invalid = || format!("invalid value for {key}. See --agents --help");
@@ -450,9 +457,15 @@ fn stream(o: &Options, mut out: impl Write) -> io::Result<u8> {
         let frame = sampler
             .sample()
             .ok_or_else(|| io::Error::other("process sample failed"))?;
-        let (record, status) = report(&frame, seq, o, &mut changes, &monitor, fresh);
+        let (mut record, status) = report(&frame, seq, o, &mut changes, &monitor, fresh);
         code = status;
         if !o.wait || status == 0 || seq == o.samples {
+            if o.with_queue {
+                record["queue"] = crate::queue::Store::local()
+                    .and_then(|store| store.snapshot())
+                    .map(|s| s.summary(&frame))
+                    .unwrap_or_else(|_| json!({"status":"unavailable"}));
+            }
             serde_json::to_writer(&mut out, &record)?;
             writeln!(out)?;
             out.flush()?;
@@ -583,6 +596,7 @@ mod tests {
         assert_eq!(stream(&opts, &mut output).unwrap(), 0);
         let row: Value = serde_json::from_slice(&output).unwrap();
         assert_eq!(row["schema"], SCHEMA);
+        assert!(row.get("queue").is_none());
         assert!(row["machine"]["processes"].as_u64().unwrap() > 0);
         for key in ["agents", "other", "alerts"] {
             assert!(row[key].as_array().unwrap().len() <= 1);

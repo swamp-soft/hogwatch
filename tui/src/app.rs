@@ -1,9 +1,13 @@
 //! Interactive TrueColor TUI application state, layout, rendering, and keyboard/mouse handling.
 
+#[path = "agents.rs"]
+mod agents;
 #[path = "configure.rs"]
 mod configure;
 #[path = "displays.rs"]
 mod displays;
+#[path = "sensor_setup.rs"]
+mod sensor_setup;
 #[path = "sensors.rs"]
 mod sensors;
 
@@ -85,6 +89,7 @@ enum HitAction {
     ToggleAvg,
     ToggleCompact,
     Sensor(hogwatch_engine::sensors::Group),
+    SensorSetup,
     ToggleAlertsCollapse,
     ToggleAlertsOpen,
     Sort(SortKey),
@@ -145,6 +150,9 @@ pub struct TuiApp {
     editor: Option<configure::Editor>,
     screens: Option<displays::Screen>,
     sensor_scroll: usize,
+    setup: hogwatch_engine::sensors::setup::Setup,
+    agents: Option<agents::Screen>,
+    reviewing_helper: bool,
     pub quit: bool,
 }
 
@@ -208,12 +216,17 @@ impl TuiApp {
             screens: None,
             sensors,
             sensor_scroll: 0,
+            setup: Default::default(),
+            agents: None,
+            reviewing_helper: false,
             quit: false,
         }
     }
 
     pub fn needs_sensors(&self) -> bool {
-        self.layout.fan_count() > 0
+        self.agents.is_some()
+            || self.setup.is_open()
+            || self.layout.fan_count() > 0
             || (self.screens.is_none()
                 && (self.editor.is_some() || self.sensors.open || self.layout.needs_sensors()))
     }
@@ -273,6 +286,10 @@ impl TuiApp {
             self.paused,
             self.needs_sensors(),
         );
+        dirty |= self.setup.poll(&self.sensors.dashboard);
+        if let Some(view) = &mut self.agents {
+            dirty |= view.tick(self.paused);
+        }
         while let Ok(rep) = self.kill_rx.try_recv() {
             self.toast = Some((rep.summary(), Instant::now(), rep.is_ok()));
             self.force_refresh = true;
@@ -376,6 +393,14 @@ impl TuiApp {
             return;
         }
 
+        if self.setup.is_open() {
+            self.setup_key(key);
+            return;
+        }
+        if self.agents.is_some() {
+            self.agent_key(key);
+            return;
+        }
         if self.editor.is_some() {
             self.configure_key(key);
             return;
@@ -415,6 +440,14 @@ impl TuiApp {
         }
         if key == Key::F(3) {
             self.show_displays();
+            return;
+        }
+        if key == Key::F(4) {
+            self.setup.open();
+            return;
+        }
+        if key == Key::F(5) {
+            self.show_agents();
             return;
         }
         if matches!(key, Key::Char(',') | Key::F(2)) {
@@ -519,6 +552,13 @@ impl TuiApp {
     }
 
     fn on_mouse(&mut self, x: u16, y: u16, kind: MouseKind) {
+        if self.setup.is_open() {
+            return;
+        }
+        if self.agents.is_some() {
+            self.agent_mouse(kind);
+            return;
+        }
         if self.screens.is_some() {
             match kind {
                 MouseKind::WheelUp => self.display_key(Key::Up),
@@ -592,6 +632,7 @@ impl TuiApp {
             HitAction::CycleTheme => self.cycle_theme(),
             HitAction::ToggleAvg => self.avg_mode = !self.avg_mode,
             HitAction::ToggleCompact => self.compact_cards = !self.compact_cards,
+            HitAction::SensorSetup => self.setup.open(),
             HitAction::Sensor(group) => {
                 self.sensors.open = true;
                 self.sensors.dashboard.filter = Some(group);
@@ -1161,6 +1202,10 @@ impl TuiApp {
         c.clear(self.theme.text, self.theme.bg);
 
         if c.w < 40 || c.h < 12 {
+            self.reviewing_helper = false;
+            if let Some(view) = &mut self.agents {
+                view.cancel_confirmation();
+            }
             let msg = format!("Resize terminal ({}x{} -> >= 40x12)", c.w, c.h);
             let x = c.w.saturating_sub(msg.len() as u16) / 2;
             c.text_elided(
@@ -1185,6 +1230,31 @@ impl TuiApp {
             (0, 0, c.w, c.h, None)
         };
 
+        if self.setup.is_open() {
+            self.draw_setup(c, Rect::new(ox, oy, w, h));
+            return;
+        }
+        if let Some(view) = self.agents.as_mut() {
+            if let Some(f) = self.frame.as_ref() {
+                view.draw(
+                    c,
+                    Rect::new(ox, oy, w, h),
+                    &self.theme,
+                    f,
+                    &self.sensors,
+                    self.paused,
+                );
+            } else {
+                c.text_elided(
+                    ox,
+                    oy,
+                    w,
+                    "Sampling agent workloads…",
+                    Style::new(self.theme.text, self.theme.bg),
+                );
+            }
+            return;
+        }
         if let Some(view) = &mut self.screens {
             view.draw(c, Rect::new(ox, oy, w, h), &self.theme);
             return;
@@ -2805,10 +2875,14 @@ impl TuiApp {
 
     fn draw_footer(&self, c: &mut Canvas, r: Rect) {
         c.fill_rect(r, ' ', Style::new(self.theme.text3, self.theme.panel));
-        let keys = if r.w < 84 {
-            " F2 Configure  F3 Displays  s Sensors  ? Help  q Quit  / Filter  Space Pause"
+        let keys = if r.w < 60 {
+            " F4 Setup  F5 Agents  ? Help  q Quit"
+        } else if r.w < 72 {
+            " F2 Config  F4 Setup  F5 Agents  s Sensors  ? Help  q Quit"
+        } else if r.w < 130 {
+            " F2 Config  F3 Displays  F4 Setup  F5 Agents  s Sensors  ? Help  q Quit"
         } else {
-            " F2 Configure  F3 Displays  s Sensors  ↑↓ Nav  ←→ Tree  / Filter  1-7 Tab  d Inspect  ? Help  q Quit  Space Pause  z Compact  p Theme"
+            " F2 Config  F3 Displays  F4 Setup  F5 Agents  s Sensors  ↑↓ Nav  ←→ Tree  / Filter  d Inspect  ? Help  q Quit  Space Pause  p Theme"
         };
         c.text_elided(
             r.x,
@@ -2997,6 +3071,8 @@ impl TuiApp {
                 "Cycle theme (Midnight, OLED shift, Nord, Daylight…)",
             ),
             ("F3", "Displays · Tab to switch · r to refresh"),
+            ("F4", "Sensor setup and channel coverage"),
+            ("F5", "Agent workloads, slot estimates and queue"),
             (
                 "F2 / ,  ·  s  ·  d  ·  z  ·  a / A",
                 "Configure · Sensors · Inspect · Compact · Alerts",

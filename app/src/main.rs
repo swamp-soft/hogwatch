@@ -38,6 +38,7 @@ OPTIONS:
   --export-theme <N> <P> Write a commented starter theme .ini based on theme N to path P
   --displays            Report connected displays and window placements as JSON
   --sensors             Open hardware detail with live readings and history
+  --queue <ACTION>      Coordinate tasks locally. See --queue --help
   --configure           Choose dashboard tiles and review sensor availability
   --dashboard           Open the dashboard even when set to start in another view
   --room                Open the large-format Situation Room (R)
@@ -59,6 +60,10 @@ Windows PowerShell tip:
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--queue") {
+        ensure_console();
+        std::process::exit(i32::from(hogwatch_engine::queue::run(&args)));
+    }
     if args
         .iter()
         .any(|a| matches!(a.as_str(), "--displays" | "--monitors"))

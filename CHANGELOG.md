@@ -5,6 +5,7 @@ All notable changes to `hogwatch` are documented in this file.
 ## [0.3.0] - Unreleased
 
 ### Dashboards and automation
+- Added the **F5** terminal agent workspace, per-task CPU, RAM and VRAM estimates, and a cooperative `--queue` CLI with expiring claims. `--agents --with-queue` includes aggregate counts and estimated Standard slots.
 - Added a desktop display map and terminal snapshot on **F3**, along with `--displays` JSON and JSONL. Current refresh, driver modes, color and panel provenance are shown where available.
 - Added per-view monitor and placement rules. Windows reuses a dashboard and a Situation Room independently, including when launched through the optional sensor script.
 - Added shared tile visibility, per-channel names and pins, startup choices, availability explanations and a desktop hardware inspector. Press **F2** to configure.
@@ -14,6 +15,7 @@ All notable changes to `hogwatch` are documented in this file.
 - CLI tools now exit cleanly when a pipe reader finishes early, including during benchmarks and hardware streams.
 
 ### Hardware monitoring
+- Added **F4** sensor setup to the desktop, Situation Room and terminal. Missing CPU or board readings stay visible even alongside working GPU and drive sensors. Paired Windows builds can request approval to start their separate read-only helper.
 - Added read-only providers, trend history and hardware-only JSONL logging via `--sensors --jsonl N`. Supported readings include Celsius, RPM and watts. Linux covers hwmon, thermal zones and readable powercap package energy. The optional NVIDIA driver reader is available on both platforms.
 - Windows can read GPU, NVMe and firmware telemetry directly. An optional Windows helper can provide CPU, board and fan data through LibreHardwareMonitorLib and PawnIO. Build it separately. The default packages still contain two native executables.
 

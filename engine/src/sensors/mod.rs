@@ -10,6 +10,7 @@ use serde::Serialize;
 #[cfg(target_os = "linux")]
 mod linux;
 mod nvml;
+pub mod setup;
 #[cfg(target_os = "linux")]
 use linux::Provider;
 #[cfg(windows)]
@@ -190,6 +191,21 @@ pub enum HelperStatus {
     Invalid,
 }
 
+impl HelperStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            #[cfg(not(windows))]
+            Self::NotApplicable => "Native providers",
+            Self::Offline => "Helper offline",
+            Self::Connected => "Helper connected",
+            Self::Empty => "Helper returned no readings",
+            Self::Busy => "Helper busy",
+            Self::Unavailable => "Helper inaccessible",
+            Self::Invalid => "Incompatible helper data",
+        }
+    }
+}
+
 #[cfg(test)]
 impl From<Vec<Reading>> for Batch {
     fn from(readings: Vec<Reading>) -> Self {
@@ -324,7 +340,7 @@ impl Dashboard {
                 Some("Sensor coverage depends on the available Linux hardware drivers.")
             }
             HelperStatus::Offline if missing => {
-                Some("More sensors may be available via hogwatch-sensors.exe or WMI.")
+                Some("Helper offline. Run hogwatch-sensors.exe as admin for CPU and board sensors.")
             }
             HelperStatus::Busy => Some("Sensor helper busy. Retrying on the next sample."),
             HelperStatus::Unavailable => {
@@ -645,6 +661,59 @@ mod tests {
             Group::Cpu,
             value,
         )
+    }
+
+    #[test]
+    fn partial_readings_explain_coverage_and_follow_the_current_sample() {
+        use crate::dashboard::{Layout, Tile};
+        let mut d = Dashboard::default();
+        let mut layout = Layout::default();
+        let gap = |layout: &Layout, d: &Dashboard| layout.sensor_gap(d, false);
+        assert_eq!(gap(&layout, &d), None);
+        let reading = |g: Group| Reading::new("driver", g.label().into(), g.label().into(), g, 35.);
+        let mut rows = vec![
+            reading(Group::Gpu),
+            reading(Group::Fan),
+            reading(Group::Drive),
+        ];
+        let sample = |d: &mut Dashboard, rows: &[Reading], helper| {
+            d.update(Batch {
+                readings: rows.to_vec(),
+                helper,
+                ..Batch::default()
+            })
+        };
+        #[cfg(not(windows))]
+        {
+            sample(&mut d, &rows, HelperStatus::NotApplicable);
+            assert_eq!(gap(&layout, &d), None);
+        }
+        sample(&mut d, &rows, HelperStatus::Offline);
+        assert_eq!(gap(&layout, &d), Some("CPU and board temperatures"));
+        layout.set(Tile::Sensor(Group::Cpu), false);
+        assert_eq!(gap(&layout, &d), Some("Board temperature"));
+        layout.preset(true, false);
+        assert_eq!(gap(&layout, &d), None);
+        assert_eq!(
+            layout.sensor_gap(&d, true),
+            Some("CPU and board temperatures")
+        );
+        layout.preset(true, true);
+        rows.push(channel(58.));
+        sample(&mut d, &rows, HelperStatus::Connected);
+        assert_eq!(gap(&layout, &d), Some("Board temperature"));
+        rows.push(reading(Group::Board));
+        sample(&mut d, &rows, HelperStatus::Offline);
+        assert_eq!(gap(&layout, &d), Some("CPU power"));
+        rows.push(reading(Group::CpuPower));
+        // Another provider may have supplied all the requested readings.
+        sample(&mut d, &rows, HelperStatus::Offline);
+        assert_eq!(gap(&layout, &d), None);
+        sample(&mut d, &rows, HelperStatus::Connected);
+        assert_eq!(gap(&layout, &d), None);
+        sample(&mut d, &rows[..3], HelperStatus::Offline);
+        assert_eq!(gap(&layout, &d), Some("CPU and board temperatures"));
+        assert_eq!(d.count(Some(Group::Cpu)), 0);
     }
 
     #[test]

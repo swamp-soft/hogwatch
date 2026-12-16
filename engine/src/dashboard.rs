@@ -7,7 +7,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::model::Frame;
-use crate::sensors::{Channel, Dashboard, Group, Monitor, Reading};
+use crate::sensors::{Channel, Dashboard, Group, HelperStatus, Monitor, Reading};
 use crate::settings::config_dir;
 
 #[derive(Debug, Clone, Copy, Eq, Ord, PartialEq, PartialOrd, Hash, Serialize, Deserialize)]
@@ -88,7 +88,6 @@ impl Tile {
 
 #[cfg(windows)]
 fn missing_reason(g: Group, d: &Dashboard) -> &'static str {
-    use crate::sensors::HelperStatus;
     if matches!(g, Group::Cpu | Group::Board | Group::Fan | Group::CpuPower) {
         if matches!(g, Group::Board | Group::Fan)
             && let Some(diagnostic) = d.board_probe.message()
@@ -97,7 +96,7 @@ fn missing_reason(g: Group, d: &Dashboard) -> &'static str {
         }
         match d.helper {
             HelperStatus::Offline => {
-                return "No native reading. Start hogwatch-sensors.exe as admin or use WMI.";
+                return "Helper offline. Open Sensor setup or run the separate Windows helper.";
             }
             HelperStatus::Connected => {}
             _ => {
@@ -208,6 +207,28 @@ fn identity(r: &Reading) -> String {
 }
 
 impl Layout {
+    /// The GPU and storage drivers can work even when CPU and board access
+    /// is missing. Check actual channels, independently of tile pins. The
+    /// detail view includes all groups, even those hidden on the dashboard.
+    pub fn sensor_gap(&self, d: &Dashboard, detail: bool) -> Option<&'static str> {
+        #[cfg(not(windows))]
+        if d.helper == HelperStatus::NotApplicable {
+            return None;
+        }
+        if d.samples == 0 {
+            return None;
+        }
+        let missing = |g| (detail || self.enabled(Tile::Sensor(g))) && d.count(Some(g)) == 0;
+        match (missing(Group::Cpu), missing(Group::Board)) {
+            (true, true) => Some("CPU and board temperatures"),
+            (true, false) => Some("CPU temperature"),
+            (false, true) => Some("Board temperature"),
+            _ if missing(Group::CpuPower) => Some("CPU power"),
+            _ if missing(Group::Fan) => Some("Fan speed"),
+            _ => None,
+        }
+    }
+
     pub fn load() -> Self {
         config_dir()
             .and_then(|p| std::fs::File::open(p.join("dashboard.json")).ok())
