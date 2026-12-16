@@ -97,7 +97,7 @@ Both binaries accept `--hardware` for a single `hogwatch.hardware.v1` JSON snaps
 
 Press **S** from the dashboard or use `hogwatch --sensors` or `hogwatch-tui --sensors`. **Esc** returns to the dashboard. On Windows add `--new-window` to open another desktop instance.
 
-**F4** or **Sources** shows the current reading, channel count and provider for each main group. Open it directly with `hogwatch-tui --sensor-setup`. GPU or storage readings can be live while CPU and board temperatures are missing. On Windows, check the helper status. In a paired build, choose **Start helper** or press **C**, review the file and confirm with **Y** in the terminal. Only the read-only helper requests administrator access. It exits after 90 seconds without a reader.
+**F4** or **Sources** shows the current reading, channel count and provider for each main group. Open it directly with `hogwatch --sensor-setup` or `hogwatch-tui --sensor-setup`. GPU or storage readings can be live while CPU and board temperatures are missing. On Windows, check the helper status. When the helper is offline, click **Connect helper** on the dashboard or in the Situation Room. Review the executable, then select **Start helper**. An unpaired installation shows setup guidance and disables the launch button. In the terminal press **C**, review the file and confirm with **Y**. Only the read-only helper requests administrator access. It exits after 90 seconds without a reader.
 
 The overview defaults to the hottest reading for each temperature group and the fastest fan or pump. A fan with a warning takes priority unless a channel is pinned. A GPU hotspot, core and memory sensor can all report different temperatures. Check the name when comparing tools. Power tiles select one channel per group, preferring CPU package and GPU board power. Component, rail and package readings can overlap. Hogwatch never adds them to estimate wall power. PSU readings require an exposed sensor on a metered supply.
 
@@ -140,11 +140,12 @@ Both interfaces share the same classifier, sampling engine, themes, and preferen
 
 ## Themes & OLED Burn-In Protection
 
-Both the desktop GUI and TrueColor TUI share **7 curated built-in themes** plus a zero-dependency `.ini` custom theme system with inheritance (`extends`):
+Both the desktop GUI and TrueColor TUI share **8 curated built-in themes** plus a zero-dependency `.ini` custom theme system with inheritance (`extends`):
 
 | Theme ID | Preset | Highlights |
 |---|---|---|
-| `midnight` | **Midnight** *(default)* | Obsidian slate tuned for always-on side-monitor telemetry |
+| `hog` | **Hog** *(new profiles)* | Bristle brown and tusk ivory with copper, bayou blue, cypress green and iris metrics |
+| `midnight` | **Midnight** | Obsidian slate tuned for always-on side-monitor telemetry |
 | `oled` | **OLED** | Pure `#000000` black (pixels off), dimmed low-luminance palette, and **automatic serpentine burn-in pixel shifting** |
 | `nord` | **Nord** | Arctic polar-night slate with calm frost and aurora accents |
 | `gruvbox` | **Gruvbox** | Warm retro dark charcoal with amber and ochre accents |
@@ -288,6 +289,18 @@ hogwatch-tui --version               Show version
 
 ### Agent workspace and local queue
 
+**Onboard a worker.** Run `hogwatch copy-agent-prompt` and paste the resulting message into the agent session. The prompt points to the local executable and starts with two read-only checks. It contains no telemetry, queue contents or user settings. Use `--portable` to omit the executable path before sharing it with another machine.
+
+```text
+hogwatch copy-agent-prompt
+hogwatch-tui copy-agent-prompt --portable
+hogwatch-tui copy-agent-prompt --print
+```
+
+On Windows the command uses the system clipboard. Linux uses `wl-copy`, `xclip` or `xsel` from `/usr/bin`. For SSH or a clipboard-free preview, use `--print`. This writes only the message to stdout. The flags can be combined.
+
+**For coding agents** — Read [`agents/AGENTS.md`](agents/AGENTS.md) or run `hogwatch-tui --agent-guide` for a self-contained worker guide. Both platform archives include the file. Point workers at it or merge the relevant guidance into an existing project’s instructions.
+
 Run `hogwatch-tui --agent-view` or press **F5**. The left pane ranks detected agent groups by CPU or memory. The right pane shows waiting tasks, the resource limiting each task, and each worker’s progress and remaining lease time. Smaller terminals stack the panes or show one at a time. Worker IDs are supplied by cooperating tools. Hogwatch makes no assumption about which process owns a task.
 
 | Key | In the agent workspace |
@@ -326,7 +339,7 @@ hogwatch-tui --queue status --gpu-pct 25 --vram-mib 4096
 hogwatch-tui --queue claim --worker worker-1 --ttl 300
 ```
 
-Both executables accept `--queue` as the first argument. Status returns `hogwatch.queue.v1` with `capacity`, `estimate`, `slots` (`cpu`, `gpu`, `combined` and the GPU budget), waiting and claimed counts, `tasks` and the first fitting task in `next`. Multiple tasks can fit individually without fitting together. Claiming rechecks capacity under the queue lock. To require a specific task use `--queue claim build-a --worker worker-1`. Only begin work on exit **0**. Keep the returned `task` and `lease` values.
+Both executables accept `--queue` as the first argument. Status returns `hogwatch.queue.v1` with `capacity`, `estimate`, `slots` (`cpu`, `gpu`, `combined` and the GPU budget), waiting and claimed counts, `tasks` and the first fitting task in `next`. Multiple tasks can fit individually without fitting together. Claiming rechecks capacity under the queue lock. To claim exactly the row you reviewed, use `--queue claim build-a --id ID --worker worker-1` with the numeric `id` from add or status. If the budget changes or the name is reused, this returns **5**. Omitting `--id` accepts the current revision of that name. An unnamed claim selects the first waiting task that fits. Only begin work on exit **0** with a valid claim receipt. Keep the returned `task`, `lease` and `expires_unix_ms` values.
 
 ```text
 hogwatch-tui --queue renew TASK --lease N --progress 50

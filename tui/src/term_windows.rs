@@ -1,12 +1,12 @@
 //! RAII Win32 Console terminal driver: raw input + mouse + resize via `ReadConsoleInputW`,
 //! TrueColor VT100 alternate screen, panic/Ctrl-handler restoration, zero-CPU idle wait via
-//! `WaitForSingleObject`, and native Win32 clipboard.
+//! `WaitForSingleObject`.
 
 use std::io::{self, Write};
 use std::sync::Once;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use windows::Win32::Foundation::{GlobalFree, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::Console::{
     CONSOLE_MODE, CONSOLE_SCREEN_BUFFER_INFO, ENABLE_ECHO_INPUT, ENABLE_EXTENDED_FLAGS,
     ENABLE_LINE_INPUT, ENABLE_MOUSE_INPUT, ENABLE_PROCESSED_INPUT, ENABLE_PROCESSED_OUTPUT,
@@ -16,14 +16,9 @@ use windows::Win32::System::Console::{
     ReadConsoleInputW, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleCtrlHandler, SetConsoleMode,
     WINDOW_BUFFER_SIZE_EVENT, WriteConsoleA,
 };
-use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
-};
-use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows::Win32::System::Threading::WaitForSingleObject;
 use windows::core::BOOL;
 
-const CF_UNICODETEXT: u32 = 13;
 const RIGHT_ALT_PRESSED: u32 = 0x0001;
 const LEFT_CTRL_PRESSED: u32 = 0x0008;
 const RIGHT_CTRL_PRESSED: u32 = 0x0004;
@@ -290,39 +285,5 @@ impl Terminal {
 impl Drop for Terminal {
     fn drop(&mut self) {
         restore_terminal_now();
-    }
-}
-
-/// Copy UTF-8 text to the Windows clipboard via `CF_UNICODETEXT`.
-pub fn copy_to_clipboard(text: &str) -> bool {
-    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
-    let bytes = wide.len() * 2;
-    // SAFETY: standard Win32 clipboard sequence; on failure we free `hmem`, on success the OS owns it.
-    unsafe {
-        if OpenClipboard(None).is_err() {
-            return false;
-        }
-        let ok = (|| {
-            if EmptyClipboard().is_err() {
-                return false;
-            }
-            let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, bytes) else {
-                return false;
-            };
-            let ptr = GlobalLock(hmem);
-            if ptr.is_null() {
-                let _ = GlobalFree(Some(hmem));
-                return false;
-            }
-            std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr.cast::<u16>(), wide.len());
-            let _ = GlobalUnlock(hmem);
-            if SetClipboardData(CF_UNICODETEXT, Some(HANDLE(hmem.0))).is_err() {
-                let _ = GlobalFree(Some(hmem));
-                return false;
-            }
-            true
-        })();
-        let _ = CloseClipboard();
-        ok
     }
 }

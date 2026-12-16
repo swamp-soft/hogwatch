@@ -33,7 +33,7 @@ use hogwatch_engine::settings::{Settings, SortKey, VALID_INTERVALS};
 use hogwatch_engine::theme::{Theme, ThemeRegistry};
 
 use crate::canvas::{self, Canvas, Rect, Rgb, Style};
-use crate::term::{Event, Key, Modifiers, MouseKind, copy_to_clipboard};
+use crate::term::{Event, Key, Modifiers, MouseKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -943,7 +943,7 @@ impl TuiApp {
             None => None,
         };
         if let Some(t) = text {
-            if copy_to_clipboard(&t) {
+            if hogwatch_engine::clipboard::copy(&t).is_ok() {
                 self.set_toast("Copied to clipboard", true);
             } else {
                 self.set_toast("Clipboard copy failed", false);
@@ -3123,7 +3123,7 @@ impl TuiApp {
             ),
             (
                 "p  or  Ctrl+T",
-                "Cycle theme (Midnight, OLED shift, Nord, Daylight…)",
+                "Cycle theme (Hog, Midnight, OLED shift, Nord…)",
             ),
             ("F3", "Displays · Tab to switch · r to refresh"),
             ("F4", "Sensor setup and channel coverage"),

@@ -208,6 +208,12 @@ impl HogApp {
         }
     }
 
+    /// Opening the coverage dialog never requests elevation.
+    pub fn sensor_setup(&mut self) {
+        self.room.lock();
+        self.setup.open();
+    }
+
     pub fn configure(&mut self) {
         if self.kill.is_none() {
             self.room.lock();
@@ -561,9 +567,13 @@ impl eframe::App for HogApp {
                     self.paused,
                 );
             }
-            if self.setup.is_open() && self.qa.is_none() {
+            if self.setup.is_open() {
                 self.room.lock();
-                super::sensor_setup::dialog(ctx, &self.sensors, &mut self.setup, self.paused);
+                let approved =
+                    super::sensor_setup::dialog(ctx, &self.sensors, &mut self.setup, self.paused);
+                if approved && self.qa.is_none() {
+                    self.setup.confirm(&self.sensors.dashboard, self.paused);
+                }
             }
         }
         if let Some(editor) = &mut self.editor {

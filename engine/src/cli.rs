@@ -20,6 +20,11 @@ pub(crate) fn status(result: io::Result<u8>) -> u8 {
     }
 }
 
+/// Print the same self-contained worker guide shipped in the platform archives.
+pub fn agent_guide(out: &mut dyn Write) -> io::Result<()> {
+    out.write_all(include_bytes!("../../agents/AGENTS.md"))
+}
+
 pub fn list_themes(out: &mut dyn Write, registry: &ThemeRegistry) -> io::Result<()> {
     for t in registry.all() {
         let flags = match (t.light, t.oled_shift) {

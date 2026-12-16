@@ -179,6 +179,30 @@ def verify_slots(slots, gpu_pct=20, vram_mib=2048):
         raise ValueError("Invalid combined slot estimate")
 
 
+def verify_onboarding(release):
+    # Exercise both programs without changing the build machine's clipboard.
+    with tempfile.TemporaryDirectory() as tmp:
+        env = dict(os.environ, LOCALAPPDATA=tmp, APPDATA=tmp, XDG_CONFIG_HOME=tmp)
+        for name in BINARIES:
+            def prompt(*flags):
+                return subprocess.check_output(
+                    [release / name, "copy-agent-prompt", "--print", *flags],
+                    env=env, timeout=15
+                ).decode("utf8")
+
+            local, portable = prompt(), prompt("--portable")
+            if (str(release / BINARIES[1]) not in local
+                    or str(release) in portable or "hogwatch-tui" not in portable):
+                raise ValueError("Incorrect worker executable in the onboarding prompt")
+            for message in (local, portable):
+                for step in ("--agent-guide", "--agents --with-queue --no-sensors --top 1",
+                             "--queue claim TASK --id ID"):
+                    if step not in message:
+                        raise ValueError(f"Onboarding prompt is missing {step}")
+            if (Path(tmp) / "hogwatch").exists():
+                raise ValueError("Prompt generation modified a clean profile")
+
+
 def verify_queue(release):
     # Both front ends must share the same queue. Never touch a developer's
     # actual tasks or depend on the CI machine having spare capacity.
@@ -217,10 +241,13 @@ def verify_queue(release):
         edited = invoke(1, "--queue", "edit", "test-budget", "--id", str(job["id"]),
                         "--name", "revised", "--cores", "0.25")
         stale = invoke(0, "--queue", "cancel", "revised", "--id", str(job["id"]), expected=5)
+        stale_claim = invoke(1, "--queue", "claim", "revised", "--worker", "test-runner",
+                             "--id", str(job["id"]), expected=5)
         row = invoke(0, "--queue", "status")["tasks"][0]
         if (row["task"] != "revised" or row["id"] != edited["id"] or row["id"] == job["id"]
                 or row["demand"]["millicores"] != 250 or row["demand"]["memory_mib"] != 256
                 or row["demand"]["gpu_pct"] != 25
+                or row["state"] != "waiting" or stale_claim["reason"] != "claim_or_task_changed"
                 or stale["reason"] != "claim_or_task_changed"):
             raise ValueError("Unsafe or incomplete task edit")
         invoke(1, "--queue", "delete", "revised", "--id", str(edited["id"]))
@@ -255,12 +282,18 @@ def package(meta, output, repository):
         verify_closed_pipe(release / name, "--bench", "1")
         verify_closed_pipe(release / name, "--list-themes")
         verify_closed_pipe(release / name, "--agents", "--help")
+        verify_closed_pipe(release / name, "--agent-guide")
+        verify_closed_pipe(release / name, "copy-agent-prompt", "--print")
+        guide = subprocess.check_output([release / name, "--agent-guide"], timeout=15)
+        if guide != Path("agents/AGENTS.md").read_bytes():
+            raise ValueError(f"Worker guide out of date in {name}")
         verify_closed_pipe(release / name, "--queue", "--help")
         verify_closed_pipe(release / name, "--displays")
         verify_display_report(release / name)
         verify_closed_pipe(release / name, "--hardware")
         verify_hardware(release / name)
     verify_closed_pipe(release / BINARIES[1], "--sensors", "--jsonl", "1")
+    verify_onboarding(release)
     verify_queue(release)
 
     # Smoke-test actual sampler output with an independent JSON parser. Never print telemetry.
@@ -305,7 +338,7 @@ def package(meta, output, repository):
         stage.mkdir()
         for name in BINARIES:
             shutil.copy2(release / name, stage / name)
-        for name in ("LICENSE", "CHANGELOG.md", "themes/README.md", "themes/template.ini"):
+        for name in ("LICENSE", "CHANGELOG.md", "agents/AGENTS.md", "themes/README.md", "themes/template.ini"):
             (stage / name).parent.mkdir(exist_ok=True)
             shutil.copyfile(name, stage / name)
         (stage / "README.md").write_text(readme, "utf8")

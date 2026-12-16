@@ -2,7 +2,7 @@
 #[cfg_attr(windows, path = "term_windows.rs")]
 #[cfg_attr(target_os = "linux", path = "term_linux.rs")]
 mod platform;
-pub use platform::{Terminal, copy_to_clipboard};
+pub use platform::Terminal;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {

@@ -44,7 +44,7 @@
 - `KillReport` reports `requested`, `already_exited`, `reused` (PID reused), and `failed` distinctly. An accepted request does not confirm exit.
 
 ### 4. Shared Theme Engine & OLED Burn-In Protection (`engine/src/theme.rs`)
-Both `hogwatch.exe` and `hogwatch-tui.exe` consume a single `Theme` struct and `ThemeRegistry` (7 curated built-ins + `%LOCALAPPDATA%\hogwatch\themes\*.ini` with cycle-safe `extends` inheritance up to depth 4, bounded to 64 files / 64 KB each).
+Both `hogwatch.exe` and `hogwatch-tui.exe` consume a single `Theme` struct and `ThemeRegistry` (8 curated built-ins + `%LOCALAPPDATA%\hogwatch\themes\*.ini` with cycle-safe `extends` inheritance up to depth 4, bounded to 64 files / 64 KB each).
 - When `oled_shift = true`, the GUI reserves an invariant `2r` px outer `#000000` margin (`left = dx, right = 2r - dx, top = dy, bottom = 2r - dy`) and glides along a boustrophedon (serpentine) path across `(2r + 1)²` positions at 1 px per step — keeping inner dimensions strictly constant (zero layout reflow) and scheduling egui wakeups even while paused. The TUI applies the same 1-step serpentine glide across a 2-col × 1-row true-black void when terminal dimensions are `>= 84×26`.
 
 ### 5. Telemetry Streaming & Separate Parquet Flight Recorder

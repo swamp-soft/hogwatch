@@ -6,7 +6,8 @@ Both `hogwatch.exe` (OpenGL desktop GUI) and `hogwatch-tui.exe` (24-bit TrueColo
 
 | ID | Name | Style | Best For |
 |---|---|---|---|
-| `midnight` | **Midnight** *(default)* | Deep obsidian slate | General side-monitor telemetry |
+| `hog` | **Hog** *(default)* | Bristle brown and tusk ivory | Copper CPU, bayou blue RAM, cypress green GPU and iris VRAM |
+| `midnight` | **Midnight** | Deep obsidian slate | General side-monitor telemetry |
 | `oled` | **OLED** | True `#000000` black + dimmed palette + **pixel shift** | Always-on OLED / QD-OLED / WOLED displays and dark rooms |
 | `nord` | **Nord** | Arctic polar-night slate with frost accents | Low-contrast calm coding setups |
 | `gruvbox` | **Gruvbox** | Warm retro dark charcoal with amber/ochre accents | Warm-lit workspaces and late-night sessions |
@@ -20,11 +21,12 @@ Both `hogwatch.exe` (OpenGL desktop GUI) and `hogwatch-tui.exe` (24-bit TrueColo
 - **Terminal UI (`hogwatch-tui`):** Press **`p`** (or **`Ctrl+T`**), or click the **`p:<Theme>`** pill in the header.
 - **Command line:**
   ```powershell
+  hogwatch --theme hog
   hogwatch --theme oled
   hogwatch-tui --theme nord
   hogwatch-tui --list-themes
   ```
-Your chosen theme is automatically persisted in `%LOCALAPPDATA%\hogwatch\settings.ini`.
+New profiles start with Hog. Existing profiles keep their saved theme. Your chosen theme is automatically persisted in `%LOCALAPPDATA%\hogwatch\settings.ini`.
 
 ---
 

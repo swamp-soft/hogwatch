@@ -5,6 +5,9 @@ All notable changes to `hogwatch` are documented in this file.
 ## [0.3.0] - Unreleased
 
 ### Dashboards and automation
+- Added the **Hog** palette inspired by Louisiana wild hogs. New profiles start with it and saved preferences take precedence.
+- Added `copy-agent-prompt` to both clients. Preview the prompt with `--print` or omit the executable path with `--portable`.
+- Added a portable [worker guide](agents/AGENTS.md) and `--agent-guide` to both binaries. Workers can pass `--queue claim TASK --id N` to reject stale task assignments after edits, release, expiry or name reuse.
 - Added the **F7** terminal Situation Room with configurable panes, zoom, keyboard navigation and mouse scrolling.
 - Added **F6** hardware specifications and `--hardware` JSON, including processor identification and caches, graphics adapters, firmware, DIMMs, drive health and TRIM. The optional Windows helper adds sampled core clocks and supported AMD Vermeer DDR4 controller timings.
 - Added CPU, GPU and combined slot estimates, `--gpu-pct` task costs and the **g** budget shortcut. Linux can report utilization and dedicated VRAM from AMDGPU and NVIDIA NVML.
@@ -20,6 +23,7 @@ All notable changes to `hogwatch` are documented in this file.
 - CLI tools now exit cleanly when a pipe reader finishes early, including during benchmarks and hardware streams.
 
 ### Hardware monitoring
+- Added **Connect helper** to the desktop and Situation Room. The desktop also accepts `--sensor-setup` and explains unavailable helper launches.
 - Added **F4** sensor setup to the desktop, Situation Room and terminal. Missing CPU or board readings stay visible even alongside working GPU and drive sensors. Paired Windows builds can request approval to start their separate read-only helper.
 - Added read-only providers, trend history and hardware-only JSONL logging via `--sensors --jsonl N`. Supported readings include Celsius, RPM and watts. Linux covers hwmon, thermal zones and readable powercap package energy. The optional NVIDIA driver reader is available on both platforms.
 - Windows can read GPU, NVMe and firmware telemetry directly. An optional Windows helper can provide CPU, board and fan data through LibreHardwareMonitorLib and PawnIO. Build it separately. The default packages still contain two native executables.
@@ -31,8 +35,8 @@ All notable changes to `hogwatch` are documented in this file.
 - Corrected termination reporting, overlapping tree order, deep ancestry checks, and session file validation. GPU readings distinguish missing samples from zero. JSONL consumers should accept nullable counter fields as documented in the README.
 
 ### Added
-- **Shared theme engine, 7 curated presets & OLED burn-in protection (`hogwatch-engine::theme`):**
-  - Built-in themes shared identically across `hogwatch.exe` (GUI) and `hogwatch-tui.exe` (TrueColor TUI): `midnight`, `oled`, `nord`, `gruvbox`, `tokyo-night`, `catppuccin`, and `daylight` (high-legibility light theme).
+- **Shared theme engine, 8 curated presets & OLED burn-in protection (`hogwatch-engine::theme`):**
+  - Built-in themes shared identically across `hogwatch.exe` (GUI) and `hogwatch-tui.exe` (TrueColor TUI): `hog`, `midnight`, `oled`, `nord`, `gruvbox`, `tokyo-night`, `catppuccin`, and `daylight` (high-legibility light theme).
   - **`oled` burn-in mitigation:** True `#000000` outer surfaces, low-luminance anti-glare palette, and automatic smooth 1-step serpentine (boustrophedon) pixel shifting (GUI: invariant `2r` px outer margins with repaint wakeup even when paused; TUI: 3×2 cell shift inside pure-black void on terminals `>= 84×26`).
   - **Custom theme templating system:** Drop `.ini` files into `%LOCALAPPDATA%\hogwatch\themes\` with cycle-safe `extends` inheritance, switch live via GUI header dropdown / `Ctrl+T` or TUI `p` / header pill, persist via `settings.ini`, and bootstrap themes with `--theme`, `--list-themes`, `--export-theme`, and [`themes/template.ini`](themes/template.ini).
 - **Contributor & agent onboarding (`AGENTS.md` + `themes/README.md`):** Public-ready repo map, engineering invariants, extension recipes, and verification checklist.

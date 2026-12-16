@@ -30,16 +30,19 @@ hogwatch — native process & AI agent monitor
 
 USAGE:
   hogwatch [OPTIONS]
+  hogwatch copy-agent-prompt [--print] [--portable]
 
 OPTIONS:
   --interval <SECS>     Sample interval: 0.5, 1, 2, or 5 seconds
-  --theme <NAME>        Theme preset or custom theme (midnight, oled, nord, gruvbox, tokyo-night, catppuccin, daylight)
+  --theme <NAME>        Theme preset or custom theme (hog, midnight, oled, nord, gruvbox,
+                        tokyo-night, catppuccin, daylight)
   --list-themes         List all built-in and custom themes and exit
   --export-theme <N> <P> Write a commented starter theme .ini based on theme N to path P
   --hardware            CPU, GPUs, board, DIMMs and storage health as JSON
   --hardware-view [PAGE] Open F6. overview, cpu, gpu, board, memory, storage
   --displays            Report connected displays and window placements as JSON
   --sensors             Open hardware detail with live readings and history
+  --sensor-setup        Review sensor sources and optional helper access (F4)
   --queue <ACTION>      Coordinate tasks locally. See --queue --help
   --configure           Choose dashboard tiles and review sensor availability
   --dashboard           Open the dashboard even when set to start in another view
@@ -62,6 +65,13 @@ Windows PowerShell tip:
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if hogwatch_engine::onboarding::is_command(&args) {
+        ensure_console();
+        std::process::exit(i32::from(hogwatch_engine::onboarding::run(&args[1..])));
+    }
+    if args.as_slice() == ["--agent-guide"] {
+        return cli_output(cli::agent_guide);
+    }
     if args.iter().any(|arg| arg == "--hardware") {
         ensure_console();
         std::process::exit(i32::from(hogwatch_engine::hardware::run(&args)));
@@ -86,6 +96,7 @@ fn main() -> eframe::Result {
     let mut bench_n: Option<usize> = None;
     let mut dump = false;
     let mut sensors = false;
+    let mut sensor_setup = false;
     let mut specs = None;
     let mut configure = false;
     let mut dashboard = false;
@@ -160,6 +171,7 @@ fn main() -> eframe::Result {
             }
             "--dump" => dump = true,
             "--sensors" => sensors = true,
+            "--sensor-setup" => sensor_setup = true,
             "--configure" => configure = true,
             "--display-settings" => {
                 configure = true;
@@ -296,6 +308,16 @@ fn main() -> eframe::Result {
     if position.is_some() && fullscreen {
         cli_error("Choose --placement or --fullscreen");
     }
+    if sensor_setup
+        && (configure
+            || specs.is_some()
+            || bench_n.is_some()
+            || list_themes
+            || export_theme.is_some()
+            || qa_panel.is_some())
+    {
+        cli_error("--sensor-setup requires an interactive view or a sensor setup capture");
+    }
     if qa_panel.is_some() && (!room || qa_shot.is_none()) {
         cli_error("--qa-panel is only available with --room and --qa-shot");
     }
@@ -367,7 +389,9 @@ fn main() -> eframe::Result {
                 if configure {
                     cmd.arg("--configure");
                 }
-                if sensors {
+                if sensor_setup {
+                    cmd.arg("--sensor-setup");
+                } else if sensors {
                     cmd.arg("--sensors");
                 }
                 if let Some(t) = &theme_override {
@@ -501,6 +525,9 @@ fn main() -> eframe::Result {
                 .expect("spawn sampler thread");
             let mut app = ui::HogApp::new(slot, tx, handle, settings, registry, layout, plan);
             app.start_view(start);
+            if sensor_setup {
+                app.sensor_setup();
+            }
             if let Some(page) = specs {
                 app.show_specs(page);
             }

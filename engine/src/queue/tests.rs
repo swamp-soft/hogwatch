@@ -23,6 +23,7 @@ fn add(name: &str) -> Action {
 fn claim(task: Option<&str>) -> Action {
     Action::Claim {
         task: task.map(str::to_owned),
+        id: None,
         worker: "worker".into(),
         ttl: 10,
     }
@@ -127,6 +128,63 @@ fn editing_waiting_work_preserves_order_and_invalidates_stale_selection() {
         cost: Default::default(),
     };
     assert_eq!(q.apply(claimed, 17, None).unwrap_err(), Rejection::Conflict);
+    assert!(q.valid());
+}
+
+#[test]
+fn named_claim_fences_edits_requeues_and_reused_names() {
+    let mut q = Queue::default();
+    let f = machine();
+    let exact = |id| Action::Claim {
+        task: Some("job".into()),
+        id: Some(id),
+        worker: "worker".into(),
+        ttl: 10,
+    };
+    let original = q.apply(add("job"), 0, None).unwrap();
+    let revised = q
+        .apply(
+            Action::Edit {
+                task: original.task.clone(),
+                id: Some(original.id),
+                name: None,
+                cost: DemandUpdate {
+                    millicores: Some(500),
+                    ..Default::default()
+                },
+            },
+            1,
+            None,
+        )
+        .unwrap();
+    let stale = |q: &mut Queue, id| {
+        let before = q.next;
+        assert_eq!(
+            q.apply(exact(id), 2, Some(&f)).unwrap_err(),
+            Rejection::Conflict
+        );
+        assert_eq!(q.next, before);
+    };
+    stale(&mut q, original.id);
+    let claimed = q.apply(exact(revised.id), 2, Some(&f)).unwrap();
+    assert_eq!(claimed.id, revised.id);
+    assert_eq!(claimed.demand, revised.demand);
+    stale(&mut q, revised.id);
+    q.expire(10_002).unwrap();
+    stale(&mut q, revised.id);
+    let expired = q.jobs()[0].id;
+    q.apply(
+        Action::Cancel {
+            task: "job".into(),
+            id: Some(expired),
+        },
+        10_003,
+        None,
+    )
+    .unwrap();
+    let replacement = q.apply(add("job"), 10_004, None).unwrap();
+    stale(&mut q, expired);
+    assert!(q.apply(exact(replacement.id), 10_005, Some(&f)).is_ok());
     assert!(q.valid());
 }
 

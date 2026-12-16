@@ -3,6 +3,7 @@
 
 pub mod bench;
 pub mod cli;
+pub mod clipboard;
 pub mod dashboard;
 pub mod displays;
 pub mod export;
@@ -10,6 +11,7 @@ pub mod fmt;
 pub mod hardware;
 pub mod kill;
 pub mod model;
+pub mod onboarding;
 pub mod queue;
 pub mod report;
 pub mod sampler;

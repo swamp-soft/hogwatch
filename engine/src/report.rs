@@ -14,6 +14,8 @@ use crate::sensors::{Group as Sensor, Monitor};
 use crate::settings::is_valid_interval;
 
 pub const HELP: &str = "\
+  copy-agent-prompt         Copy a worker onboarding message. Use --print to preview it
+  --agent-guide             Print the agent operating guide (AGENTS.md)
   --agents                  One compact JSON report, or stream with --jsonl <N>
     --top <N>               Up to N agents, other groups and alerts each (1..100, default 5)
     --sort <KEY>            cpu, memory, gpu or vram (default cpu)

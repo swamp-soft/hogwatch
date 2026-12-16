@@ -11,7 +11,8 @@ Cooperative local queue. Hogwatch never executes a task.
   --queue status [cost] [--jsonl N] [--interval S]   Estimates and current tasks
   --queue add TASK [cost]                           Enqueue a short task ID
   --queue edit TASK [--id N] [--name NEW] [cost]    Change a waiting task in place
-  --queue claim [TASK] --worker ID [--ttl SECS]     Claim if capacity permits
+  --queue claim [TASK [--id N]] --worker ID [--ttl SECS]
+                                                    Claim a revision or first fitting task
   --queue renew TASK --lease N [--progress 0..100] [--ttl SECS]
   --queue release TASK --lease N                    Return the task to the tail
   --queue finish TASK --lease N                     Remove completed work
@@ -22,6 +23,7 @@ Start with a letter or digit. Use opaque IDs. Avoid personal data.
 Lease TTL: 10..86400 seconds (default 300). Renew before it expires.
 Returns 0 OK, 1 I/O error, 2 usage, 3 busy or empty, 4 unknown, 5 conflict.
 Status is read-only. Estimates are conservative. Claims coordinate participants only.
+Use --agent-guide to print the worker instructions (AGENTS.md).
 ";
 
 enum Request {
@@ -82,6 +84,14 @@ fn parse(args: &[String]) -> Option<Request> {
             .ok()
             .filter(|n| (1..MAX_SEQUENCE).contains(n))
     };
+    let id = if task.is_some()
+        && matches!(cmd, "claim" | "cancel" | "delete" | "edit")
+        && let Some(s) = flags.remove("--id")
+    {
+        Some(number(s)?)
+    } else {
+        None
+    };
     let request = match cmd {
         "status" if task.is_none() => {
             let count = flags.remove("--jsonl").unwrap_or("1").parse().ok()?;
@@ -106,6 +116,7 @@ fn parse(args: &[String]) -> Option<Request> {
             }
             Request::Change(Action::Claim {
                 task: task.map(str::to_string),
+                id,
                 worker: worker.into(),
                 ttl: ttl.unwrap_or(DEFAULT_TTL),
             })
@@ -132,11 +143,6 @@ fn parse(args: &[String]) -> Option<Request> {
             })
         }
         "cancel" | "delete" | "edit" => {
-            let id = if let Some(s) = flags.remove("--id") {
-                Some(number(s)?)
-            } else {
-                None
-            };
             let task = task?.into();
             if cmd == "edit" {
                 let name = flags.remove("--name");
@@ -177,7 +183,10 @@ pub(super) fn status(snapshot: &Snapshot, f: &Frame, cost: Demand, seq: usize) -
             "estimate":l.is_none().then(||cap.estimate(j.demand))})
         })
         .collect::<Vec<_>>();
-    let next = q.candidate(None, &cap).ok().map(|i| &q.jobs()[i].task);
+    let next = q
+        .candidate(None, None, &cap)
+        .ok()
+        .map(|i| &q.jobs()[i].task);
     json!({"schema":SCHEMA,"status":"ok","seq":seq,"ts_unix_ms":snapshot.at,
         "capacity":cap,"estimate":cap.estimate(cost),"slots":cap.compare(cost),"next":next,
         "waiting":jobs.len()-q.active(),"claimed":q.active(),"tasks":jobs})
@@ -295,6 +304,7 @@ mod tests {
             "add lint --memory-mib 128",
             "claim --worker w",
             "claim build --worker w --ttl 60",
+            "claim build --id 7 --worker w",
             "renew build --lease 2 --progress 65",
             "release build --lease 2",
             "finish build --lease 2",
@@ -314,6 +324,11 @@ mod tests {
             "add ;run",
             "add x --command do",
             "claim --worker abc --ttl 9",
+            "claim --id 7 --worker abc",
+            "claim x --id 0 --worker abc",
+            "claim x --id 9007199254740991 --worker abc",
+            "claim x --id 7 --id 8 --worker abc",
+            "add x --id 7",
             "add x --memory-mib 0",
             "status --jsonl 0",
             "status --interval 0.3",

@@ -30,10 +30,11 @@ hogwatch-tui — TrueColor terminal monitor & CLI for hogwatch
 
 USAGE:
   hogwatch-tui [OPTIONS]
+  hogwatch-tui copy-agent-prompt [--print] [--portable]
 
 OPTIONS:
   --interval <SECS>      Sample interval: 0.5, 1, 2, or 5 seconds (persisted)
-  --theme <NAME>         Theme preset or custom theme (midnight, oled, nord, gruvbox,
+  --theme <NAME>         Theme preset or custom theme (hog, midnight, oled, nord, gruvbox,
                          tokyo-night, catppuccin, daylight)
   --list-themes          List all built-in and custom themes and exit
   --export-theme <N> <P> Write a commented starter theme .ini based on theme N to path P
@@ -84,6 +85,12 @@ fn cli_output(write: impl FnOnce(&mut dyn std::io::Write) -> std::io::Result<()>
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if hogwatch_engine::onboarding::is_command(&args) {
+        return ExitCode::from(hogwatch_engine::onboarding::run(&args[1..]));
+    }
+    if args.as_slice() == ["--agent-guide"] {
+        return cli_output(cli::agent_guide);
+    }
     if args.iter().any(|arg| arg == "--hardware") {
         return ExitCode::from(hogwatch_engine::hardware::run(&args));
     }

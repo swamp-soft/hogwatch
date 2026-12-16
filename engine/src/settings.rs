@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use crate::theme::sanitize_theme_id;
+use crate::theme::{DEFAULT_THEME, sanitize_theme_id};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SortKey {
@@ -60,7 +60,7 @@ impl Default for Settings {
             compact_cards: false,
             width: 1240.0,
             height: 820.0,
-            theme: "midnight".into(),
+            theme: DEFAULT_THEME.into(),
         }
     }
 }
@@ -215,6 +215,7 @@ mod tests {
         assert_eq!(parsed.width, 1240.0);
         assert_eq!(parsed.sort, SortKey::Cpu);
         assert!(parsed.avg_mode);
-        assert_eq!(parsed.theme, "midnight");
+        assert_eq!(parsed.theme, "hog");
+        assert_eq!(Settings::parse("theme=midnight\n").theme, "midnight");
     }
 }

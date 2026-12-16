@@ -70,6 +70,8 @@ pub enum Action {
     },
     Claim {
         task: Option<String>,
+        /// Require this revision of the named waiting task.
+        id: Option<u64>,
         worker: String,
         ttl: u32,
     },
@@ -252,31 +254,38 @@ impl Queue {
 
     /// Unnamed claims select the first waiting task that fits. Explicit
     /// claims are for cooperating workers assigned a specific task.
-    fn candidate(&self, task: Option<&str>, cap: &Capacity) -> Result<usize, Rejection> {
-        let mut first_block = None;
-        for (i, j) in self.jobs.iter().enumerate() {
-            if task.is_some_and(|wanted| wanted != j.task) {
-                continue;
+    fn candidate(
+        &self,
+        task: Option<&str>,
+        id: Option<u64>,
+        cap: &Capacity,
+    ) -> Result<usize, Rejection> {
+        let check = |i: usize| {
+            let estimate = cap.estimate(self.jobs[i].demand);
+            match estimate.slots {
+                Some(0) => Err(Rejection::Busy(estimate.limiting)),
+                None => Err(Rejection::Unknown(estimate.limiting)),
+                Some(_) => Ok(i),
             }
-            if j.lease.is_some() {
-                if task.is_some() {
-                    return Err(Rejection::Conflict);
-                }
-                continue;
-            }
-            let estimate = cap.estimate(j.demand);
-            let reason = match estimate.slots {
-                Some(0) => Rejection::Busy(estimate.limiting),
-                None => Rejection::Unknown(estimate.limiting),
-                Some(_) => return Ok(i),
-            };
-            first_block.get_or_insert(reason);
+        };
+        if let Some(task) = task {
+            // Check the revision and the budget under the same writer lock.
+            return check(self.waiting(task, id)?);
         }
-        Err(first_block.unwrap_or(if task.is_some() {
-            Rejection::Missing
-        } else {
-            Rejection::Empty
-        }))
+        if id.is_some() {
+            return Err(Rejection::Invalid);
+        }
+        let mut first_block = None;
+        for (i, job) in self.jobs.iter().enumerate() {
+            if job.lease.is_some() {
+                continue;
+            }
+            match check(i) {
+                Ok(i) => return Ok(i),
+                Err(reason) => first_block.get_or_insert(reason),
+            };
+        }
+        Err(first_block.unwrap_or(Rejection::Empty))
     }
 
     fn apply(&mut self, action: Action, now: u64, f: Option<&Frame>) -> Result<Job, Rejection> {
@@ -331,12 +340,17 @@ impl Queue {
                 }
                 Ok(self.jobs[i].clone())
             }
-            Action::Claim { task, worker, ttl } => {
+            Action::Claim {
+                task,
+                id,
+                worker,
+                ttl,
+            } => {
                 if !valid_id(&worker) || !valid_ttl(ttl) {
                     return Err(Rejection::Invalid);
                 }
                 let cap = Capacity::from_frame(f.ok_or(Rejection::Unknown("sample"))?, self);
-                let i = self.candidate(task.as_deref(), &cap)?;
+                let i = self.candidate(task.as_deref(), id, &cap)?;
                 let number = self.sequence()?;
                 self.jobs[i].lease = Some(Lease {
                     number,

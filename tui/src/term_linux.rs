@@ -1,7 +1,6 @@
 //! Linux tty input. Keep the alternate screen and termios lifetime together.
 use super::{Event, Key, Modifiers, MouseKind};
 use std::io::{self, IsTerminal, Write};
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -241,29 +240,6 @@ fn mouse(body: &[u8]) -> Option<Event> {
         y: coord()?,
         kind,
     })
-}
-
-pub fn copy_to_clipboard(text: &str) -> bool {
-    let mut cmd = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-        Command::new("wl-copy")
-    } else {
-        let mut cmd = Command::new("xclip");
-        cmd.args(["-selection", "clipboard"]);
-        cmd
-    };
-    let Ok(mut child) = cmd
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return false;
-    };
-    let written = child
-        .stdin
-        .take()
-        .is_some_and(|mut pipe| pipe.write_all(text.as_bytes()).is_ok());
-    child.wait().is_ok_and(|s| s.success()) && written
 }
 
 #[test]

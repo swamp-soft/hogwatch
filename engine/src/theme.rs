@@ -8,6 +8,8 @@ use std::path::PathBuf;
 
 use hogwatch_core::{AgentKind, OwnerKind, Role, Severity, ToolKind};
 
+const HOG_ID: &str = "hog";
+pub const DEFAULT_THEME: &str = HOG_ID;
 const MAX_CUSTOM_THEMES: usize = 64;
 const MAX_THEME_FILE_BYTES: u64 = 64 * 1024;
 const MAX_EXTENDS_DEPTH: usize = 4;
@@ -295,11 +297,58 @@ other_ai = {other_ai}
         )
     }
 
+    /// Louisiana wild hog. Copper, water, cypress and iris identify CPU,
+    /// memory, GPU and VRAM respectively, on bristle brown and tusk ivory.
+    pub fn hog() -> Self {
+        Self {
+            id: HOG_ID.into(),
+            name: "Hog".into(),
+            description: "Louisiana wild hog with tusk ivory, copper, bayou blue and cypress green"
+                .into(),
+            light: false,
+            oled_shift: false,
+            shift_interval_secs: 45,
+            shift_radius_px: 2,
+            bg: Rgb(0x14, 0x12, 0x10),
+            panel: Rgb(0x1C, 0x19, 0x16),
+            card: Rgb(0x25, 0x21, 0x1D),
+            card_hi: Rgb(0x30, 0x2A, 0x24),
+            track: Rgb(0x3C, 0x34, 0x2C),
+            row_alt: Rgb(0x1E, 0x1B, 0x18),
+            row_hover: Rgb(0x35, 0x2C, 0x23),
+            row_sel: Rgb(0x44, 0x32, 0x25),
+            border: Rgb(0x50, 0x43, 0x38),
+            text: Rgb(0xFA, 0xEF, 0xDA),
+            text2: Rgb(0xDC, 0xCA, 0xB4),
+            text3: Rgb(0xB5, 0xA4, 0x8F),
+            cpu: Rgb(0xF2, 0xA5, 0x66),
+            ram: Rgb(0x74, 0xCF, 0xD7),
+            gpu: Rgb(0xB3, 0xD6, 0x81),
+            vram: Rgb(0xCF, 0xB4, 0xEF),
+            crit: Rgb(0xFF, 0x81, 0x7B),
+            warn: Rgb(0xFF, 0xD0, 0x69),
+            info: Rgb(0x8F, 0xC6, 0xF1),
+            owner_agent: Rgb(0xF5, 0xBB, 0x77),
+            owner_game: Rgb(0xBC, 0xD9, 0x80),
+            owner_app: Rgb(0x8E, 0xC6, 0xE6),
+            owner_bg: Rgb(0xDF, 0xAE, 0x96),
+            owner_sys: Rgb(0xB9, 0xB8, 0xAC),
+            claude: Rgb(0xF0, 0xA0, 0x82),
+            agy: Rgb(0x9F, 0xBF, 0xE9),
+            codex: Rgb(0xF3, 0xE9, 0xD3),
+            vibe: Rgb(0xFF, 0xB6, 0x54),
+            gemini: Rgb(0xC3, 0xB2, 0xE9),
+            cursor: Rgb(0xD3, 0xC7, 0xB6),
+            local_ai: Rgb(0x76, 0xD5, 0xB1),
+            other_ai: Rgb(0xEC, 0xAA, 0xBD),
+        }
+    }
+
     pub fn midnight() -> Self {
         Self {
             id: "midnight".into(),
             name: "Midnight".into(),
-            description: "Default obsidian dark slate tuned for side-monitor telemetry".into(),
+            description: "Obsidian dark slate tuned for side-monitor telemetry".into(),
             light: false,
             oled_shift: false,
             shift_interval_secs: 45,
@@ -628,6 +677,7 @@ fn serpentine_pos(step: u64, w: u64, h: u64) -> (u8, u8) {
 
 pub fn builtin_themes() -> Vec<Theme> {
     vec![
+        Theme::hog(),
         Theme::midnight(),
         Theme::oled(),
         Theme::nord(),
@@ -1007,6 +1057,71 @@ fn resolve_raw(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hog_exports_inherits_and_keeps_its_labels_readable() {
+        let hog = Theme::hog();
+        let ini = hog.export_template();
+        assert!(ini.contains("extends = hog"));
+        let registry = ThemeRegistry::from_custom_sources(&[("my-hog".into(), ini)]);
+        assert_eq!(registry.resolve("Hog").name, "Hog");
+        assert_eq!(registry.resolve("").id, DEFAULT_THEME);
+        let custom = registry.find("my-hog").unwrap();
+        assert_eq!(custom.gpu, hog.gpu);
+        assert_eq!(custom.bg, hog.bg);
+
+        // Check the tokens on both neutral and highlighted surfaces. Blended
+        // sparklines and chart fills are reviewed in native captures.
+        fn luminance(Rgb(r, g, b): Rgb) -> f64 {
+            let linear = |c: u8| {
+                let n = f64::from(c) / 255.0;
+                if n <= 0.04045 {
+                    n / 12.92
+                } else {
+                    ((n + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+        }
+        for bg in [
+            hog.bg,
+            hog.panel,
+            hog.card,
+            hog.card_hi,
+            hog.row_alt,
+            hog.row_hover,
+            hog.row_sel,
+        ] {
+            for fg in [
+                hog.text,
+                hog.text2,
+                hog.text3,
+                hog.cpu,
+                hog.ram,
+                hog.gpu,
+                hog.vram,
+                hog.crit,
+                hog.warn,
+                hog.info,
+                hog.owner_agent,
+                hog.owner_game,
+                hog.owner_app,
+                hog.owner_bg,
+                hog.owner_sys,
+                hog.claude,
+                hog.agy,
+                hog.codex,
+                hog.vibe,
+                hog.gemini,
+                hog.cursor,
+                hog.local_ai,
+                hog.other_ai,
+            ] {
+                let contrast = (luminance(fg) + 0.05) / (luminance(bg) + 0.05);
+                assert!(contrast >= 4.5, "{fg:?} on {bg:?} has contrast {contrast}");
+            }
+        }
+    }
 
     #[test]
     fn hex_parsing_and_formatting_roundtrip() {

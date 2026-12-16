@@ -95,7 +95,7 @@ impl GuiPalette {
 }
 
 thread_local! {
-    static ACTIVE: Cell<GuiPalette> = Cell::new(GuiPalette::from_theme(&Theme::midnight()));
+    static ACTIVE: Cell<GuiPalette> = Cell::new(GuiPalette::from_theme(&Theme::hog()));
 }
 
 #[inline]

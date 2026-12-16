@@ -15,9 +15,9 @@ Run the following from the root of a trusted checkout in a regular PowerShell se
 .\target\release\hogwatch-tui.exe --sensor-setup
 ```
 
-The script restores the locked dependencies, publishes and self-tests the helper, then builds both Rust clients with the helper’s SHA-256 digest. Run either client in `target\release`. Press **F4** to see coverage. On the desktop choose **Start helper**. In the terminal use **C**, inspect the path and press **Y**. Windows handles the approval prompt. Cancel to keep monitoring with native providers. The connection status changes only after the reader receives a reply.
+The script restores the locked dependencies, publishes and self-tests the helper, then builds both Rust clients with the helper’s SHA-256 digest. Run either client in `target\release`. Press **F4** to see coverage. On the desktop choose **Connect helper**, review the file and select **Start helper**. You can open the same review directly with `hogwatch --sensor-setup`. In the terminal use **C**, inspect the path and press **Y**. Windows handles the approval prompt. Cancel to keep monitoring with native providers. The connection status changes only after the reader receives a reply.
 
-Keep the adjacent `sensor-helper` directory intact. The Rust launcher requires a local fixed drive and checks the paired executable before asking Windows to run it. Rebuild the pair together after a helper update. The digest checks the matching file, and you still need to trust the build, runtime and folder. A normal Cargo build or release archive has no compiled-in digest. It can read a running helper and show setup guidance. Copying a helper next to such a build does not enable the button.
+Keep the adjacent `sensor-helper` directory intact. The Rust launcher requires a local fixed drive and checks the paired executable before asking Windows to run it. Rebuild the pair together after a helper update. The digest checks the matching file, and you still need to trust the build, runtime and folder. A normal Cargo build or release archive has no compiled-in digest. It can read a running helper and show setup guidance. The desktop explains why **Start helper** is disabled. Copying a helper next to such a build does not enable the button.
 
 ### Build just the helper
 
