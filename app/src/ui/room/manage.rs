@@ -272,7 +272,7 @@ impl Cooling {
                     .add_enabled(!preview, egui::Button::new("Save alerts and lock"))
                     .clicked()
                 {
-                    match self.draft.save() {
+                    match self.draft.save_edits(layout) {
                         Ok(()) => {
                             *layout = self.draft.clone();
                             out = Outcome::Saved;

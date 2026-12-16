@@ -5,6 +5,8 @@ All notable changes to `hogwatch` are documented in this file.
 ## [0.3.0] - Unreleased
 
 ### Dashboards and automation
+- Added a desktop display map and terminal snapshot on **F3**, along with `--displays` JSON and JSONL. Current refresh, driver modes, color and panel provenance are shown where available.
+- Added per-view monitor and placement rules. Windows reuses a dashboard and a Situation Room independently, including when launched through the optional sensor script.
 - Added shared tile visibility, per-channel names and pins, startup choices, availability explanations and a desktop hardware inspector. Press **F2** to configure.
 - Added the desktop Situation Room with full-screen, half-screen and compact layouts. Select groups by stable ID, review a frozen process list and unlock management for one session.
 - Added optional low-RPM alerts, confirmed handoff to installed cooling apps and requests for existing Fan Control profiles. The sensor helper remains read-only.

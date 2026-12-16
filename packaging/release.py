@@ -119,6 +119,40 @@ def verify_closed_pipe(binary, *args):
                        timeout=30, check=True)
 
 
+def verify_display_report(binary):
+    # A runner may have no display. Avoid printing device names or geometry.
+    frames = subprocess.check_output(
+        [binary, "--displays", "--monitor", "primary", "--placement", "fill",
+         "--jsonl", "2", "--interval", "0.5"], timeout=30
+    ).splitlines()
+    if len(frames) != 2:
+        raise ValueError("Expected two display snapshots")
+    for seq, line in enumerate(frames, 1):
+        frame = json.loads(line)
+        if (frame["schema"] != "hogwatch.displays.v1" or frame["seq"] != seq
+                or not isinstance(frame["displays"], list) or not frame["backend"]):
+            raise ValueError("Unexpected display report")
+        seen, screens = set(), set()
+        for display in frame["displays"]:
+            number = display["number"]
+            if number < 1 or number in seen or any(
+                    key in display for key in ("serial", "edid", "path", "device_path")):
+                raise ValueError("Invalid display identity")
+            seen.add(number)
+            if display["refresh_hz"] is not None and display["refresh_hz"] <= 0:
+                raise ValueError("Invalid display rate")
+            if display["active"] and display["bounds"]:
+                screens.add(number)
+        for view in ("dashboard", "room"):
+            plan = frame["placement"][view]
+            if screens:
+                if (not plan or plan["display"] not in screens or plan["position"] != "fill"
+                        or min(plan["outer"]["width"], plan["outer"]["height"]) < 1):
+                    raise ValueError("Invalid window placement")
+            elif plan is not None:
+                raise ValueError("Placement without desktop geometry")
+
+
 def package(meta, output, repository):
     release = Path(meta["target_directory"]) / TARGET / "release"
     if WINDOWS:
@@ -146,6 +180,8 @@ def package(meta, output, repository):
         verify_closed_pipe(release / name, "--bench", "1")
         verify_closed_pipe(release / name, "--list-themes")
         verify_closed_pipe(release / name, "--agents", "--help")
+        verify_closed_pipe(release / name, "--displays")
+        verify_display_report(release / name)
     verify_closed_pipe(release / BINARIES[1], "--sensors", "--jsonl", "1")
 
     # Smoke-test actual sampler output with an independent JSON parser. Never print telemetry.

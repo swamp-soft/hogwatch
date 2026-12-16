@@ -1,8 +1,9 @@
 //! Preferences are edited on a separate surface so keyboard input can never
 //! reach the process table or a termination action behind it.
-use super::theme;
+use super::{displays::DisplayView, theme};
 use eframe::egui::{self, Align, Layout as Flow, Margin, RichText, Stroke, Ui, vec2};
 use hogwatch_engine::dashboard::{Layout, Panel, Start, Tile};
+use hogwatch_engine::displays::{Inventory, Plan};
 use hogwatch_engine::model::Frame;
 use hogwatch_engine::sensors::{Channel, Group, Monitor};
 
@@ -11,6 +12,7 @@ enum Page {
     Tiles,
     Names,
     Room,
+    Displays,
 }
 
 #[derive(Debug)]
@@ -18,6 +20,7 @@ pub(super) struct Editor {
     pub layout: Layout,
     pub compact: bool,
     page: Page,
+    screens: DisplayView,
     edits: std::collections::HashMap<(String, String), String>,
     error: Option<String>,
 }
@@ -25,6 +28,7 @@ pub(super) struct Editor {
 pub(super) enum Outcome {
     Editing,
     Apply,
+    Place(Plan),
     Cancel,
 }
 
@@ -34,8 +38,26 @@ impl Editor {
             layout: layout.clone(),
             compact,
             page: Page::Tiles,
+            screens: DisplayView::default(),
             edits: Default::default(),
             error: None,
+        }
+    }
+
+    pub fn save(&mut self, original: &Layout) -> bool {
+        match self.layout.save_edits(original) {
+            Ok(()) => true,
+            Err(e) => {
+                self.error = Some(format!("Could not save layout. {e}"));
+                false
+            }
+        }
+    }
+
+    pub fn displays(&mut self, capture: Option<Inventory>) {
+        self.page = Page::Displays;
+        if let Some(data) = capture {
+            self.screens = DisplayView::capture(data);
         }
     }
 
@@ -45,6 +67,8 @@ impl Editor {
         f: &Frame,
         monitor: &Monitor,
         paused: bool,
+        room: bool,
+        size: [f32; 2],
     ) -> Outcome {
         let mut outcome = Outcome::Editing;
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::bg()).inner_margin(Margin::symmetric(18, 12))).show(ctx, |ui| {
@@ -53,10 +77,7 @@ impl Editor {
                 ui.label(RichText::new("Configure dashboard").font(theme::semibold(19.)).color(theme::text()));
                 ui.with_layout(Flow::right_to_left(Align::Center), |ui| {
                     if ui.add(egui::Button::selectable(true, "Apply changes")).clicked() {
-                        match self.layout.save() {
-                            Ok(()) => outcome = Outcome::Apply,
-                            Err(e) => self.error = Some(format!("Could not save layout. {e}")),
-                        }
+                        outcome = Outcome::Apply;
                     }
                     if ui.button("Cancel").on_hover_text("Discard edits (Esc)").clicked() {
                         outcome = Outcome::Cancel;
@@ -71,6 +92,10 @@ impl Editor {
                 ui.selectable_value(&mut self.page, Page::Tiles, "Overview tiles");
                 ui.selectable_value(&mut self.page, Page::Names, "Channels & names");
                 ui.selectable_value(&mut self.page, Page::Room, "Situation Room");
+                ui.selectable_value(&mut self.page, Page::Displays, "Displays").on_hover_text("Monitor details and window placement (F3)");
+                if !wide || self.page == Page::Displays {
+                    return;
+                }
                 ui.with_layout(Flow::right_to_left(Align::Center), |ui| {
                     let status = if paused { "Paused" } else { monitor.status() };
                     ui.label(RichText::new(format!("{status}   ·   {} readings", monitor.dashboard.count(None))).color(theme::text2()).size(12.));
@@ -78,6 +103,12 @@ impl Editor {
             });
             ui.add_space(6.);
             ui.separator();
+            if self.page == Page::Displays {
+                if let Some(plan) = self.screens.show(ui, &mut self.layout.displays, room, size) {
+                    outcome = Outcome::Place(plan);
+                }
+                return;
+            }
             if self.page == Page::Room {
                 self.room_settings(ui, f, monitor);
                 return;

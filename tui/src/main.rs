@@ -39,6 +39,8 @@ OPTIONS:
   --export-theme <N> <P> Write a commented starter theme .ini based on theme N to path P
   --bench <N>            Headless benchmark: take N samples at 1 Hz and print summary
   --dump                 With --bench, print every classified process group
+  --display-view         Open the read-only display inspector (F3)
+  --displays             Report display state and placement as JSON. Use --jsonl to watch
   --sensors              Open hardware sensors or use with --jsonl to log hardware
   --configure            Choose dashboard tiles and review sensor availability
   --jsonl <N>            Stream N process snapshots as NDJSON to stdout (for DuckDB/Parquet)
@@ -50,7 +52,7 @@ OPTIONS:
 
 KEYS (inside TUI):
   ↑/↓ j/k Nav   ←/→ Expand/Collapse   / Filter   1-7 Tabs   c/m/g/v/n Sort
-  F2 Configure  s Sensors     t Now/10m     p Theme   d Inspect   Space Pause   z Compact   ? Help   q Quit
+  F2 Configure  F3 Displays  s Sensors     t Now/10m     p Theme   d Inspect   Space Pause   z Compact   ? Help   q Quit
 ";
 
 enum Mode {
@@ -76,6 +78,12 @@ fn cli_output(write: impl FnOnce(&mut dyn std::io::Write) -> std::io::Result<()>
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args
+        .iter()
+        .any(|a| matches!(a.as_str(), "--displays" | "--monitors"))
+    {
+        return ExitCode::from(hogwatch_engine::displays::run(&args));
+    }
     if args.iter().any(|a| a == "--agents") {
         return ExitCode::from(hogwatch_engine::report::run(&args));
     }
@@ -86,6 +94,7 @@ fn main() -> ExitCode {
     let mut dump = false;
     let mut sensors = false;
     let mut configure = false;
+    let mut display_view = false;
     let mut shot_path: Option<PathBuf> = None;
     let mut shot_size: Option<(u16, u16)> = None;
     let mut shot_ansi = false;
@@ -109,6 +118,7 @@ fn main() -> ExitCode {
             }
             "--sensors" => sensors = true,
             "--configure" => configure = true,
+            "--display-view" => display_view = true,
             "--dump" => dump = true,
             "--ansi" => shot_ansi = true,
             "--list-themes" => list_themes = true,
@@ -215,14 +225,15 @@ fn main() -> ExitCode {
         i += 1;
     }
 
-    if configure
-        && (sensors
+    if (configure || display_view)
+        && ((configure && display_view)
+            || sensors
             || bench_n.is_some()
             || jsonl_n.is_some()
             || list_themes
             || export_theme.is_some())
     {
-        eprintln!("error: use --configure alone or with --tui-shot");
+        eprintln!("error: choose one of --configure or --display-view, alone or with --tui-shot");
         return ExitCode::from(2);
     }
     if sensors && (bench_n.is_some() || list_themes || export_theme.is_some()) {
@@ -296,7 +307,11 @@ fn main() -> ExitCode {
         Mode::Interactive
     };
 
-    let launch = Launch { sensors, configure };
+    let launch = Launch {
+        sensors,
+        configure,
+        display_view,
+    };
     match mode {
         Mode::Bench { n, dump } => cli_output(|out| bench::run(n, dump, out)),
         Mode::Jsonl { n } => cli_output(|out| {
@@ -315,6 +330,7 @@ fn main() -> ExitCode {
 struct Launch {
     sensors: bool,
     configure: bool,
+    display_view: bool,
 }
 
 impl Launch {
@@ -322,6 +338,8 @@ impl Launch {
         app.sensors.open |= self.sensors;
         if self.configure {
             app.configure();
+        } else if self.display_view {
+            app.show_displays();
         }
     }
 }
@@ -417,14 +435,14 @@ fn run_interactive(settings: &Settings, registry: ThemeRegistry, launch: Launch)
             app.handle_event(ev);
             let now_prefs = app.prefs_snapshot();
             if now_prefs != last_prefs {
-                app.save_settings(settings);
+                app.save_settings();
                 last_prefs = now_prefs;
             }
             dirty = true;
         }
     }
 
-    app.save_settings(settings);
+    app.save_settings();
     app.close_sampler();
     drop(term);
     // Bounded join so a blocked PDH query can never leave the process wedged after exit.

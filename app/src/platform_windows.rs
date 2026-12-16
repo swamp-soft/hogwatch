@@ -44,13 +44,17 @@ pub(super) enum InstanceStatus {
     Failed,
 }
 
-pub(super) fn acquire_single_instance() -> InstanceStatus {
+pub(super) fn acquire_single_instance(room: bool) -> InstanceStatus {
     use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
     use windows::Win32::System::Threading::CreateMutexW;
     use windows::core::w;
+    let key = if room {
+        w!("Local\\hogwatch_room_instance_v1")
+    } else {
+        w!("Local\\hogwatch_single_instance_v1")
+    };
     // SAFETY: static wide string name; handle is closed in `InstanceGuard::drop` or immediately below.
-    let Ok(h) = (unsafe { CreateMutexW(None, false, w!("Local\\hogwatch_single_instance_v1")) })
-    else {
+    let Ok(h) = (unsafe { CreateMutexW(None, false, key) }) else {
         return InstanceStatus::Failed;
     };
     // SAFETY: checks error state immediately following `CreateMutexW`.
@@ -95,7 +99,11 @@ fn is_hogwatch_gui_pid(pid: u32) -> bool {
 
 /// Find the existing `hogwatch.exe` top-level window (never an Explorer folder or TUI console)
 /// and bring it forward without un-maximizing a maximized window.
-pub(super) fn activate_existing_window() {
+pub(super) fn activate_existing_window(expected_title: &'static str) {
+    struct Search {
+        expected: &'static str,
+        found: Option<windows::Win32::Foundation::HWND>,
+    }
     use windows::Win32::Foundation::{HWND, LPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
@@ -104,33 +112,36 @@ pub(super) fn activate_existing_window() {
     use windows::core::BOOL;
 
     unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        // SAFETY: `lparam` points to `Option<HWND>` on our stack for the duration of `EnumWindows`.
+        // SAFETY: `lparam` points to `Search` on our stack for the duration of `EnumWindows`.
         unsafe {
             if !IsWindowVisible(hwnd).as_bool() {
                 return BOOL(1);
             }
             let mut title = [0u16; 64];
             let n = GetWindowTextW(hwnd, &mut title);
-            if n <= 0 || String::from_utf16_lossy(&title[..n as usize]) != "hogwatch" {
+            let search = &mut *(lparam.0 as *mut Search);
+            if n <= 0 || String::from_utf16_lossy(&title[..n as usize]) != search.expected {
                 return BOOL(1);
             }
             let mut pid = 0u32;
             GetWindowThreadProcessId(hwnd, Some(&mut pid));
             if is_hogwatch_gui_pid(pid) {
-                let slot = &mut *(lparam.0 as *mut Option<HWND>);
-                *slot = Some(hwnd);
+                search.found = Some(hwnd);
                 return BOOL(0);
             }
             BOOL(1)
         }
     }
 
-    let mut found: Option<HWND> = None;
-    let lparam = LPARAM((&mut found as *mut Option<HWND>) as isize);
-    // SAFETY: `found` lives on stack across the synchronous `EnumWindows` traversal.
+    let mut search = Search {
+        expected: expected_title,
+        found: None,
+    };
+    let lparam = LPARAM((&raw mut search) as isize);
+    // SAFETY: `search` lives on stack across the synchronous `EnumWindows` traversal.
     unsafe {
         let _ = EnumWindows(Some(enum_cb), lparam);
-        if let Some(hwnd) = found {
+        if let Some(hwnd) = search.found {
             if IsIconic(hwnd).as_bool() {
                 let _ = ShowWindow(hwnd, SW_RESTORE);
             }

@@ -6,7 +6,7 @@ Welcome to `hogwatch`! This file gives human contributors and AI coding agents e
 
 `hogwatch` monitors processes, AI agents and hardware on Windows x64 and Linux x86-64. Each platform archive contains **two native Rust binaries** sharing one engine. The optional Windows sensor helper has a separate [build and test guide](providers/windows/README.md).
 
-- **`hogwatch`** in `app/` uses `eframe`, `egui` and `glow` for the OpenGL desktop. Windows reuses the existing window by default. Use `--room --new-window` for a separate display.
+- **`hogwatch`** in `app/` uses `eframe`, `egui` and `glow` for the OpenGL desktop. Windows reuses a dashboard and a Situation Room independently. Use `--room` for the second display. Reserve `--new-window` for an explicit extra copy.
 - **`hogwatch-tui`** in `tui/` provides a TrueColor terminal UI and synchronous CLI without a TUI framework. Use `--bench 30` to measure local sampling cost and memory usage. Use `--agents` for a bounded report without command lines or paths.
 
 **Explicit Non-Goals:**
@@ -31,6 +31,7 @@ hogwatch/
 │       ├── linux/         # Linux procfs collectors and read-only process support
 │       ├── sensors/       # Read-only temperature, RPM and watt providers and channel history
 │       ├── dashboard.rs   # Shared tiles, availability, pins, aliases and local RPM warnings
+│       ├── displays/      # Read-only display inventory, model labels, placement and --displays JSON
 │       ├── report.rs      # Bounded agent JSON reports and readiness checks (--agents)
 │       ├── sampler.rs     # Rolling 10-min checkpoint ring, StrPool interning, Frame assembly
 │       ├── kill.rs        # Leaf-first kill planner, cross-group & orphan warnings, async worker
@@ -42,19 +43,22 @@ hogwatch/
 ├── app/                   # `hogwatch` — OpenGL desktop GUI (egui/eframe)
 │   └── src/
 │       ├── main.rs        # CLI flags, single-instance Win32 mutex/activation, eframe bootstrap
+│       ├── placement.rs   # One-shot placement of this app's own window
 │       └── ui/
 │           ├── app.rs     # Main UI, OLED pixel-shift margins, keyboard nav, cached rows, modals
 │           ├── configure.rs, sensors.rs  # Dashboard settings, sensor summary, inspector and history
+│           ├── displays.rs # F3 display map and launch preferences
 │           ├── room/      # Situation Room geometry, monitoring panels and confirmed actions
 │           ├── theme.rs   # Dynamic GuiPalette bridge + egui Visuals + system font loader
 │           ├── widgets.rs # Custom sparklines, per-core bars, meters, chips, app icon
-│           └── qa.rs      # Headless non-focus-stealing PNG screenshot harness (--qa-shot)
+│           └── qa.rs      # Native window PNG screenshot harness (--qa-shot)
 ├── tui/                   # `hogwatch-tui` — Console TrueColor TUI & synchronous CLI
 │   └── src/
 │       ├── main.rs        # CLI flags, interactive loop, --tui-shot capture
 │       ├── canvas.rs      # Double-buffered cell grid, Braille sparklines, DEC sync ANSI diff, cell sanitizer
 │       ├── app.rs         # Layout, OLED cell shift, keyboard/mouse handling, modals
 │       ├── configure.rs, sensors.rs  # Keyboard dashboard settings and hardware view
+│       ├── displays.rs    # F3 read-only display snapshot
 │       ├── term_linux.rs  # Linux terminal input, output and restore
 │       └── term.rs        # Raw Win32 console I/O, mouse, AltGr, panic/Ctrl-C restore
 ├── providers/windows/     # Optional .NET 10 sensor helper, built and tested separately
@@ -111,6 +115,8 @@ hogwatch/
 
 ## 5. Verification Checklist (Run Before Opening a PR)
 
+`--qa-shot` opens a real native window even when it does not request focus. Use an isolated graphical session such as Xvfb for capture batches. Keep every capture under ignored `target/`. Use `--displays` for nonvisual placement checks. Never move or close another application window during review.
+
 ```powershell
 # 1. Formatting & strict lints (zero warnings)
 cargo fmt --all -- --check
@@ -124,14 +130,18 @@ cargo build --locked --release --workspace
 .\target\release\hogwatch-tui.exe --bench 5
 
 # 4. Visual / layout verification across themes (does not steal focus)
-.\target\release\hogwatch.exe --theme oled --qa-shot oled.png --qa-size 1240x820
-.\target\release\hogwatch.exe --theme daylight --qa-shot daylight.png --qa-size 1240x820
-.\target\release\hogwatch-tui.exe --theme oled --tui-shot tui-oled.txt --tui-size 132x38
+.\target\release\hogwatch.exe --theme oled --qa-shot target\oled.png --qa-size 1240x820
+.\target\release\hogwatch.exe --theme daylight --qa-shot target\daylight.png --qa-size 1240x820
+.\target\release\hogwatch-tui.exe --theme oled --tui-shot target\tui-oled.txt --tui-size 132x38
 .\target\release\hogwatch.exe --room --qa-shot target\room.png --qa-size 1920x1080
 .\target\release\hogwatch.exe --room --qa-panel fans --qa-shot target\fans.png --qa-size 720x520
+.\target\release\hogwatch-tui.exe --displays --placement left
+.\target\release\hogwatch-tui.exe --display-view --tui-shot target\displays.txt --tui-size 80x24
 .\target\release\hogwatch-tui.exe --agents --no-sensors --top 1
 .\target\release\hogwatch-tui.exe --sensors --jsonl 1
 ```
+
+In an isolated session, capture `--display-settings` at 1240×820 and 720×520. To review another layout, add `--qa-displays FILE` with a single UTF-8 `--displays` report and `--qa-shot`. The harness labels recorded data and never places a window from file coordinates. On Windows, `cargo test --locked -p hogwatch hidden_window_matches_monitor_plans -- --ignored` checks native bounds without showing a window.
 
 Inspect screenshots and TUI captures directly before shipping UI changes, and remove temporary capture files before committing.
 

@@ -45,7 +45,7 @@ impl TuiApp {
         let last = Tile::all().count() - 1;
         match key {
             Key::Esc | Key::Char('q') => self.editor = None,
-            Key::Enter => match e.layout.save() {
+            Key::Enter => match e.layout.save_edits(&self.layout) {
                 Ok(()) => {
                     self.layout = e.layout.clone();
                     self.editor = None;

@@ -198,6 +198,7 @@ pub struct Layout {
     aliases: BTreeMap<String, String>,
     fan_minima: BTreeMap<String, u32>,
     pub start: Start,
+    pub displays: crate::displays::Preferences,
 }
 
 fn identity(r: &Reading) -> String {
@@ -226,9 +227,69 @@ impl Layout {
         Some(value)
     }
 
-    pub fn save(&self) -> io::Result<()> {
+    /// Apply only fields edited since this window took its snapshot. A room,
+    /// dashboard and terminal can all be open with different snapshots.
+    pub fn save_edits(&mut self, original: &Self) -> io::Result<()> {
         let dir = config_dir().ok_or_else(|| io::Error::other("No settings folder"))?;
-        self.write_to(&dir)
+        let mut latest = match std::fs::File::open(dir.join("dashboard.json")) {
+            Ok(file) => crate::read_small_text(file)
+                .and_then(|s| Self::parse(&s))
+                .unwrap_or_else(|| original.clone()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => original.clone(),
+            Err(e) => return Err(e),
+        };
+        latest.merge_edits(original, self);
+        latest.write_to(&dir)?;
+        *self = latest;
+        Ok(())
+    }
+
+    fn merge_edits(&mut self, original: &Self, draft: &Self) {
+        fn patch<T: Clone + Eq>(latest: &mut T, old: &T, new: &T) {
+            if old != new {
+                latest.clone_from(new);
+            }
+        }
+        fn patch_map<K: Clone + Ord, V: Clone + Eq>(
+            latest: &mut BTreeMap<K, V>,
+            old: &BTreeMap<K, V>,
+            new: &BTreeMap<K, V>,
+        ) {
+            for key in old.keys().filter(|k| !new.contains_key(*k)) {
+                latest.remove(key);
+            }
+            for (key, value) in new {
+                if old.get(key) != Some(value) {
+                    latest.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        for tile in draft.hidden.symmetric_difference(&original.hidden) {
+            self.set(*tile, draft.enabled(*tile));
+        }
+        for panel in draft
+            .hidden_panels
+            .symmetric_difference(&original.hidden_panels)
+        {
+            self.set_panel(*panel, draft.panel(*panel));
+        }
+        patch(&mut self.start, &original.start, &draft.start);
+        patch_map(&mut self.pins, &original.pins, &draft.pins);
+        patch_map(&mut self.aliases, &original.aliases, &draft.aliases);
+        patch_map(
+            &mut self.fan_minima,
+            &original.fan_minima,
+            &draft.fan_minima,
+        );
+        let (latest, base, edits) = (&mut self.displays, &original.displays, &draft.displays);
+        patch_map(&mut latest.panels, &base.panels, &edits.panels);
+        for (rule, before, after) in [
+            (&mut latest.dashboard, &base.dashboard, &edits.dashboard),
+            (&mut latest.room, &base.room, &edits.room),
+        ] {
+            patch(&mut rule.monitor, &before.monitor, &after.monitor);
+            patch(&mut rule.position, &before.position, &after.position);
+        }
     }
 
     fn write_to(&self, dir: &Path) -> io::Result<()> {
@@ -425,6 +486,56 @@ fn clean_label(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn older_layouts_keep_tiles_and_can_add_display_preferences() {
+        use crate::displays::{Destination, Display, Panel, Position, Preferences};
+        let mut layout = Layout::parse(r#"{"start":"sensors","hidden":["cpu"]}"#).unwrap();
+        assert_eq!(layout.start, Start::Sensors);
+        assert!(!layout.enabled(Tile::Cpu));
+        assert_eq!(layout.displays, Preferences::default());
+        let monitor = Display {
+            name: "Test display".into(),
+            number: 2,
+            manufacturer_id: Some("XYZ".into()),
+            product_code: Some("1000".into()),
+            ..Default::default()
+        };
+        layout.displays.room.monitor = Destination::for_display(&monitor);
+        layout.displays.room.position = Position::Left;
+        layout.displays.set_panel(&monitor, Some(Panel::IPS));
+        let loaded = Layout::parse(&serde_json::to_string(&layout).unwrap()).unwrap();
+        assert_eq!(loaded, layout);
+        assert_eq!(loaded.displays.panel(&monitor), Some(Panel::IPS));
+    }
+
+    #[test]
+    fn saving_a_stale_view_preserves_placements_and_alerts_from_other_windows() {
+        use crate::displays::{Destination, Position};
+        let mut base = Layout::default();
+        base.aliases.insert("old".into(), "Old name".into());
+        let mut dashboard = base.clone();
+        dashboard.displays.dashboard.monitor = Destination::Largest;
+        dashboard.set(Tile::Gpu, false);
+        dashboard.aliases.remove("old");
+        let mut room = base.clone();
+        room.displays.room.position = Position::Right;
+        room.fan_minima.insert("fan".into(), 700);
+        let mut terminal = base.clone();
+        terminal.set(Tile::Cpu, false);
+        terminal.aliases.insert("new".into(), "New name".into());
+
+        let mut disk = base.clone();
+        for draft in [&dashboard, &room, &terminal] {
+            disk.merge_edits(&base, draft);
+        }
+        assert_eq!(disk.displays.dashboard.monitor, Destination::Largest);
+        assert_eq!(disk.displays.room.position, Position::Right);
+        assert_eq!(disk.fan_minima, room.fan_minima);
+        assert!(!disk.enabled(Tile::Cpu) && !disk.enabled(Tile::Gpu));
+        assert!(!disk.aliases.contains_key("old"));
+        assert_eq!(disk.aliases["new"], "New name");
+    }
 
     #[test]
     fn presets_do_not_erase_sensor_preferences() {

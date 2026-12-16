@@ -22,7 +22,9 @@ Copy-Item -LiteralPath providers/windows/Start-Sensors.ps1 -Destination target/r
 .\target\release\Start-Sensors.ps1 -Room -Fullscreen
 ```
 
-Omit `-Fullscreen` for a windowed room or both switches for the saved startup view. Start the script in a normal PowerShell window after reviewing the files. The optional script reuses a running helper in your Windows session or prompts to elevate the helper. If you cancel, the desktop still opens with native sensors. It uses paths relative to its own location.
+Use `-Dashboard` or `-Room` to override the saved startup view. Windows reuses the matching Hogwatch window by default. Add `-NewWindow` for another copy. For a new window, `-Monitor secondary -Placement left` opens the left half of the largest other screen. Use `-Fullscreen` or `-Placement` individually. Press **F3** to move an open window or save default destinations.
+
+Start the script in a normal PowerShell window after reviewing the files. The optional script reuses a running helper in your Windows session or prompts to elevate the helper. If you cancel, the desktop still opens with native sensors. It uses paths relative to its own location.
 
 Keep the published files together. This framework-dependent build needs the .NET 10 x64 runtime. The optional helper and its dependencies are outside the default release archives. Review third-party terms before redistributing them.
 

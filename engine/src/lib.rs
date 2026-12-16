@@ -4,6 +4,7 @@
 pub mod bench;
 pub mod cli;
 pub mod dashboard;
+pub mod displays;
 pub mod export;
 pub mod fmt;
 pub mod kill;

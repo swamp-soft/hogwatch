@@ -4,7 +4,7 @@
 
 | Platform | Desktop and terminal | Platform features |
 |---|---|---|
-| Windows x64 | `hogwatch.exe` and `hogwatch-tui.exe` | GPU and dedicated VRAM when available, window responsiveness, single-instance desktop, and confirmed process actions |
+| Windows x64 | `hogwatch.exe` and `hogwatch-tui.exe` | GPU and dedicated VRAM when available, window responsiveness, separate dashboard and Situation Room windows, and confirmed process actions |
 | Linux x86-64 preview | `hogwatch` and `hogwatch-tui` | Read-only procfs monitoring, X11 or Wayland desktop, terminal over SSH, JSONL export. Hardware sensors depend on system drivers and permissions. GPU utilization, VRAM usage, window responsiveness and termination are unavailable. |
 | macOS | Portable core tests only | No desktop or terminal binary yet |
 
@@ -16,11 +16,39 @@ Press **F2** or start with `--configure`. Checked tiles appear when a source is 
 
 In the terminal, use **↑/↓** to move, **Space** to toggle, **←/→** to cycle a pin, **Backspace** to clear it, **r** to rename, and **o** to change the startup view. **Enter** saves and **Esc** cancels. In the alias editor the first **Enter** accepts the text. Both apps load `dashboard.json` beside `settings.ini` under `%LOCALAPPDATA%\hogwatch` or `$XDG_CONFIG_HOME/hogwatch` (default `~/.config/hogwatch`). Restart other open windows to load changes.
 
+### Display map and placement
+
+Press **F3** in a desktop window to see the physical arrangement. Select a display on the map or in the list to inspect its current signal, connector, driver modes, color format, HDR status, manufacturer, size and scaling. The green line marks the primary screen. **Here** marks the screen containing most of this window. The map refreshes every five seconds while open. On short windows, switch from **Display map** to **Window placement**.
+
+| Window | Automatic placement |
+|---|---|
+| Dashboard, including the sensor view | Center on the primary display |
+| Situation Room | Fill the work area of the largest other display by pixel count, or the primary if it is the only one |
+
+Choose a destination and position for each window. **Move now** previews the current window. **Apply changes** saves both rules and places this window if its rule changed. Other open windows stay where they are. Dragging or snapping still works. Work areas exclude reported taskbars. Left and right split vertically, top and bottom split horizontally. A half too small at the current scale expands to the work area. An offline destination falls back to automatic placement. Reconnect and reopen to use the saved rule again.
+
+```text
+hogwatch --dashboard
+hogwatch --room
+hogwatch --room --monitor secondary --placement right
+hogwatch-tui --display-view
+hogwatch-tui --displays --monitor largest --placement left
+hogwatch-tui --displays --interval 5 --jsonl 12
+```
+
+On Windows, reopening a dashboard or room activates the existing window for that launch mode. Launch options apply when creating a window. Use **F3** to move an existing one, or add `--new-window` for an extra copy. `--monitor` accepts `auto`, `primary`, `secondary`, `largest` or a number from `--displays`. `--placement` accepts `center`, `fill`, `left`, `right`, `top`, `bottom` or `fullscreen`. Overrides last for that launch.
+
+In the terminal, **F3** opens a read-only snapshot. Use **Tab** or **←/→** to switch, **↑/↓** to scroll, **r** to refresh and **Esc** to go back. Both executables accept `--displays` for JSON without opening a window. Each `hogwatch.displays.v1` record contains `seq`, `ts_unix_ms`, `backend`, `note`, `displays` and predicted `placement` for both modes. Missing measurements and unavailable placements are null. `bounds`, `work_area` and `outer` use signed desktop origins and pixel dimensions. `fallback` identifies an unavailable destination and `expanded` a split that was too small. `--jsonl N` streams 1–86400 snapshots. No display serial or device path is exported. Model names and geometry can still identify a setup.
+
+Windows reports the configured refresh rate separately from the driver's whole-Hz mode list at the current resolution. This is a snapshot of the display configuration, independent of frame rate in a game. Color depth describes the output signal. Panel technology appears only when identified or labeled locally. A local label applies to displays of the same model. Hogwatch never changes monitor settings.
+
+X11 uses RandR when available. Window managers may adjust placement. Under Wayland the compositor controls positioning. Readable DRM connectors can still identify displays. Headless or remote sessions can return an empty list.
+
 ### Situation Room
 
 ```text
 hogwatch --room --fullscreen
-hogwatch --room --new-window
+hogwatch --room --monitor secondary --placement left
 ```
 
 Press **R** to switch between the room and the desktop dashboard, and **F11** for full screen. Snap a window to a half or corner to change the layout. The room uses the available area after display scaling. **F2 → Situation Room** controls the five panels. Hiding unavailable hardware or a selected panel makes room for the others. An empty agent panel collapses when the other workloads panel is enabled. The terminal uses its regular dashboard when the saved desktop start view is Situation Room.
@@ -136,7 +164,7 @@ if ((Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash -ne $expected) {
     throw 'Hogwatch archive checksum mismatch'
 }
 Expand-Archive -LiteralPath $zip -DestinationPath .\hogwatch-local -ErrorAction Stop
-.\hogwatch-local\hogwatch.exe --new-window --room
+.\hogwatch-local\hogwatch.exe --room
 ```
 
 Run `.\hogwatch-local\hogwatch-tui.exe --agents` in the same folder for a JSON snapshot. Paths starting with `.\` are relative to your current folder. Add the extracted directory to `PATH` to run the commands below from anywhere. Build the optional sensor helper from [`providers/windows/`](providers/windows/) separately.
@@ -188,7 +216,9 @@ Windows process actions show a confirmation with a fixed set of targets. A succe
 
 ```text
 hogwatch                             Open the desktop window (activates existing instance)
+hogwatch --dashboard                 Open the dashboard regardless of saved startup view
 hogwatch --room --fullscreen         Full-screen Situation Room
+hogwatch --display-settings          Open the display map and window placement controls
 hogwatch --configure                 Configure dashboard tiles and startup
 hogwatch --sensors                   Inspect hardware readings and trends
 hogwatch --theme oled                Launch with a built-in or custom theme (e.g. oled, nord, daylight)
@@ -213,6 +243,8 @@ hogwatch-tui --interval 2            Set sampling interval: 0.5, 1, 2, or 5 seco
 hogwatch-tui --bench 30              Headless benchmark: 30 samples at 1 Hz (min/p50/p95/p99/max)
 hogwatch-tui --bench 10 --dump       Headless benchmark + dump all classified groups
 hogwatch-tui --configure             Edit dashboard preferences
+hogwatch-tui --display-view          Inspect a display snapshot
+hogwatch-tui --displays              Display details and predicted placements as JSON
 hogwatch-tui --sensors               Inspect sensor channels
 hogwatch-tui --agents                One compact JSON report for an agent
 hogwatch-tui --jsonl 300             Stream 300 NDJSON process snapshots to stdout
@@ -293,6 +325,7 @@ duckdb -c "COPY (SELECT * FROM read_json_auto('trace.jsonl')) TO 'trace.parquet'
 | Action | Desktop GUI (`hogwatch`) | Terminal UI (`hogwatch-tui`) |
 |---|---|---|
 | Configure dashboard | `F2` | `F2` or `,` |
+| Displays | `F3` map and placement | `F3` snapshot |
 | Situation Room / full screen | `R` / `F11` | Desktop only |
 | Hardware sensors | `S` | `s` |
 | Filter (name, cmdline, path, group subtitle, flag, PID) | `Ctrl+F` | `/` or `Ctrl+F` |

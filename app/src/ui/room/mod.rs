@@ -36,6 +36,7 @@ pub(super) enum Action {
     Stay,
     Dashboard,
     Configure,
+    Displays,
     Fullscreen,
     Pause,
     Theme,
@@ -298,9 +299,19 @@ impl Board<'_, '_> {
             "settings",
             "Configure",
             theme::text2(),
-            "Edit tiles, panels and sensor names (F2)",
+            "Configure panels (F2) or open the display map (F3)",
         ) {
             *self.action = Action::Configure;
+        }
+        if r.width() >= 1260. * k
+            && control(
+                "displays",
+                "Displays",
+                theme::text2(),
+                "View monitors and place this window (F3)",
+            )
+        {
+            *self.action = Action::Displays;
         }
         if roomy
             && control(

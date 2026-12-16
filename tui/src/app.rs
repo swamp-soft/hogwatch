@@ -2,6 +2,8 @@
 
 #[path = "configure.rs"]
 mod configure;
+#[path = "displays.rs"]
+mod displays;
 #[path = "sensors.rs"]
 mod sensors;
 
@@ -141,6 +143,7 @@ pub struct TuiApp {
     pub sensors: hogwatch_engine::sensors::Monitor,
     layout: Layout,
     editor: Option<configure::Editor>,
+    screens: Option<displays::Screen>,
     sensor_scroll: usize,
     pub quit: bool,
 }
@@ -202,6 +205,7 @@ impl TuiApp {
             theme_changed: true,
             layout,
             editor: None,
+            screens: None,
             sensors,
             sensor_scroll: 0,
             quit: false,
@@ -209,10 +213,9 @@ impl TuiApp {
     }
 
     pub fn needs_sensors(&self) -> bool {
-        self.editor.is_some()
-            || self.sensors.open
-            || self.layout.needs_sensors()
-            || self.layout.fan_count() > 0
+        self.layout.fan_count() > 0
+            || (self.screens.is_none()
+                && (self.editor.is_some() || self.sensors.open || self.layout.needs_sensors()))
     }
 
     pub fn prefs_snapshot(&self) -> (u32, bool, SortKey, bool, bool, String) {
@@ -226,8 +229,9 @@ impl TuiApp {
         )
     }
 
-    pub fn save_settings(&self, base: &Settings) {
-        let mut s = base.clone();
+    pub fn save_settings(&self) {
+        // The desktop may have saved a new size or pin while this terminal ran.
+        let mut s = Settings::load();
         s.interval = self.interval;
         s.avg_mode = self.avg_mode;
         s.sort = self.sort;
@@ -405,6 +409,14 @@ impl TuiApp {
             return;
         }
 
+        if self.screens.is_some() {
+            self.display_key(key);
+            return;
+        }
+        if key == Key::F(3) {
+            self.show_displays();
+            return;
+        }
         if matches!(key, Key::Char(',') | Key::F(2)) {
             self.configure();
             return;
@@ -507,6 +519,14 @@ impl TuiApp {
     }
 
     fn on_mouse(&mut self, x: u16, y: u16, kind: MouseKind) {
+        if self.screens.is_some() {
+            match kind {
+                MouseKind::WheelUp => self.display_key(Key::Up),
+                MouseKind::WheelDown => self.display_key(Key::Down),
+                _ => {}
+            }
+            return;
+        }
         if self.editor.is_some() {
             match kind {
                 MouseKind::WheelUp => self.configure_key(Key::Up),
@@ -1165,6 +1185,10 @@ impl TuiApp {
             (0, 0, c.w, c.h, None)
         };
 
+        if let Some(view) = &mut self.screens {
+            view.draw(c, Rect::new(ox, oy, w, h), &self.theme);
+            return;
+        }
         if self.editor.is_some() {
             if let Some(f) = self.frame.as_ref() {
                 self.draw_configure(c, Rect::new(ox, oy, w, h), f);
@@ -2782,9 +2806,9 @@ impl TuiApp {
     fn draw_footer(&self, c: &mut Canvas, r: Rect) {
         c.fill_rect(r, ' ', Style::new(self.theme.text3, self.theme.panel));
         let keys = if r.w < 84 {
-            " F2 Configure  s Sensors  ? Help  q Quit  / Filter  Space Pause  ↑↓ Nav"
+            " F2 Configure  F3 Displays  s Sensors  ? Help  q Quit  / Filter  Space Pause"
         } else {
-            " F2 Configure  s Sensors  ↑↓ Nav  ←→ Tree  / Filter  1-7 Tab  d Inspect  ? Help  q Quit  Space Pause  z Compact  p Theme"
+            " F2 Configure  F3 Displays  s Sensors  ↑↓ Nav  ←→ Tree  / Filter  1-7 Tab  d Inspect  ? Help  q Quit  Space Pause  z Compact  p Theme"
         };
         c.text_elided(
             r.x,
@@ -2972,6 +2996,7 @@ impl TuiApp {
                 "p  or  Ctrl+T",
                 "Cycle theme (Midnight, OLED shift, Nord, Daylight…)",
             ),
+            ("F3", "Displays · Tab to switch · r to refresh"),
             (
                 "F2 / ,  ·  s  ·  d  ·  z  ·  a / A",
                 "Configure · Sensors · Inspect · Compact · Alerts",

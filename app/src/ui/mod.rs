@@ -1,5 +1,6 @@
 mod app;
 mod configure;
+mod displays;
 pub mod qa;
 mod room;
 mod sensors;

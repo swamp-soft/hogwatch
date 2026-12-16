@@ -3,6 +3,7 @@
 
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
+mod placement;
 mod ui;
 
 #[cfg(windows)]
@@ -12,6 +13,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use eframe::egui;
+use hogwatch_engine::dashboard::{Layout, Start};
+use hogwatch_engine::displays::{Destination, Inventory, Position};
 use hogwatch_engine::model::Frame;
 use hogwatch_engine::sampler;
 use hogwatch_engine::settings::{Settings, is_valid_interval};
@@ -33,11 +36,16 @@ OPTIONS:
   --theme <NAME>        Theme preset or custom theme (midnight, oled, nord, gruvbox, tokyo-night, catppuccin, daylight)
   --list-themes         List all built-in and custom themes and exit
   --export-theme <N> <P> Write a commented starter theme .ini based on theme N to path P
+  --displays            Report connected displays and window placements as JSON
   --sensors             Open hardware detail with live readings and history
   --configure           Choose dashboard tiles and review sensor availability
+  --dashboard           Open the dashboard even when set to start in another view
   --room                Open the large-format Situation Room (R)
   --fullscreen          Start in full screen (F11 toggles)
-  --new-window          Allow a second window (Windows)
+  --display-settings    Open display map and window placements (F3)
+  --monitor <TARGET>    auto, primary, secondary, largest or number from --displays
+  --placement <MODE>    center, fill, left, right, top, bottom or fullscreen
+  --new-window          Allow another window of this type (Windows)
   -t, --tui             Launch the sibling hogwatch-tui terminal UI in a console
   --bench <N>           Headless benchmark: take N samples at 1 Hz (1..=3600)
   --dump                With --bench, print every classified group
@@ -51,6 +59,13 @@ Windows PowerShell tip:
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args
+        .iter()
+        .any(|a| matches!(a.as_str(), "--displays" | "--monitors"))
+    {
+        ensure_console();
+        std::process::exit(i32::from(hogwatch_engine::displays::run(&args)));
+    }
     if args.iter().any(|a| a == "--agents") {
         ensure_console();
         std::process::exit(i32::from(hogwatch_engine::report::run(&args)));
@@ -61,9 +76,14 @@ fn main() -> eframe::Result {
     let mut dump = false;
     let mut sensors = false;
     let mut configure = false;
+    let mut dashboard = false;
     let mut room = false;
     let mut fullscreen = false;
     let mut new_window = false;
+    let mut display_settings = false;
+    let mut monitor = None;
+    let mut position = None;
+    let mut qa_displays = None;
     let mut launch_tui = false;
     let mut list_themes = false;
     let mut export_theme: Option<(String, String)> = None;
@@ -116,6 +136,39 @@ fn main() -> eframe::Result {
             "--dump" => dump = true,
             "--sensors" => sensors = true,
             "--configure" => configure = true,
+            "--display-settings" => {
+                configure = true;
+                display_settings = true;
+            }
+            "--monitor" if monitor.is_none() => {
+                let Some(target) = args.get(i + 1).and_then(|v| Destination::parse(v)) else {
+                    cli_error(
+                        "--monitor requires auto, primary, secondary, largest or a display number",
+                    );
+                };
+                monitor = Some(target);
+                i += 2;
+                continue;
+            }
+            "--placement" if position.is_none() => {
+                let Some(mode) = args.get(i + 1).and_then(|v| Position::parse(v)) else {
+                    cli_error(
+                        "--placement requires center, fill, left, right, top, bottom or fullscreen",
+                    );
+                };
+                position = Some(mode);
+                i += 2;
+                continue;
+            }
+            "--qa-displays" if qa_displays.is_none() => {
+                qa_displays =
+                    Some(args.get(i + 1).cloned().unwrap_or_else(|| {
+                        cli_error("--qa-displays requires a saved display report")
+                    }));
+                i += 2;
+                continue;
+            }
+            "--dashboard" => dashboard = true,
             "--room" => room = true,
             "--fullscreen" => fullscreen = true,
             "--new-window" => new_window = true,
@@ -207,14 +260,33 @@ fn main() -> eframe::Result {
         i += 1;
     }
 
+    if qa_displays.is_some() && (!display_settings || qa_shot.is_none()) {
+        cli_error("--qa-displays requires --display-settings and --qa-shot");
+    }
+    if (monitor.is_some() || position.is_some() || display_settings)
+        && (launch_tui || bench_n.is_some() || list_themes || export_theme.is_some())
+    {
+        cli_error("Display placement requires a desktop view");
+    }
+    if position.is_some() && fullscreen {
+        cli_error("Choose --placement or --fullscreen");
+    }
     if qa_panel.is_some() && (!room || qa_shot.is_none()) {
         cli_error("--qa-panel is only available with --room and --qa-shot");
     }
-    if (room && (configure || sensors))
-        || ((room || fullscreen)
+    if [dashboard, room, sensors]
+        .into_iter()
+        .filter(|v| *v)
+        .count()
+        > 1
+    {
+        cli_error("Choose only one of --dashboard, --room or --sensors");
+    }
+    if (room && configure && !display_settings)
+        || ((dashboard || room || fullscreen)
             && (launch_tui || bench_n.is_some() || list_themes || export_theme.is_some()))
     {
-        cli_error("--room and --fullscreen require a compatible desktop view");
+        cli_error("--dashboard, --room and --fullscreen require a compatible desktop view");
     }
     if configure && (sensors || bench_n.is_some() || list_themes || export_theme.is_some()) {
         cli_error(
@@ -289,15 +361,36 @@ fn main() -> eframe::Result {
         return cli_output(|out| bench::run(n, dump, out));
     }
 
-    // Single-instance guard: focus the existing window instead of spawning a duplicate OpenGL process.
-    #[cfg(not(windows))]
-    let _ = new_window;
+    let layout = Layout::load();
+    let start = if dashboard {
+        Start::Dashboard
+    } else if room {
+        Start::Room
+    } else if sensors {
+        Start::Sensors
+    } else {
+        layout.start
+    };
+    let opening_room = start == Start::Room;
+    // Reuse a dashboard and a dedicated Room independently on Windows.
+    // Explicitly requesting another window still bypasses both guards.
+    let title = if qa_shot.is_some() {
+        "hogwatch · QA"
+    } else if opening_room && new_window {
+        "hogwatch · Situation Room · Extra"
+    } else if new_window {
+        "hogwatch · Extra"
+    } else if opening_room {
+        "hogwatch · Situation Room"
+    } else {
+        "hogwatch"
+    };
     #[cfg(windows)]
     let _instance_guard = if qa_shot.is_none() && !new_window {
-        match acquire_single_instance() {
+        match acquire_single_instance(opening_room) {
             InstanceStatus::Acquired(guard) => Some(guard),
             InstanceStatus::AlreadyRunning => {
-                activate_existing_window();
+                activate_existing_window(title);
                 return Ok(());
             }
             InstanceStatus::Failed => None,
@@ -307,15 +400,39 @@ fn main() -> eframe::Result {
     };
 
     let size = qa_size.unwrap_or([settings.width, settings.height]);
+    let mut rule = layout.displays.rule(opening_room).clone();
+    if let Some(dest) = monitor {
+        rule.monitor = dest;
+    }
+    if fullscreen {
+        rule.position = Position::Fullscreen;
+    }
+    if let Some(mode) = position {
+        rule.position = mode;
+    }
+    let plan = if qa_shot.is_none() {
+        Inventory::probe().plan(&rule, opening_room, size)
+    } else {
+        None
+    };
+    let replay = qa_displays.map(|file| {
+        Inventory::read_capture(std::path::Path::new(&file))
+            .unwrap_or_else(|| cli_error("Invalid --qa-displays report"))
+    });
     let slot: Arc<Mutex<Option<Arc<Frame>>>> = Arc::default();
     let (tx, rx) = mpsc::channel();
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("hogwatch")
+        .with_title(title)
         .with_app_id("hogwatch")
         .with_inner_size(size)
-        .with_fullscreen(fullscreen)
+        .with_fullscreen(
+            qa_shot.is_none() && plan.is_none() && rule.position == Position::Fullscreen,
+        )
         .with_min_inner_size([720.0, 520.0])
         .with_icon(ui::widgets::app_icon());
+    if let Some(p) = plan {
+        viewport = placement::initial(viewport, p);
+    }
     if settings.on_top && qa_shot.is_none() {
         viewport = viewport.with_always_on_top();
     }
@@ -344,9 +461,11 @@ fn main() -> eframe::Result {
                 .name("sampler".into())
                 .spawn(move || sampler::run(slot2, rx, move || ctx.request_repaint(), iv))
                 .expect("spawn sampler thread");
-            let mut app = ui::HogApp::new(slot, tx, handle, settings, registry);
-            app.start_view(sensors, room);
-            if configure {
+            let mut app = ui::HogApp::new(slot, tx, handle, settings, registry, layout, plan);
+            app.start_view(start);
+            if display_settings {
+                app.display_settings(replay);
+            } else if configure {
                 app.configure();
             }
             Ok(Box::new(match qa_shot {

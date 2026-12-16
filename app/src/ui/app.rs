@@ -13,6 +13,7 @@ use eframe::egui::{
 };
 use hogwatch_core::{OwnerKind, Role, Severity, ToolKind};
 use hogwatch_engine::dashboard::{Layout, Panel, Start, Tile};
+use hogwatch_engine::displays::{Inventory, Plan, Position};
 use hogwatch_engine::fmt;
 use hogwatch_engine::kill::{
     KillPlan, KillReport, can_kill, cannot_kill_reason, group_killable_counts, kill_plan_alert,
@@ -101,6 +102,8 @@ pub struct HogApp {
     rows: Vec<Row>,
     row_cache: Option<RowCacheKey>,
     last_window_size: [f32; 2],
+    pending_placement: Option<crate::placement::Pending>,
+    window_position: Option<Position>,
     themes: ThemeRegistry,
     active_theme: Theme,
     oled_origin: Instant,
@@ -121,12 +124,11 @@ impl HogApp {
         sampler_thread: JoinHandle<()>,
         settings: Settings,
         themes: ThemeRegistry,
+        layout: Layout,
+        plan: Option<Plan>,
     ) -> Self {
         let (kill_tx, kill_rx) = mpsc::channel();
         let active_theme = themes.resolve(&settings.theme).clone();
-        let layout = Layout::load();
-        let mut sensors = hogwatch_engine::sensors::Monitor::default();
-        sensors.open = layout.start == Start::Sensors;
         Self {
             slot,
             cmd: Some(cmd),
@@ -144,11 +146,7 @@ impl HogApp {
             desc: settings.desc,
             avg_mode: settings.avg_mode,
             compact_cards: settings.compact_cards,
-            tab: if layout.start == Start::Agents {
-                Tab::Kind(OwnerKind::Agent)
-            } else {
-                Tab::All
-            },
+            tab: Tab::All,
             filter: String::new(),
             filter_gen: 0,
             focus_filter: false,
@@ -164,6 +162,8 @@ impl HogApp {
             rows: Vec::with_capacity(512),
             row_cache: None,
             last_window_size: [settings.width, settings.height],
+            pending_placement: plan.map(crate::placement::Pending::new),
+            window_position: plan.map(|p| p.position),
             themes,
             active_theme,
             oled_origin: Instant::now(),
@@ -173,15 +173,17 @@ impl HogApp {
             management: None,
             editor: None,
             dock: None,
-            sensors,
+            sensors: Default::default(),
             qa: None,
         }
     }
 
-    pub fn start_view(&mut self, sensors: bool, room: bool) {
-        self.room
-            .open(room || !sensors && self.layout.start == Start::Room);
-        self.sensors.open = !self.room.open && (sensors || self.layout.start == Start::Sensors);
+    pub fn start_view(&mut self, start: Start) {
+        self.room.open(start == Start::Room);
+        self.sensors.open = start == Start::Sensors;
+        if start == Start::Agents {
+            self.tab = Tab::Kind(OwnerKind::Agent);
+        }
     }
 
     fn toggle_pause(&mut self) {
@@ -205,7 +207,37 @@ impl HogApp {
         }
     }
 
-    fn current_settings(&self) -> Settings {
+    pub fn display_settings(&mut self, capture: Option<Inventory>) {
+        self.configure();
+        if let Some(editor) = self.editor.as_mut() {
+            editor.displays(capture);
+        }
+    }
+
+    fn queue_placement(&mut self, plan: Plan, ctx: &egui::Context) {
+        if self.qa.is_none() {
+            self.pending_placement = Some(crate::placement::Pending::new(plan));
+            self.window_position = Some(plan.position);
+            ctx.request_repaint();
+        }
+    }
+
+    fn remember_size(&self) -> bool {
+        !self.room.open && matches!(self.window_position, None | Some(Position::Center))
+    }
+
+    fn save_settings(&self) {
+        if self.qa.is_some() {
+            return;
+        }
+        // A concurrently running room or snapped view must not overwrite the
+        // dashboard's latest window dimensions when it closes.
+        let [width, height] = if !self.remember_size() {
+            let latest = Settings::load();
+            [latest.width, latest.height]
+        } else {
+            self.last_window_size
+        };
         Settings {
             interval: self.interval,
             avg_mode: self.avg_mode,
@@ -213,10 +245,11 @@ impl HogApp {
             desc: self.desc,
             on_top: self.on_top,
             compact_cards: self.compact_cards,
-            width: self.last_window_size[0],
-            height: self.last_window_size[1],
+            width,
+            height,
             theme: self.active_theme.id.clone(),
         }
+        .save();
     }
 
     fn select_theme(&mut self, ctx: &egui::Context, id: &str) {
@@ -227,9 +260,7 @@ impl HogApp {
         self.active_theme = next;
         self.oled_origin = Instant::now();
         theme::apply_visuals(ctx, &self.active_theme);
-        if self.qa.is_none() {
-            self.current_settings().save();
-        }
+        self.save_settings();
         let msg = if self.active_theme.oled_shift {
             format!(
                 "Theme: {} (OLED burn-in shift every {}s)",
@@ -351,14 +382,22 @@ impl HogApp {
 }
 
 impl eframe::App for HogApp {
+    fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
+        // The capture harness cannot operate controls, save settings or move
+        // windows based on input received while a capture is in progress.
+        if self.qa.is_some() {
+            input
+                .events
+                .retain(|e| matches!(e, egui::Event::Screenshot { .. }));
+        }
+    }
+
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         theme::bg().to_normalized_gamma_f32()
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        if self.qa.is_none() {
-            self.current_settings().save();
-        }
+        self.save_settings();
         // Drop sender first so the sampler exits its recv_timeout immediately, then join with a
         // 2-second cap so a stalled PDH query can never leave the headless process holding the mutex.
         self.cmd.take();
@@ -373,7 +412,14 @@ impl eframe::App for HogApp {
         }
     }
 
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if let Some(mut pending) = self.pending_placement.take() {
+            match pending.apply(ctx, frame) {
+                Ok(true) => {}
+                Ok(false) => self.pending_placement = Some(pending),
+                Err(msg) => self.set_toast(msg, false),
+            }
+        }
         // Track window size & minimized state for persistence and background CPU savings.
         let min_now = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         if min_now != self.minimized {
@@ -388,13 +434,21 @@ impl eframe::App for HogApp {
             self.send_cmd(Command::SetMinimized(min_now));
         }
         if !min_now
+            && self.qa.is_none()
+            && self.remember_size()
+            && self.pending_placement.is_none()
             && !ctx.input(|i| {
                 i.viewport().fullscreen.unwrap_or(false) || i.viewport().maximized.unwrap_or(false)
             })
         {
             let rect = ctx.content_rect();
             if rect.width() >= 720.0 && rect.height() >= 520.0 {
-                self.last_window_size = [rect.width(), rect.height()];
+                self.last_window_size = if self.window_position == Some(Position::Center) {
+                    let outer = ctx.input(|i| i.viewport().outer_rect).unwrap_or(rect);
+                    Plan::saved_size((outer.size() * ctx.zoom_factor()).into())
+                } else {
+                    rect.size().into()
+                };
             }
         }
 
@@ -464,14 +518,37 @@ impl eframe::App for HogApp {
         }
         if let Some(editor) = &mut self.editor {
             use super::configure::Outcome;
-            match editor.show(ctx, &f, &self.sensors, self.paused) {
+            match editor.show(
+                ctx,
+                &f,
+                &self.sensors,
+                self.paused,
+                self.room.open,
+                self.last_window_size,
+            ) {
                 Outcome::Editing => {}
                 Outcome::Cancel => self.editor = None,
+                Outcome::Place(plan) => self.queue_placement(plan, ctx),
                 Outcome::Apply => {
+                    let room = self.room.open;
+                    let changed =
+                        editor.layout.displays.rule(room) != self.layout.displays.rule(room);
+                    if self.qa.is_some() || !editor.save(&self.layout) {
+                        return;
+                    }
                     self.layout = editor.layout.clone();
                     self.compact_cards = editor.compact;
                     self.dock = None;
                     self.editor = None;
+                    if changed
+                        && let Some(p) = Inventory::probe().plan(
+                            self.layout.displays.rule(room),
+                            room,
+                            self.last_window_size,
+                        )
+                    {
+                        self.queue_placement(p, ctx);
+                    }
                 }
             }
             return;
@@ -569,6 +646,7 @@ impl HogApp {
                 Action::Stay => {}
                 Action::Dashboard => self.room.open(false),
                 Action::Configure => self.configure(),
+                Action::Displays => self.display_settings(None),
                 Action::Pause => self.toggle_pause(),
                 Action::Theme => {
                     let id = self.themes.next_after(&self.active_theme.id).id.clone();
@@ -617,6 +695,14 @@ impl HogApp {
         }
         if self.kill.is_none() && ctx.input(|i| i.key_pressed(Key::F11)) {
             Self::toggle_fullscreen(ctx);
+            return;
+        }
+        if self.kill.is_none() && ctx.input(|i| i.key_pressed(Key::F3)) {
+            if let Some(editor) = &mut self.editor {
+                editor.displays(None);
+            } else {
+                self.display_settings(None);
+            }
             return;
         }
         if self.editor.is_some() {
@@ -913,6 +999,10 @@ impl HogApp {
                             self.dock=None;
                             self.sensors.open=false;
                         }
+                        if width>=1440. && self.kill.is_none() && self.editor.is_none() && ui.button("Displays")
+                            .on_hover_text("Monitor map and window placement (F3)").clicked() {
+                            self.display_settings(None);
+                        }
                         let button = if self.sensors.open { "Dashboard" } else { "Sensors" };
                         if self.kill.is_none() && self.editor.is_none() && ui.add(egui::Button::selectable(self.sensors.open, button))
                             .on_hover_text("Switch between processes and hardware sensors (S)").clicked() {
@@ -920,7 +1010,7 @@ impl HogApp {
                             self.sensors.toggle();
                         }
                         if self.kill.is_none() && ui.add(egui::Button::selectable(self.editor.is_some(),"Configure"))
-                            .on_hover_text("Choose tiles, name channels and check availability (F2)").clicked()
+                            .on_hover_text("Choose tiles and check availability (F2). Display map and window placement (F3).").clicked()
                             && self.editor.is_none() {
                             self.configure();
                         }

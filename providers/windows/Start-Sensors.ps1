@@ -1,11 +1,23 @@
 # Launch the optional local sensor build. This script is never started by the Rust apps.
 [CmdletBinding()]
 param(
+    [switch] $Dashboard,
     [switch] $Room,
-    [switch] $Fullscreen
+    [switch] $Fullscreen,
+    [switch] $NewWindow,
+    [ValidatePattern('^(auto|primary|secondary|largest|[1-9][0-9]{0,3})$')]
+    [string] $Monitor,
+    [ValidateSet('center', 'fill', 'left', 'right', 'top', 'bottom', 'fullscreen')]
+    [string] $Placement
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Dashboard -and $Room) {
+    throw 'Use either -Dashboard or -Room.'
+}
+if ($Fullscreen -and $Placement) {
+    throw 'Use either -Fullscreen or -Placement.'
+}
 $desktop = Join-Path $PSScriptRoot 'hogwatch.exe'
 $helper = Join-Path $PSScriptRoot 'sensor-helper\hogwatch-sensors.exe'
 foreach ($file in $desktop, $helper) {
@@ -35,7 +47,13 @@ if (-not $running) {
     }
 }
 
-$desktopArgs = @('--new-window')
+$desktopArgs = @()
+if ($NewWindow) { $desktopArgs += '--new-window' }
+if ($Dashboard) { $desktopArgs += '--dashboard' }
 if ($Room) { $desktopArgs += '--room' }
 if ($Fullscreen) { $desktopArgs += '--fullscreen' }
-Start-Process -FilePath $desktop -WorkingDirectory $PSScriptRoot -ArgumentList $desktopArgs
+if ($Monitor) { $desktopArgs += '--monitor', $Monitor.ToLowerInvariant() }
+if ($Placement) { $desktopArgs += '--placement', $Placement.ToLowerInvariant() }
+$launch = @{ FilePath = $desktop; WorkingDirectory = $PSScriptRoot }
+if ($desktopArgs.Count) { $launch.ArgumentList = $desktopArgs }
+Start-Process @launch

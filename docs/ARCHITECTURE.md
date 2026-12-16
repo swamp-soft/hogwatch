@@ -90,13 +90,23 @@ To add a provider, implement collection inside the platform module. Validate uni
 
 ## Shared dashboard and Situation Room
 
-`engine/src/dashboard.rs` stores visible tiles, room panels, startup choice, aliases, pins and RPM thresholds in a size-bounded JSON file. Both frontends apply settings explicitly. Monitor values and management unlock state never enter the file. Pins and thresholds include the provider ID and original name to avoid following a reused slot. Local warning thresholds inspect the last three samples and leave the provider's alarm flag intact.
+`engine/src/dashboard.rs` stores visible tiles, room panels, startup choice, aliases, pins and RPM thresholds in a size-bounded JSON file. Both frontends apply settings explicitly. An editor merges changed fields against the latest saved file before the atomic replacement. This preserves unrelated edits saved by a second open window. Monitor values and management unlock state never enter the file. Pins and thresholds include the provider ID and original name to avoid following a reused slot. Local warning thresholds inspect the last three samples and leave the provider's alarm flag intact.
 
 `app/src/ui/room/layout.rs` maps the usable rectangle in logical points to cards and panels. Narrow split windows use a lower band for cores and warnings. Very wide windows separate agent and application lists. Small windows use a scrollable stack. The panel matrix test checks all visibility combinations at supported display sizes.
 
 The room starts locked and has no direct termination path. A management selection freezes the process frame while choosing a PID. The existing planner and confirmation modal retain target identities, protection rules, cross-group warnings and descendant ordering. A reviewed group cannot be replaced by a new row after a sort.
 
 The sensor helper accepts no control messages. The desktop can hand off to fixed installed cooling applications after confirmation. Program paths come from OS installation directories. Fan Control configuration filenames must pass validation and remain present at confirmation time. The application is launched directly without a shell. A successful launch records a request only. The controller owns its settings and actual fan behavior.
+
+## Display inventory and placement
+
+`engine/src/displays/` is independent of the process and thermal samplers. A desktop launch probes once. While the map is open it refreshes on a worker with at most one outstanding query. The terminal refreshes on demand and the CLI uses an explicitly bounded stream.
+
+Windows combines GDI monitor rectangles and mode lists with active DisplayConfig paths. A thread-local per-monitor DPI context is restored after probing. Target color information falls back to the older advanced-color query when necessary. X11 uses RandR and the window manager's work area. Without a trustworthy desktop layout, the engine returns no placement. The DRM fallback never treats an advertised mode as active.
+
+The EDID parser checks the base block header and checksum. Model keys omit serial numbers and OS device paths. Panel type can come from an explicit display name, a verified model specification such as the [Samsung Odyssey G60SF](https://www.samsung.com/us/monitors/gaming/27-inch-odyssey-oled-g6-g60sf-qhd-500hz-gaming-monitor-sku-ls27fg602snxza/), or a local per-model override. Color depth and HDR support cannot establish panel type.
+
+`Inventory::plan` uses signed pixel coordinates and skips mirrored areas when choosing a secondary display. A saved model and display number can follow a unique match across renumbering. Identical models rely on the saved number. The desktop applies a plan once at launch or on explicit request. Windows uses the native handle of its own viewport. Dashboard and room launches have separate session-local mutexes. The terminal and JSON preview never move a window.
 
 ## Agent reports
 

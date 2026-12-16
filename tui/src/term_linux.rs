@@ -193,6 +193,7 @@ fn decode(bytes: &[u8]) -> Option<(usize, Option<Event>)> {
                 b"3~" => Key::Delete,
                 b"P" | b"11~" => Key::F(1),
                 b"Q" | b"12~" => Key::F(2),
+                b"R" | b"13~" => Key::F(3),
                 [b'<', body @ .., b'M'] => return Some((used, mouse(body))),
                 _ => return Some((used, None)),
             }

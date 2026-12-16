@@ -1,7 +1,7 @@
 [package]
 name = "hogwatch"
 build = "../packaging/windows/build.rs"
-description = "Native Windows desktop monitor showing which AI agents, tools, games, and stray processes are hogging your PC"
+description = "Native Windows and Linux desktop monitor showing which AI agents, tools, games, and stray processes are hogging your PC"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -17,16 +17,20 @@ find-msvc-tools = "0.1.17"
 [dependencies]
 hogwatch-core = { path = "../core" }
 hogwatch-engine = { path = "../engine" }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { version = "=0.33.3", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
 
 [target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6.2"
 eframe = { version = "=0.33.3", default-features = false, features = ["glow", "default_fonts"] }
 
 [target.'cfg(windows)'.dependencies.windows]
 version = "=0.62.2"
 features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_HiDpi",
     "Win32_Security",
     "Win32_System_Com",
     "Win32_System_Console",

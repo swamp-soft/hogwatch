@@ -858,6 +858,7 @@ dependencies = [
  "find-msvc-tools",
  "hogwatch-core",
  "hogwatch-engine",
+ "raw-window-handle",
  "windows",
 ]
 
@@ -874,6 +875,7 @@ dependencies = [
  "serde",
  "serde_json",
  "windows",
+ "x11rb",
 ]
 
 [[package]]
