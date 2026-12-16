@@ -101,6 +101,16 @@ fn responsive_agent_view_hides_private_fields_and_follows_selected_group() {
 }
 
 #[test]
+fn an_idle_host_reports_zero_without_a_negative_sign() {
+    let mut app = agent_screen();
+    Arc::make_mut(app.frame.as_mut().unwrap()).groups.clear();
+    let s = shot(&mut app, 132, 38);
+    assert!(s.contains("No agent groups detected"));
+    assert!(s.contains("All agents   0.00c"));
+    assert!(!s.contains("-0.00c"));
+}
+
+#[test]
 fn agent_view_isolates_keys_and_keeps_confirmations_legible() {
     let mut app = agent_screen();
     for key in [
@@ -132,7 +142,7 @@ fn agent_view_isolates_keys_and_keeps_confirmations_legible() {
     });
     let prompt = shot(&mut app, 40, 12);
     let compact: String = prompt.chars().filter(|c| !c.is_whitespace()).collect();
-    assert!(compact.contains(&format!("{}?YConfirm", "a".repeat(48))));
+    assert!(compact.contains(&format!("{}?[YDelete]", "a".repeat(48))));
     assert!(shot(&mut app, 35, 11).contains("Resize"));
     assert!(app.agents.as_ref().unwrap().draft.is_none());
     press(&mut app, Key::Char(' '));

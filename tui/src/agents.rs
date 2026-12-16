@@ -1,4 +1,8 @@
 //! Live coordination, isolated from the process tree's input and selections.
+#[path = "agents/editor.rs"]
+mod editor;
+use crate::term::Modifiers;
+use editor::Form;
 #[path = "agents/render.rs"]
 mod render;
 #[cfg(test)]
@@ -54,9 +58,19 @@ const PROFILES: [(&str, Demand); 5] = [
 
 #[derive(Debug)]
 enum Draft {
-    Add(String),
+    Form(Form),
     Cancel { task: String, id: u64 },
 }
+
+#[derive(Debug, Clone, Copy)]
+enum Hit {
+    Task(u64),
+    Agent(usize),
+    Press(Key),
+    Field(usize),
+}
+
+type Outcome = Result<(String, Option<u64>), String>;
 
 #[derive(Debug)]
 pub(super) struct Screen {
@@ -70,12 +84,14 @@ pub(super) struct Screen {
     by_memory: bool,
     profile: usize,
     draft: Option<Draft>,
-    pending: Option<Receiver<String>>,
+    pending: Option<Receiver<Outcome>>,
+    hits: Vec<(Rect, Hit)>,
     message: Option<(String, Instant)>,
 }
 
 impl Screen {
     pub(super) fn cancel_confirmation(&mut self) {
+        self.hits.clear();
         if matches!(self.draft, Some(Draft::Cancel { .. })) {
             self.draft = None;
         }
@@ -94,6 +110,7 @@ impl Screen {
             profile: 1,
             draft: None,
             pending: None,
+            hits: Vec::new(),
             message: None,
         };
         view.refresh();
@@ -126,12 +143,26 @@ impl Screen {
         if let Some(rx) = &self.pending {
             let result = match rx.try_recv() {
                 Ok(message) => Some(message),
-                Err(mpsc::TryRecvError::Disconnected) => Some("Queue worker stopped".into()),
+                Err(mpsc::TryRecvError::Disconnected) => Some(Err("Queue worker stopped".into())),
                 Err(mpsc::TryRecvError::Empty) => None,
             };
             if let Some(msg) = result {
                 self.pending = None;
-                self.note(msg);
+                match msg {
+                    Ok((text, selected)) => {
+                        self.draft = None;
+                        self.task = selected;
+                        self.note(text);
+                    }
+                    Err(text) => {
+                        if let Some(Draft::Form(form)) = &mut self.draft {
+                            form.error = Some(text);
+                        } else {
+                            self.draft = None;
+                            self.note(text);
+                        }
+                    }
+                }
                 self.refresh();
                 dirty = true;
             }
@@ -153,71 +184,94 @@ impl Screen {
 
     fn submit(&mut self, action: Action) {
         let (tx, rx) = mpsc::sync_channel(1);
-        let success = if matches!(action, Action::Add { .. }) {
-            "Queued"
-        } else {
-            "Canceled"
+        let (success, keep) = match action {
+            Action::Add { .. } => ("Queued", true),
+            Action::Edit { .. } => ("Saved", true),
+            Action::Cancel { .. } => ("Deleted", false),
+            _ => return,
         };
         let job = std::thread::Builder::new()
             .name("queue-edit".into())
             .spawn(move || {
                 let answer = match Store::local().and_then(|store| store.change(action, None)) {
-                    Ok(Ok(j)) => format!("{success}   {}", j.task),
-                    Ok(Err(reason)) => format!("Unchanged   {}", reason.reason().replace('_', " ")),
-                    Err(_) => "Queue write failed. Check storage and permissions.".into(),
+                    Ok(Ok(j)) => Ok((format!("{success}   {}", j.task), keep.then_some(j.id))),
+                    Ok(Err(queue::Rejection::Duplicate)) => Err("Task ID already in use".into()),
+                    Ok(Err(queue::Rejection::Conflict | queue::Rejection::Missing)) => {
+                        Err("Task changed. Reopen it to retry.".into())
+                    }
+                    Ok(Err(reason)) => {
+                        Err(format!("Unchanged   {}", reason.reason().replace('_', " ")))
+                    }
+                    Err(_) => Err("Queue write failed. Check permissions.".into()),
                 };
                 let _ = tx.send(answer);
             });
         if job.is_ok() {
             self.pending = Some(rx);
+        } else if let Some(Draft::Form(form)) = &mut self.draft {
+            form.error = Some("Queue worker unavailable".into());
         } else {
+            self.draft = None;
             self.note("Queue worker unavailable");
         }
     }
 
-    fn edit_key(&mut self, key: Key) {
-        let Some(draft) = self.draft.as_mut() else {
-            return;
-        };
+    fn edit_key(&mut self, key: Key, mods: Modifiers) {
         if matches!(key, Key::Esc | Key::F(5)) {
             self.draft = None;
             return;
         }
-        match draft {
-            Draft::Add(name) => match key {
-                Key::Char(ch)
-                    if name.len() < 48
-                        && (ch.is_ascii_alphanumeric()
-                            || (!name.is_empty() && "._-".contains(ch))) =>
-                {
-                    name.push(ch)
+        match &mut self.draft {
+            Some(Draft::Form(form)) => {
+                if let Some(action) = form.input(key, mods) {
+                    self.submit(action);
                 }
-                Key::Backspace => {
-                    name.pop();
-                }
-                Key::Enter if queue::valid_id(name) => {
-                    let task = name.clone();
-                    self.draft = None;
-                    self.submit(Action::Add {
-                        task,
-                        demand: PROFILES[self.profile].1,
-                    });
-                }
-                _ => {}
-            },
-            Draft::Cancel { task, id } => match key {
+            }
+            Some(Draft::Cancel { task, id }) => match key {
                 Key::Char('y' | 'Y') => {
                     let action = Action::Cancel {
                         task: task.clone(),
                         id: Some(*id),
                     };
-                    self.draft = None;
                     self.submit(action);
                 }
                 Key::Char('n' | 'N') => self.draft = None,
                 _ => {}
             },
+            None => {}
         }
+    }
+
+    fn change_selected(&mut self, delete: bool) {
+        let Some(snapshot) = &self.data else {
+            self.note("Queue unavailable. Check permissions.");
+            return;
+        };
+        let jobs = snapshot.queue.jobs();
+        // Never infer a destructive selection from another pane.
+        if !self.task_focus && jobs.len() > 1 {
+            self.task_focus = true;
+            self.note("Select a task, then Enter or Delete");
+            return;
+        }
+        let Some(job) = jobs.get(self.index()) else {
+            self.note("No tasks. Press a to add one.");
+            return;
+        };
+        self.task_focus = true;
+        if job.lease.is_some() {
+            self.note("Claimed. The worker must release it.");
+            return;
+        }
+        self.message = None;
+        self.draft = Some(if delete {
+            Draft::Cancel {
+                task: job.task.clone(),
+                id: job.id,
+            }
+        } else {
+            Draft::Form(Form::new(Some(job), job.demand))
+        });
     }
 
     fn move_cursor(&mut self, key: Key) {
@@ -252,15 +306,15 @@ impl TuiApp {
         self.agents = Some(Screen::new());
     }
 
-    pub(super) fn agent_key(&mut self, key: Key) {
+    pub(super) fn agent_key(&mut self, key: Key, mods: Modifiers) {
         let Some(view) = &mut self.agents else {
             return;
         };
-        if view.draft.is_some() {
-            view.edit_key(key);
+        if view.pending.is_some() {
             return;
         }
-        if view.pending.is_some() {
+        if view.draft.is_some() {
+            view.edit_key(key, mods);
             return;
         }
         match key {
@@ -284,40 +338,78 @@ impl TuiApp {
                 };
                 view.profile = (view.profile + dir) % PROFILES.len();
             }
-            Key::Char('a' | 'd') if self.paused => view.note("Resume before editing the queue"),
+            Key::Char('a' | 'd' | 'e') | Key::Enter | Key::F(2) | Key::Delete if self.paused => {
+                view.note("Resume before editing the queue")
+            }
             Key::Char('a') if view.data.is_some() => {
                 view.task_focus = true;
-                view.draft = Some(Draft::Add(String::new()));
+                view.message = None;
+                view.draft = Some(Draft::Form(Form::new(None, PROFILES[view.profile].1)));
             }
-            Key::Char('d') if view.task_focus => {
-                if let Some(job) = view
-                    .data
-                    .as_ref()
-                    .and_then(|s| s.queue.jobs().get(view.index()))
-                {
-                    if job.lease.is_none() {
-                        view.draft = Some(Draft::Cancel {
-                            task: job.task.clone(),
-                            id: job.id,
-                        });
-                    } else {
-                        view.note("Claimed task. The worker can finish or release it.");
-                    }
-                }
-            }
+            Key::Char('a') => view.note("Queue unavailable. Check permissions."),
+            Key::Char('e') | Key::F(2) | Key::Enter => view.change_selected(false),
+            Key::Char('d') | Key::Delete => view.change_selected(true),
             _ => view.move_cursor(key),
         }
     }
 
-    pub(super) fn agent_mouse(&mut self, kind: MouseKind) {
-        if let Some(view) = &mut self.agents
-            && view.draft.is_none()
-        {
-            match kind {
-                MouseKind::WheelUp => view.move_cursor(Key::Up),
-                MouseKind::WheelDown => view.move_cursor(Key::Down),
-                _ => {}
+    pub(super) fn agent_mouse(&mut self, x: u16, y: u16, kind: MouseKind) {
+        let Some(view) = &mut self.agents else { return };
+        if view.pending.is_some() {
+            return;
+        }
+        let hit = view
+            .hits
+            .iter()
+            .rev()
+            .find(|(r, _)| r.contains(x, y))
+            .map(|(_, h)| *h);
+        match kind {
+            MouseKind::WheelUp | MouseKind::WheelDown if view.draft.is_none() => {
+                if matches!(hit, Some(Hit::Task(_))) {
+                    view.task_focus = true;
+                }
+                if matches!(hit, Some(Hit::Agent(_))) {
+                    view.task_focus = false;
+                }
+                view.move_cursor(if kind == MouseKind::WheelUp {
+                    Key::Up
+                } else {
+                    Key::Down
+                });
             }
+            MouseKind::LeftClick | MouseKind::DoubleClick => match hit {
+                Some(Hit::Field(i)) => {
+                    if let Some(Draft::Form(f)) = &mut view.draft {
+                        f.select(i);
+                    }
+                }
+                Some(Hit::Task(id)) => {
+                    if view
+                        .data
+                        .as_ref()
+                        .is_some_and(|s| s.queue.jobs().iter().any(|j| j.id == id))
+                    {
+                        view.task = Some(id);
+                        view.task_focus = true;
+                        view.message = None;
+                        if kind == MouseKind::DoubleClick {
+                            self.agent_key(Key::Enter, Modifiers::default());
+                        }
+                    }
+                }
+                Some(Hit::Agent(i)) => {
+                    view.task_focus = false;
+                    view.agent = i;
+                    view.anchor = None;
+                    view.remember_selection = true;
+                }
+                Some(Hit::Press(key)) if kind == MouseKind::LeftClick => {
+                    self.agent_key(key, Modifiers::default())
+                }
+                _ => {}
+            },
+            _ => {}
         }
     }
 }

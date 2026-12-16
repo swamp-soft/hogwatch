@@ -270,8 +270,9 @@ Run `hogwatch-tui --agent-view` or press **F5**. The left pane ranks detected ag
 | **↑/↓**, **PgUp/PgDn**, **Home/End** | Select a row. A manual agent selection follows its ID across rank changes. **Home** follows the top group again. |
 | **c**, **m** | Rank by CPU cores or working memory. |
 | **[** and **]** | Preview a different budget per task. The choice applies to the next task you add. |
-| **a**, **Enter** | Add a short task ID with that budget. Use **Esc** to discard the draft. |
-| **d**, **Y** | Cancel a selected waiting task after review. A worker must release or finish a claimed task. |
+| **a** | Add a task. Use **Tab** or **↑/↓** to change ID, CPU cores, RAM and VRAM. |
+| **Enter**, **e** or **F2** | Edit a selected waiting task. Type to replace a field or use **←/→** to position the cursor. **Enter** saves and **Esc** discards the draft. |
+| **Delete** or **d**, then **Y** | Delete the selected waiting task after review. A worker must release or finish a claimed task. |
 | **F4**, **Space**, **Esc**, **q** | Inspect sensors, pause the view, go back or quit. Pausing does not stop a lease clock. |
 
 | Preset | Logical cores | RAM (MiB) | Dedicated VRAM (MiB) |
@@ -299,10 +300,13 @@ Both executables accept `--queue` as the first argument. Status returns `hogwatc
 hogwatch-tui --queue renew TASK --lease N --progress 50
 hogwatch-tui --queue finish TASK --lease N
 hogwatch-tui --queue release TASK --lease N
-hogwatch-tui --queue cancel TASK --id ID
+hogwatch-tui --queue edit TASK --id ID --name build-b --cores 0.5
+hogwatch-tui --queue delete TASK --id ID
 ```
 
-Replace `TASK`, `N` and `ID` with the task ID, lease number and pending row’s numeric `id` respectively. Renew before expiry. Leases default to 300 seconds and accept `--ttl 10` through `--ttl 86400` on claim or renewal. Progress is optional and cannot decrease. Finish removes the task. Release or expiry returns it to the tail. Expiry cannot stop the old worker, so make retries safe and stop work if renewal fails. Cancel only removes waiting tasks. Pass `--id` to protect against a stale selection.
+Replace `TASK`, `N` and `ID` with the task ID, lease number and pending row’s numeric `id` respectively. Renew before expiry. Leases default to 300 seconds and accept `--ttl 10` through `--ttl 86400` on claim or renewal. Progress is optional and cannot decrease. Finish removes the task. Release or expiry returns it to the tail. Expiry cannot stop the old worker, so make retries safe and stop work if renewal fails.
+
+Only waiting tasks accept `edit` and `delete` (also called `cancel`). Supply `--id` to reject stale selections. Edits preserve queue position and omitted fields. A change returns a fresh numeric `id`. Use that new value for the next edit or delete.
 
 Queue exit codes are **0** success, **1** storage or sampling error, **2** invalid arguments or progress, **3** busy or empty, **4** missing or stale capacity, and **5** conflict, missing task or full queue. The queue stores IDs, estimates and claims in `queue-v1.json` beside the settings file. Only trusted local participants should share it. Status, F5 and terminal captures can include task and worker IDs. Use `--agents --with-queue` for a summary without those IDs.
 

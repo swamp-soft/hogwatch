@@ -10,11 +10,12 @@ pub const HELP: &str = "\
 Cooperative local queue. Hogwatch never executes a task.
   --queue status [cost] [--jsonl N] [--interval S]   Estimates and current tasks
   --queue add TASK [cost]                           Enqueue a short task ID
+  --queue edit TASK [--id N] [--name NEW] [cost]    Change a waiting task in place
   --queue claim [TASK] --worker ID [--ttl SECS]     Claim if capacity permits
   --queue renew TASK --lease N [--progress 0..100] [--ttl SECS]
   --queue release TASK --lease N                    Return the task to the tail
   --queue finish TASK --lease N                     Remove completed work
-  --queue cancel TASK [--id N]                      Remove pending work only
+  --queue cancel TASK [--id N]                      Remove pending work only (alias: delete)
 Costs: --cores 1 --memory-mib 1024 --vram-mib 0 (defaults, up to 3 decimal places for cores).
 Task and worker IDs: 1..48 ASCII letters, digits, dots, dashes or underscores.
 Start with a letter or digit. Use opaque IDs. Avoid personal data.
@@ -34,25 +35,6 @@ enum Request {
 
 const USAGE: &str = "Invalid queue arguments. See --queue --help.";
 
-fn millicores(s: &str) -> Option<u32> {
-    let (whole, fraction) = match s.split_once('.') {
-        Some((a, b)) if (1..=3).contains(&b.len()) => (a, b),
-        Some(_) => return None,
-        None => (s, ""),
-    };
-    if whole.is_empty()
-        || !whole
-            .bytes()
-            .chain(fraction.bytes())
-            .all(|b| b.is_ascii_digit())
-    {
-        return None;
-    }
-    let scaled = whole.parse::<u32>().ok()?.checked_mul(1000)?;
-    let frac: u32 = format!("{fraction:0<3}").parse().ok()?;
-    scaled.checked_add(frac)
-}
-
 fn parse(args: &[String]) -> Option<Request> {
     let mut it = args.iter().map(String::as_str).peekable();
     if it.next()? != "--queue" {
@@ -69,21 +51,19 @@ fn parse(args: &[String]) -> Option<Request> {
             return None;
         }
     }
-    let mut cost = Demand::default();
-    if matches!(cmd, "add" | "status") {
+    let mut update = DemandUpdate::default();
+    if matches!(cmd, "add" | "status" | "edit") {
         if let Some(s) = flags.remove("--cores") {
-            cost.millicores = millicores(s)?;
+            update.millicores = Some(capacity::parse_cores(s)?);
         }
         if let Some(s) = flags.remove("--memory-mib") {
-            cost.memory_mib = s.parse().ok()?;
+            update.memory_mib = Some(s.parse().ok()?);
         }
         if let Some(s) = flags.remove("--vram-mib") {
-            cost.vram_mib = s.parse().ok()?;
-        }
-        if !cost.valid() {
-            return None;
+            update.vram_mib = Some(s.parse().ok()?);
         }
     }
+    let cost = update.apply(Demand::default())?;
     let mut ttl = None;
     if matches!(cmd, "claim" | "renew")
         && let Some(s) = flags.remove("--ttl")
@@ -148,16 +128,29 @@ fn parse(args: &[String]) -> Option<Request> {
                 _ => Action::Finish { task, lease },
             })
         }
-        "cancel" => {
+        "cancel" | "delete" | "edit" => {
             let id = if let Some(s) = flags.remove("--id") {
                 Some(number(s)?)
             } else {
                 None
             };
-            Request::Change(Action::Cancel {
-                task: task?.into(),
-                id,
-            })
+            let task = task?.into();
+            if cmd == "edit" {
+                let name = flags.remove("--name");
+                if name.is_some_and(|s| !valid_id(s))
+                    || (name.is_none() && update == DemandUpdate::default())
+                {
+                    return None;
+                }
+                Request::Change(Action::Edit {
+                    task,
+                    id,
+                    name: name.map(str::to_owned),
+                    cost: update,
+                })
+            } else {
+                Request::Change(Action::Cancel { task, id })
+            }
         }
         _ => return None,
     };
@@ -291,8 +284,8 @@ mod tests {
     }
     #[test]
     fn rejects_mixed_operations_ambiguous_costs_and_payloads() {
-        assert_eq!(millicores("1.01"), Some(1010));
-        assert_eq!(millicores("0.125"), Some(125));
+        assert_eq!(capacity::parse_cores("1.01"), Some(1010));
+        assert_eq!(capacity::parse_cores("0.125"), Some(125));
         for cmd in [
             "status",
             "status --jsonl 3 --cores 1.5",
@@ -303,6 +296,9 @@ mod tests {
             "release build --lease 2",
             "finish build --lease 2",
             "cancel lint --id 1",
+            "delete lint",
+            "edit lint --name vet --id 1",
+            "edit lint --cores 0.25 --vram-mib 0",
         ] {
             assert!(valid(cmd), "{cmd}");
         }
@@ -326,6 +322,10 @@ mod tests {
             "release x --lease 0",
             "status --top 1",
             "cancel x --lease 1",
+            "edit x",
+            "edit x --name ../bad",
+            "edit x --memory-mib 0",
+            "edit x --id 2",
             "finish y --lease 1 --ttl 20",
         ] {
             assert!(!valid(cmd), "{cmd}");

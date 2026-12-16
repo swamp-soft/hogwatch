@@ -398,7 +398,7 @@ impl TuiApp {
             return;
         }
         if self.agents.is_some() {
-            self.agent_key(key);
+            self.agent_key(key, mods);
             return;
         }
         if self.editor.is_some() {
@@ -556,7 +556,7 @@ impl TuiApp {
             return;
         }
         if self.agents.is_some() {
-            self.agent_mouse(kind);
+            self.agent_mouse(x, y, kind);
             return;
         }
         if self.screens.is_some() {

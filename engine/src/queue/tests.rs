@@ -81,6 +81,56 @@ fn slots_count_real_load_headroom_and_other_claims() {
 }
 
 #[test]
+fn editing_waiting_work_preserves_order_and_invalidates_stale_selection() {
+    let mut q = Queue::default();
+    let first = q.apply(add("first"), 10, None).unwrap();
+    q.apply(add("other"), 11, None).unwrap();
+    let edit = |id, name: &str| Action::Edit {
+        task: "first".into(),
+        id: Some(id),
+        name: Some(name.into()),
+        cost: DemandUpdate {
+            millicores: Some(750),
+            ..Default::default()
+        },
+    };
+    assert_eq!(
+        q.apply(edit(first.id, "other"), 12, None).unwrap_err(),
+        Rejection::Duplicate
+    );
+    let modified = q.apply(edit(first.id, "first"), 13, None).unwrap();
+    assert_eq!(
+        modified.demand,
+        Demand::from_fields("0.75", "1024", "0").unwrap()
+    );
+    assert_ne!(modified.id, first.id);
+    for stale in [
+        edit(first.id, "stale"),
+        Action::Cancel {
+            task: "first".into(),
+            id: Some(first.id),
+        },
+    ] {
+        assert_eq!(q.apply(stale, 14, None).unwrap_err(), Rejection::Conflict);
+    }
+    let renamed = q.apply(edit(modified.id, "renamed"), 15, None).unwrap();
+    assert_eq!(q.jobs()[0].task, "renamed");
+    assert_eq!(q.jobs()[1].task, "other");
+    assert_eq!(
+        q.apply(claim(None), 16, Some(&machine())).unwrap().task,
+        "renamed"
+    );
+    let claimed = Action::Edit {
+        task: "renamed".into(),
+        id: Some(renamed.id),
+        name: Some("unavailable".into()),
+        cost: Default::default(),
+    };
+    assert_eq!(q.apply(claimed, 17, None).unwrap_err(), Rejection::Conflict);
+    assert!(q.valid());
+}
+
+#[test]
 fn coordination_summary_and_status_do_not_expose_lease_receipts() {
     let mut q = Queue::default();
     let f = machine();

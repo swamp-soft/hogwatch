@@ -24,11 +24,80 @@ impl Default for Demand {
     }
 }
 
+pub(super) fn parse_cores(s: &str) -> Option<u32> {
+    let (whole, fraction) = match s.split_once('.') {
+        Some((a, b)) if (1..=3).contains(&b.len()) => (a, b),
+        Some(_) => return None,
+        None => (s, ""),
+    };
+    if whole.is_empty()
+        || !whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let scaled = whole.parse::<u32>().ok()?.checked_mul(1000)?;
+    let frac: u32 = format!("{fraction:0<3}").parse().ok()?;
+    scaled
+        .checked_add(frac)
+        .filter(|n| (1..=1_024_000).contains(n))
+}
+
 impl Demand {
     pub(super) fn valid(self) -> bool {
         (1..=1_024_000).contains(&self.millicores)
             && (1..=16_777_216).contains(&self.memory_mib)
             && self.vram_mib <= 16_777_216
+    }
+
+    pub fn from_fields(cores: &str, memory: &str, vram: &str) -> Result<Self, &'static str> {
+        let millicores = parse_cores(cores).ok_or("Cores must be 0.001 to 1024")?;
+        let memory_mib = memory
+            .parse()
+            .ok()
+            .filter(|n| (1..=16_777_216).contains(n))
+            .ok_or("RAM must be 1 to 16777216 MiB")?;
+        let vram_mib = vram
+            .parse()
+            .ok()
+            .filter(|n: &u32| *n <= 16_777_216)
+            .ok_or("VRAM must be 0 to 16777216 MiB")?;
+        Ok(Self {
+            millicores,
+            memory_mib,
+            vram_mib,
+        })
+    }
+}
+
+/// Omitted fields retain their current values inside the writer lock.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DemandUpdate {
+    pub millicores: Option<u32>,
+    pub memory_mib: Option<u32>,
+    pub vram_mib: Option<u32>,
+}
+
+impl From<Demand> for DemandUpdate {
+    fn from(d: Demand) -> Self {
+        Self {
+            millicores: Some(d.millicores),
+            memory_mib: Some(d.memory_mib),
+            vram_mib: Some(d.vram_mib),
+        }
+    }
+}
+
+impl DemandUpdate {
+    pub(super) fn apply(self, current: Demand) -> Option<Demand> {
+        let d = Demand {
+            millicores: self.millicores.unwrap_or(current.millicores),
+            memory_mib: self.memory_mib.unwrap_or(current.memory_mib),
+            vram_mib: self.vram_mib.unwrap_or(current.vram_mib),
+        };
+        d.valid().then_some(d)
     }
 }
 

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub use capacity::{Available, Capacity, Demand, Estimate};
+pub use capacity::{Available, Capacity, Demand, DemandUpdate, Estimate};
 pub use cli::{HELP, run};
 pub use store::{Snapshot, Store};
 
@@ -61,6 +61,12 @@ pub enum Action {
     Add {
         task: String,
         demand: Demand,
+    },
+    Edit {
+        task: String,
+        id: Option<u64>,
+        name: Option<String>,
+        cost: DemandUpdate,
     },
     Claim {
         task: Option<String>,
@@ -235,6 +241,14 @@ impl Queue {
         }
     }
 
+    fn waiting(&self, task: &str, id: Option<u64>) -> Result<usize, Rejection> {
+        let i = self.find(task)?;
+        if self.jobs[i].lease.is_some() || id.is_some_and(|n| self.jobs[i].id != n) {
+            return Err(Rejection::Conflict);
+        }
+        Ok(i)
+    }
+
     /// Unnamed claims select the first waiting task that fits. Explicit
     /// claims are for cooperating workers assigned a specific task.
     fn candidate(&self, task: Option<&str>, cap: &Capacity) -> Result<usize, Rejection> {
@@ -285,6 +299,37 @@ impl Queue {
                 self.jobs.push(job.clone());
                 Ok(job)
             }
+            Action::Edit {
+                task,
+                id,
+                name,
+                cost,
+            } => {
+                let i = self.waiting(&task, id)?;
+                if name.is_none() && cost == DemandUpdate::default() {
+                    return Err(Rejection::Invalid);
+                }
+                let name = name.unwrap_or_else(|| task.clone());
+                let demand = cost.apply(self.jobs[i].demand).ok_or(Rejection::Invalid)?;
+                if !valid_id(&name) {
+                    return Err(Rejection::Invalid);
+                }
+                if name != task && self.find(&name).is_ok() {
+                    return Err(Rejection::Duplicate);
+                }
+                if name != task || demand != self.jobs[i].demand {
+                    // Preserve queue position. A new revision invalidates any
+                    // edit or cancel dialog opened before this change.
+                    let revision = self.sequence()?;
+                    self.jobs[i] = Job {
+                        task: name,
+                        id: revision,
+                        demand,
+                        lease: None,
+                    };
+                }
+                Ok(self.jobs[i].clone())
+            }
             Action::Claim { task, worker, ttl } => {
                 if !valid_id(&worker) || !valid_ttl(ttl) {
                     return Err(Rejection::Invalid);
@@ -325,10 +370,7 @@ impl Queue {
                 Ok(self.jobs.remove(i))
             }
             Action::Cancel { task, id } => {
-                let i = self.find(&task)?;
-                if self.jobs[i].lease.is_some() || id.is_some_and(|n| self.jobs[i].id != n) {
-                    return Err(Rejection::Conflict);
-                }
+                let i = self.waiting(&task, id)?;
                 Ok(self.jobs.remove(i))
             }
         }

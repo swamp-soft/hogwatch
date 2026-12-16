@@ -5,6 +5,7 @@ All notable changes to `hogwatch` are documented in this file.
 ## [0.3.0] - Unreleased
 
 ### Dashboards and automation
+- Added a keyboard and mouse task editor for **F5**, including custom resource budgets, confirmed deletion and protection against editing a task that another worker has claimed. Both executables support `--queue edit` and `--queue delete`.
 - Added the **F5** terminal agent workspace, per-task CPU, RAM and VRAM estimates, and a cooperative `--queue` CLI with expiring claims. `--agents --with-queue` includes aggregate counts and estimated Standard slots.
 - Added a desktop display map and terminal snapshot on **F3**, along with `--displays` JSON and JSONL. Current refresh, driver modes, color and panel provenance are shown where available.
 - Added per-view monitor and placement rules. Windows reuses a dashboard and a Situation Room independently, including when launched through the optional sensor script.

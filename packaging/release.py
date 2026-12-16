@@ -179,7 +179,15 @@ def verify_queue(release):
         agent = invoke(1, "--agents", "--with-queue", "--top", "1", "--no-sensors")
         if agent["queue"]["waiting"] != 1 or "test-budget" in json.dumps(agent):
             raise ValueError("Agent report must only include aggregate queue data")
-        invoke(1, "--queue", "cancel", "test-budget", "--id", str(job["id"]))
+        edited = invoke(1, "--queue", "edit", "test-budget", "--id", str(job["id"]),
+                        "--name", "revised", "--cores", "0.25")
+        stale = invoke(0, "--queue", "cancel", "revised", "--id", str(job["id"]), expected=5)
+        row = invoke(0, "--queue", "status")["tasks"][0]
+        if (row["task"] != "revised" or row["id"] != edited["id"] or row["id"] == job["id"]
+                or row["demand"]["millicores"] != 250 or row["demand"]["memory_mib"] != 256
+                or stale["reason"] != "claim_or_task_changed"):
+            raise ValueError("Unsafe or incomplete task edit")
+        invoke(1, "--queue", "delete", "revised", "--id", str(edited["id"]))
         if invoke(0, "--queue", "status")["tasks"]:
             raise ValueError("Canceled task is still pending")
 

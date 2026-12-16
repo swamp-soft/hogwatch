@@ -12,7 +12,7 @@ fn metric(v: Option<u64>, unit: &str) -> String {
     v.map_or_else(|| "n/a".to_string(), |n| format!("{n} {unit}"))
 }
 
-fn cpu(milli: u64) -> String {
+pub(super) fn cpu(milli: u64) -> String {
     format!("{:.3}", milli as f64 / 1000.)
         .trim_end_matches('0')
         .trim_end_matches('.')
@@ -72,6 +72,11 @@ impl Screen {
         monitor: &Monitor,
         paused: bool,
     ) {
+        self.hits.clear();
+        if let Some(Draft::Form(form)) = &self.draft {
+            form.draw(c, r, t, &mut self.hits, self.pending.is_some());
+            return;
+        }
         let (x, y, w, h) = (r.x + 1, r.y, r.w - 2, r.h);
         let text = Style::new(t.text, t.bg);
         let muted = Style::new(t.text2, t.bg);
@@ -167,7 +172,8 @@ impl Screen {
             };
             c.text_elided(x, y + 1, w, &label, style);
             if w >= 112 {
-                let used: f32 = groups.iter().map(|g| g.cpu).sum();
+                // The floating-point Sum identity is -0.0 on an empty host.
+                let used = groups.iter().fold(0.0_f32, |total, g| total + g.cpu);
                 let memory: u64 = groups.iter().map(|g| g.mem).sum();
                 let totals = format!("All agents   {used:.2}c   {}", fmt::bytes(memory));
                 c.text_right(x + w, y + 1, 46, &totals, text);
@@ -238,18 +244,24 @@ impl Screen {
 
         // Use a dedicated two-line prompt at all widths. Even a 48-character
         // ID is visible in full at 40x12 before a cancellation is accepted.
-        if let Some(draft) = &self.draft {
-            let (prompt, keys) = match draft {
-                Draft::Add(id) => (format!("Task ID   {id}_"), "Enter Queue task   Esc Cancel"),
-                Draft::Cancel { task, .. } => (
-                    format!("Cancel pending task {task}?"),
-                    "Y Confirm   Esc Keep task",
-                ),
-            };
+        if let Some(Draft::Cancel { task, .. }) = &self.draft {
+            self.hits.clear();
+            let prompt = format!("Delete waiting task {task}?");
             let line = r.bottom() - 3;
             c.fill_rect(Rect::new(x, line, w, 2), ' ', text);
             super::super::draw_wrapped(c, Rect::new(x, line, w, 2), &prompt, warning);
-            c.text_elided(x, line + 2, w, keys, focus);
+            if self.pending.is_some() {
+                c.text_elided(x, line + 2, w, "Deleting…", focus);
+            } else {
+                buttons(
+                    c,
+                    &mut self.hits,
+                    x,
+                    line + 2,
+                    focus,
+                    &[("Y Delete", Key::Char('y')), ("Esc Keep task", Key::Esc)],
+                );
+            }
             return;
         }
         let note = if self.pending.is_some() {
@@ -290,8 +302,10 @@ impl Screen {
         c.text_elided(x, footer, w, &note, text);
         if !mini {
             let tip = match (self.task_focus, w >= 70) {
-                (true, true) => "d Cancel pending   ·   Workers use --queue claim, renew, finish",
-                (true, false) => "d Cancel pending   ·   --queue claim, renew, finish",
+                (true, true) => {
+                    "Enter Edit task   Delete Remove task    ·    Workers use --queue claim"
+                }
+                (true, false) => "Enter Edit task   Delete Remove task",
                 (false, true) => {
                     "c CPU   m Memory   ·   F4 Sensor setup   ·   Space Pause   ·   q Quit"
                 }
@@ -300,15 +314,17 @@ impl Screen {
             c.text_elided(x, footer + 1, w, tip, muted);
         }
         let hints = match w {
-            0..=52 => "Tab Pane [] Cost a Add d Cancel q Quit",
-            _ if mini => "Tab Pane  [] Cost  a Add  d Cancel  Esc Back  q Quit",
+            0..=52 if self.task_focus => "Tab Pane  Enter Edit  Del Remove  Esc",
+            0..=52 => "Tab Tasks  [] Cost  a Add  Esc  q Quit",
+            _ if mini && self.task_focus => "Tab Agents  Enter Edit  Del Remove  Esc Back  q Quit",
+            _ if mini => "Tab Tasks  [] Cost  a Add  Esc Back  q Quit",
             53..=69 => "Tab Pane  ↑↓ Move  [] Cost  a Add  Esc Back  q Quit",
             _ => "Tab Agents / Tasks   ↑↓ Select   [ ] Slot size   a Add task   Esc Back",
         };
         c.text_elided(x, r.bottom() - 1, w, hints, focus);
     }
 
-    fn groups(&self, c: &mut Canvas, r: Rect, t: &Theme, f: &Frame, groups: &[&Group]) {
+    fn groups(&mut self, c: &mut Canvas, r: Rect, t: &Theme, f: &Frame, groups: &[&Group]) {
         let sort = if self.by_memory { "RAM" } else { "CPU" };
         let visible = usize::from(r.h - 2);
         let start = self.agent.saturating_sub(visible - 1);
@@ -347,6 +363,7 @@ impl Screen {
         }
         for (i, g) in groups.iter().enumerate().skip(start).take(visible) {
             let y = r.y + 2 + (i - start) as u16;
+            self.hits.push((Rect::new(r.x, y, r.w, 1), Hit::Agent(i)));
             let current = i == self.agent && !self.task_focus;
             let bg = row(c, r, t, y, current, i);
             let who = g.agent.map_or("Agent", agent_name);
@@ -396,7 +413,7 @@ impl Screen {
         }
     }
 
-    fn tasks(&self, c: &mut Canvas, r: Rect, t: &Theme, capacity: Option<&Capacity>) {
+    fn tasks(&mut self, c: &mut Canvas, r: Rect, t: &Theme, capacity: Option<&Capacity>) {
         let Some(s) = &self.data else {
             heading(c, r, t, self.task_focus, "Queue unavailable");
             return;
@@ -407,12 +424,35 @@ impl Screen {
         let current = self.index();
         let start = current.saturating_sub(visible - 1);
         let range = range_label(start, visible, jobs.len());
-        heading(
+        let title = if r.w >= 70 {
+            format!("Tasks  {range}  ·  {active} claimed")
+        } else {
+            format!("Tasks  {}", jobs.len())
+        };
+        heading(c, r, t, self.task_focus, &title);
+        let controls: &[(&str, Key)] = if jobs.is_empty() {
+            &[("a Add", Key::Char('a'))]
+        } else if r.w >= 50 {
+            &[
+                ("a Add", Key::Char('a')),
+                ("e Edit", Key::Char('e')),
+                ("Del Delete", Key::Delete),
+            ]
+        } else {
+            &[
+                ("Add", Key::Char('a')),
+                ("Edit", Key::Char('e')),
+                ("Delete", Key::Delete),
+            ]
+        };
+        let length: u16 = controls.iter().map(|(s, _)| s.len() as u16 + 3).sum();
+        buttons(
             c,
-            r,
-            t,
-            self.task_focus,
-            &format!("Tasks  {range}  ·  {active} claimed"),
+            &mut self.hits,
+            r.right() - length,
+            r.y,
+            Style::new(t.cpu, t.card).bold(),
+            controls,
         );
         let dim = Style::new(t.text2, t.bg);
         if jobs.is_empty() {
@@ -432,6 +472,8 @@ impl Screen {
         }
         for (i, job) in jobs.iter().enumerate().skip(start).take(visible) {
             let y = r.y + 2 + (i - start) as u16;
+            self.hits
+                .push((Rect::new(r.x, y, r.w, 1), Hit::Task(job.id)));
             let bg = row(c, r, t, y, self.task_focus && i == current, i);
             let normal = Style::new(t.text, bg);
             c.text_elided(x, y, state - x - 1, &job.task, normal.bold());
@@ -458,6 +500,22 @@ impl Screen {
                 }
             }
         }
+    }
+}
+
+pub(super) fn buttons(
+    c: &mut Canvas,
+    hits: &mut Vec<(Rect, Hit)>,
+    mut x: u16,
+    y: u16,
+    style: Style,
+    items: &[(&str, Key)],
+) {
+    for &(label, key) in items {
+        let w = label.len() as u16 + 2;
+        c.text_elided(x, y, w, &format!("[{label}]"), style);
+        hits.push((Rect::new(x, y, w, 1), Hit::Press(key)));
+        x += w + 1;
     }
 }
 
