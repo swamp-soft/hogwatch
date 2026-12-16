@@ -153,6 +153,17 @@ pub struct Group {
     pub worst: Option<Severity>,
 }
 
+impl Group {
+    /// Only app and background groups use this field for a worker image.
+    /// Agent subtitles can contain private session or directory metadata.
+    pub fn hosted_program(&self) -> Option<&str> {
+        (matches!(self.kind, OwnerKind::App | OwnerKind::Background)
+            && self.agent.is_none()
+            && !self.subtitle.is_empty())
+        .then_some(&self.subtitle)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Alert {
     pub severity: Severity,

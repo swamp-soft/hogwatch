@@ -1,4 +1,4 @@
-# hogwatch
+# <img src="assets/hogwatch.png" width="44" height="44" alt=""> hogwatch
 
 **Find the process, tool, or AI session using your resources.** Hogwatch groups a live process tree by owner and shows CPU, memory, threads, I/O, and warning signs in a native desktop window or a TrueColor terminal.
 
@@ -62,6 +62,8 @@ hogwatch --room --monitor secondary --placement left
 ```
 
 Press **R** to switch between the room and the desktop dashboard, and **F11** for full screen. Snap a window to a half or corner to change the layout. The room uses the available area after display scaling. **F2 → Situation Room** controls the five panels. Hiding unavailable hardware or a selected panel makes room for the others. An empty agent panel collapses when the other workloads panel is enabled. Both apps honor the saved Situation Room startup choice.
+
+A generic shell or script host such as `wscript` or `bash` can show its worker's executable name alongside the host. Hogwatch leaves the hint out when several launchers or different jobs share a group. Expand a group to review its individual processes before taking action. The hint never changes which processes belong to the group.
 
 | Window | Room layout |
 |---|---|

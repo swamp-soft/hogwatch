@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-labelledby="title">
+  <title id="title">Hogwatch wild hog, small icon</title>
+  <path fill="#45271f" stroke="#ffc67c" stroke-width="2.5" stroke-linejoin="round" d="M10 25Q3 20 3 7Q13 6 20 13L27 10L23 6Q29 5 34 8L33 3Q40 5 43 13Q51 6 61 7Q61 20 54 25L61 37L57 38Q57 57 32 60Q7 57 7 38L3 37Z"/>
+  <path fill="#ef8564" d="M7 11Q14 12 17 16L12 21Q8 17 7 11ZM57 11Q50 12 47 16L52 21Q56 17 57 11Z"/>
+  <path fill="#d98342" d="M9 35Q13 17 29 14L26 10L36 12L36 8Q40 12 41 16Q52 21 55 35L32 47Z"/>
+  <path fill="#ffbd72" d="M9 34Q18 15 32 27Q46 15 55 34L44 37L32 33L20 37Z"/>
+  <g fill="#2a1717">
+    <ellipse cx="20" cy="30" rx="4.8" ry="5.5"/>
+    <ellipse cx="44" cy="30" rx="4.8" ry="5.5"/>
+  </g>
+  <path fill="#fff4d9" d="M10 37L22 43L22 51Q11 51 10 37ZM54 37L42 43L42 51Q53 51 54 37Z"/>
+  <rect x="18" y="33" width="28" height="20" rx="10" fill="#ff977a" stroke="#39201c" stroke-width="3"/>
+  <g fill="#46211f">
+    <rect x="24.8" y="39" width="5" height="8" rx="2.5"/>
+    <rect x="34.2" y="39" width="5" height="8" rx="2.5"/>
+  </g>
+</svg>

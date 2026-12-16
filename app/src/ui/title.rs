@@ -312,21 +312,9 @@ pub fn row(ui: &mut Ui, rect: Rect, k: f32, page: &str, draw: impl FnOnce(&mut B
         let k = k.min((r.width() / 575.).max(0.1));
         let p = ui.painter();
         let cy = r.center().y;
-        let mut x = r.left() + 16. * k;
-        for (i, hue) in [theme::cpu(), theme::ram(), theme::gpu()]
-            .into_iter()
-            .enumerate()
-        {
-            let height = [11., 22., 16.][i] * k;
-            let size = vec2(5.5 * k, height);
-            p.rect_filled(
-                Rect::from_min_size(pos2(x, cy + 11. * k - height), size),
-                2.,
-                hue,
-            );
-            x += 8. * k;
-        }
-        x += 9. * k;
+        let logo = Rect::from_center_size(pos2(r.left() + 27. * k, cy), vec2(32., 32.) * k);
+        super::widgets::hog_logo(p, logo);
+        let mut x = logo.right() + 7. * k;
         if page.is_empty() || r.width() > 830. * k {
             let word = p.text(
                 pos2(x, cy),

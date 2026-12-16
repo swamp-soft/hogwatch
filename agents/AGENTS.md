@@ -35,6 +35,20 @@ hogwatch-tui --queue status --cores 1 --memory-mib 2048 --gpu-pct 20 --vram-mib 
 - No observation reserves capacity. Status can exit 0 with zero slots.
   `next` is the first task estimated to fit, regardless of your assignment.
 
+## Keep long jobs identifiable
+
+- Give interactive work a short, non-sensitive window title. For example, with
+  Pirogue 0.1.3 or later, run `pirogue --title "Build A" -e cargo test` in
+  the intended project directory. Closing a terminal can interrupt the work.
+- For authorized unattended work, use the project's existing job runner with
+  no visible console and a lifetime independent of the initiating terminal.
+  Name the job, record progress and exit status in private logs, and verify
+  the worker actually started. A hidden window alone does not ensure survival.
+  Tell the operator how to identify the job, check progress and stop it safely.
+- Before a retry, check for a surviving worker and verify the last durable
+  checkpoint. An interrupted wrapper does not establish what the worker saved.
+  Never restart a job just because its window disappeared.
+
 ## Coordinate one job
 
 Use unique opaque task and worker names matching `[A-Za-z0-9][A-Za-z0-9._-]{0,47}`.

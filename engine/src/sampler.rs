@@ -686,6 +686,9 @@ impl Sampler {
                 }
                 g.worst = g.worst.max(p.worst);
             }
+            if let Some(name) = host_subtitle(g, &procs) {
+                g.subtitle = name;
+            }
             let h = self.group_hist.entry(g.key).or_default();
             if h.cpu.len() == HISTORY {
                 h.cpu.pop_front();
@@ -1018,6 +1021,85 @@ fn group_key(
         }
         Owner::System => (hash_of(SYSTEM_NAME), OwnerKind::System),
     }
+}
+
+/// A display hint for a generic script host. Only use the sampled tree
+/// (already checked for PID reuse), never arguments or a window title.
+/// Keep the group key, title, membership and action scope exactly as sampled.
+fn host_subtitle(g: &Group, procs: &[Proc]) -> Option<Arc<str>> {
+    fn stem(image: &str) -> &str {
+        match image.rsplit_once('.') {
+            Some((name, ext)) if ext.eq_ignore_ascii_case("exe") => name,
+            _ => image,
+        }
+    }
+    fn host(name: &str) -> bool {
+        [
+            "wscript",
+            "cscript",
+            "cmd",
+            "pwsh",
+            "powershell",
+            "piro",
+            "sh",
+            "bash",
+            "dash",
+            "zsh",
+            "fish",
+            "nu",
+        ]
+        .iter()
+        .any(|s| s.eq_ignore_ascii_case(name))
+    }
+    if g.members.len() < 2
+        || !matches!(g.kind, OwnerKind::App | OwnerKind::Background)
+        || g.agent.is_some()
+        || !g.subtitle.is_empty()
+        || !host(&g.title)
+    {
+        return None;
+    }
+    let mut root = None;
+    let mut worker: Option<&str> = None;
+    for &i in &g.members {
+        let p = procs.get(i)?;
+        let name = stem(&p.image);
+        let Some(parent) = p.tree_parent else {
+            // Two independent shells can share a group. Never label both
+            // with one job's name, even if the other looks idle.
+            if root.is_some() || !name.eq_ignore_ascii_case(&g.title) {
+                return None;
+            }
+            root = Some(i);
+            continue;
+        };
+        let parent = procs.get(parent)?;
+        if parent.group != p.group {
+            return None;
+        }
+        if !host(stem(&parent.image))
+            || host(name)
+            || name.eq_ignore_ascii_case("conhost")
+            || name.eq_ignore_ascii_case("OpenConsole")
+        {
+            continue;
+        }
+        // Ignore a worker's own tools. Several distinct jobs in a
+        // pipeline have no single representative.
+        if worker.is_some_and(|seen| seen != name) {
+            return None;
+        }
+        worker = Some(name);
+    }
+    root?;
+    let name = worker?;
+    if name.is_empty()
+        || name.contains(['/', '\\', ':', '\u{061c}'])
+        || crate::fmt::sanitize_meta(name, 48) != name
+    {
+        return None;
+    }
+    Some(Arc::from(name))
 }
 
 fn new_group(
@@ -1420,6 +1502,57 @@ mod tests {
         );
         g.title = Arc::from(title);
         g
+    }
+
+    #[test]
+    fn script_host_hint_is_unambiguous_and_uses_no_arguments() {
+        let mut group = test_group("wscript");
+        group.subtitle = Arc::from("");
+        let mut procs = vec![];
+        for (image, parent) in [
+            ("WScript.EXE", None),
+            ("pwsh.exe", Some(0)),
+            ("conhost.exe", Some(1)),
+            ("encoder.exe", Some(1)),
+            ("plugin.exe", Some(3)),
+            ("OpenConsole.exe", Some(3)),
+        ] {
+            let mut p = test_proc(procs.len() as u32 + 1, 0, "untrusted label");
+            p.image = Arc::from(image);
+            p.cmdline = Some(Arc::from("private arguments"));
+            p.tree_parent = parent;
+            group.members.push(procs.len());
+            procs.push(p);
+        }
+        let hint = host_subtitle(&group, &procs).unwrap();
+        assert_eq!(&*hint, "encoder");
+        group.members.reverse();
+        assert_eq!(host_subtitle(&group, &procs).as_deref(), Some("encoder"));
+        procs[4].tree_parent = Some(1);
+        assert!(host_subtitle(&group, &procs).is_none());
+        procs[4].tree_parent = None;
+        assert!(host_subtitle(&group, &procs).is_none());
+        procs[4].tree_parent = Some(3);
+        for bad in [
+            "dir/secret",
+            "line\nbreak",
+            "\u{202e}name",
+            "a\\b",
+            "cmd.exe",
+        ] {
+            procs[3].image = Arc::from(bad);
+            // Only console infrastructure beneath the candidate.
+            procs[4].image = Arc::from("conhost.exe");
+            assert!(host_subtitle(&group, &procs).is_none(), "{bad:?}");
+        }
+        procs[3].image = Arc::from("encoder.exe");
+        group.subtitle = hint;
+        assert_eq!(group.hosted_program(), Some("encoder"));
+        assert!(host_subtitle(&group, &procs).is_none());
+        group.kind = OwnerKind::Agent;
+        assert!(group.hosted_program().is_none());
+        group.subtitle = Arc::from("");
+        assert!(host_subtitle(&group, &procs).is_none());
     }
 
     fn alert(

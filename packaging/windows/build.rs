@@ -1,8 +1,6 @@
 //! Shared by the desktop and console packages. All generated files stay in OUT_DIR.
 use std::{env, fs, path::PathBuf};
 
-mod icon;
-
 fn main() {
     let target = env::var("TARGET").unwrap();
     if target != "x86_64-pc-windows-msvc" {
@@ -49,7 +47,12 @@ END
         include_bytes!("hogwatch.manifest"),
     )
     .unwrap();
-    fs::write(out.join("hogwatch.ico"), windows_icon()).unwrap();
+    fs::write(
+        out.join("hogwatch.ico"),
+        include_bytes!("../../assets/hogwatch.ico"),
+    )
+    .unwrap();
+    println!("cargo:rerun-if-changed=../assets/hogwatch.ico");
     let status = find_msvc_tools::find(&target, "rc.exe")
         .expect("Install the Windows SDK resource compiler (rc.exe)")
         .current_dir(&out)
@@ -64,24 +67,4 @@ END
     println!("cargo:rustc-link-arg-bins=/MANIFEST:NO");
     println!("cargo:rerun-if-changed=../packaging/windows");
     println!("cargo:rerun-if-changed=Cargo.toml");
-}
-
-fn windows_icon() -> Vec<u8> {
-    // Single 64x64 BGRA bitmap with an opaque AND mask. Alpha carries the rounded corners.
-    let pixels = icon::pixels([[56, 189, 248], [167, 139, 250], [52, 211, 153]]);
-    let mask_len = 64 * 64 / 8;
-    let mut ico = vec![0, 0, 1, 0, 1, 0, 64, 64, 0, 0, 1, 0, 32, 0];
-    ico.extend_from_slice(&((40 + pixels.len() + mask_len) as u32).to_le_bytes());
-    ico.extend_from_slice(&22u32.to_le_bytes());
-    // BITMAPINFOHEADER includes both the image and the mask in its height.
-    for field in [40u32, 64, 128, 1 | (32 << 16), 0, 0, 0, 0, 0, 0] {
-        ico.extend_from_slice(&field.to_le_bytes());
-    }
-    for row in pixels.as_chunks::<256>().0.iter().rev() {
-        for p in row.as_chunks::<4>().0 {
-            ico.extend_from_slice(&[p[2], p[1], p[0], p[3]]);
-        }
-    }
-    ico.resize(ico.len() + mask_len, 0);
-    ico
 }

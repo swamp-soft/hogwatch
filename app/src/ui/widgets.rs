@@ -214,14 +214,47 @@ pub fn chevron(p: &Painter, center: Pos2, open: bool, color: Color32) {
     p.add(Shape::convex_polygon(pts, color, Stroke::NONE));
 }
 
-#[path = "../../../packaging/windows/icon.rs"]
-mod icon;
-
 pub fn app_icon() -> egui::IconData {
-    let p = theme::pal();
-    egui::IconData {
-        rgba: icon::pixels([p.cpu, p.ram, p.gpu].map(|c| [c.r(), c.g(), c.b()])),
-        width: 64,
-        height: 64,
+    eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/hogwatch.png"))
+        .expect("embedded Hogwatch icon")
+}
+
+/// Cache one texture per egui context. No file I/O or repeated image
+/// decoding when switching dashboards, themes or display scale.
+pub fn hog_logo(painter: &Painter, rect: Rect) {
+    let ctx = painter.ctx();
+    let id = egui::Id::new("hogwatch-logo");
+    let existing = ctx.data(|data| data.get_temp::<egui::TextureHandle>(id));
+    let texture = existing.unwrap_or_else(|| {
+        let icon = app_icon();
+        let image = egui::ColorImage::from_rgba_unmultiplied(
+            [icon.width as usize, icon.height as usize],
+            &icon.rgba,
+        );
+        let texture = ctx.load_texture(
+            "Hogwatch",
+            image,
+            egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear)),
+        );
+        ctx.data_mut(|data| data.insert_temp(id, texture.clone()));
+        texture
+    });
+    painter.image(
+        texture.id(),
+        rect,
+        Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+        Color32::WHITE,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn logo_is_square_with_a_transparent_background() {
+        let icon = super::app_icon();
+        assert_eq!((icon.width, icon.height), (128, 128));
+        assert_eq!(icon.rgba.len(), 128 * 128 * 4);
+        assert_eq!(icon.rgba[3], 0);
+        assert_eq!(icon.rgba[(64 * 128 + 64) * 4 + 3], 255);
     }
 }

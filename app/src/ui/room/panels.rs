@@ -4,6 +4,9 @@ use hogwatch_engine::sensors::{Channel, Group as Probe};
 fn workload_detail(f: &Frame, g: &Group) -> String {
     let n = g.members.len();
     let mut detail = format!("{n} process{}", if n == 1 { "" } else { "es" });
+    if let Some(program) = g.hosted_program() {
+        return format!("{program}   ·   {detail}");
+    }
     if g.agent.is_none() {
         detail.push_str("   ·   ");
         detail.push_str(fmt::kind_name(g.kind));

@@ -378,6 +378,8 @@ impl View<'_> {
             let y = r.y + j as u16;
             let label = if let Some(a) = g.agent {
                 format!("{}  {:04x}", agent_name(a), g.key & 0xffff)
+            } else if let Some(program) = g.hosted_program() {
+                format!("{} · {program}", g.title)
             } else {
                 g.title.to_string()
             };

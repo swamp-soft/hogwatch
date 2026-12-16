@@ -269,7 +269,9 @@ def package(meta, output, repository):
         version = subprocess.check_output([release / name, "--version"], timeout=15).decode().strip()
         if version != f"{Path(name).stem} {VERSION}":
             raise ValueError(f"Unexpected version for {name}: {version}")
-    readme = Path("README.md").read_text("utf8")
+    readme = Path("README.md").read_text("utf8").replace(
+        'src="assets/hogwatch.png"', 'src="hogwatch.png"'
+    )
     revision = os.environ.get("GITHUB_SHA", TAG)
     for path in ("packaging/", "docs/PUBLISHING.md", "AGENTS.md", "docs/ARCHITECTURE.md", "providers/windows/"):
         link = f"[`{path}`]({path})"
@@ -341,6 +343,7 @@ def package(meta, output, repository):
         for name in ("LICENSE", "CHANGELOG.md", "agents/AGENTS.md", "themes/README.md", "themes/template.ini"):
             (stage / name).parent.mkdir(exist_ok=True)
             shutil.copyfile(name, stage / name)
+        shutil.copyfile("assets/hogwatch.png", stage / "hogwatch.png")
         (stage / "README.md").write_text(readme, "utf8")
         notice = "THIRD-PARTY-NOTICES.txt"
         (stage / notice).write_text(notices(meta["packages"]), "utf8")

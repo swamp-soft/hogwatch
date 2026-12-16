@@ -58,6 +58,15 @@ choco install hogwatch --source . -y
 
 3. Push to the Chocolatey Community Repository (`choco push hogwatch.0.3.0.nupkg --source https://push.chocolatey.org/`).
 
+### Rebuilding the logo
+
+The original vector artwork lives in [assets](../assets). The small version is
+designed for 16–24 pixel icons. Normal builds include the pre-rendered PNG and
+the multi-size Windows icon. After changing either SVG, use `resvg` 0.45.1 and
+run `python3 packaging/icons.py`. Add `--check` to verify the generated files
+without changing them. The Windows executables, desktop headers and Store
+template use the same artwork.
+
 ## 5. Microsoft Store (Win32 Desktop Bridge MSIX)
 
 Template: [`packaging/msix/AppxManifest.xml`](../packaging/msix/AppxManifest.xml)
@@ -65,7 +74,7 @@ Template: [`packaging/msix/AppxManifest.xml`](../packaging/msix/AppxManifest.xml
 Because `hogwatch` inspects and optionally terminates arbitrary user processes (`NtQuerySystemInformation`, `OpenProcess`, PDH GPU counters), it cannot run inside an AppContainer sandbox and must declare the restricted capability `rescap:runFullTrust`.
 
 1. Register a developer account in Microsoft Partner Center and reserve the app name `hogwatch`.
-2. Replace `<PACKAGE_IDENTITY_NAME_FROM_PARTNER_CENTER>`, `<PUBLISHER_CN_FROM_PARTNER_CENTER>`, and `<PUBLISHER_DISPLAY_NAME_FROM_PARTNER_CENTER>` in `AppxManifest.xml` with the exact values assigned in Partner Center, and supply PNG icons (`Assets\StoreLogo.png`, `Square44x44Logo.png`, `Square150x150Logo.png`).
+2. Replace `<PACKAGE_IDENTITY_NAME_FROM_PARTNER_CENTER>`, `<PUBLISHER_CN_FROM_PARTNER_CENTER>`, and `<PUBLISHER_DISPLAY_NAME_FROM_PARTNER_CENTER>` in `AppxManifest.xml` with the exact values assigned in Partner Center, and use the included [Hogwatch icons](../packaging/msix/Assets).
 3. Stage `hogwatch.exe`, `hogwatch-tui.exe`, `AppxManifest.xml`, `THIRD-PARTY-NOTICES.txt`, and `Assets\` into a folder, pack the `.msix`, and validate it with the Windows App Certification Kit (`appcert`) before uploading:
 
 ```powershell
