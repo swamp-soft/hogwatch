@@ -1,4 +1,4 @@
-"""Build and package a native x86-64 release. Run from the workspace root."""
+"""Build and verify a native archive. Run from the workspace root."""
 import argparse
 import hashlib
 import json
@@ -12,8 +12,13 @@ import sys
 import tarfile
 import zipfile
 
+import suite
+
 WINDOWS = sys.platform == "win32"
-TARGET = "x86_64-pc-windows-msvc" if WINDOWS else "x86_64-unknown-linux-gnu"
+MACOS = sys.platform == "darwin"
+TARGET = suite.native_target()
+GUIDES = ("docs/START.md", "docs/MONITORING.md", "docs/QUEUE.md",
+          "themes/README.md", "docs/REFERENCE.md")
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = re.search(r'^version\s*=\s*"([^"]+)"', (ROOT / "Cargo.toml").read_text("utf8"), re.M)[1]
 TAG = f"v{VERSION}"
@@ -22,6 +27,8 @@ BINARIES = ("hogwatch.exe", "hogwatch-tui.exe") if WINDOWS else ("hogwatch", "ho
 
 
 def build():
+    if MACOS:
+        os.environ.setdefault("MACOSX_DEPLOYMENT_TARGET", "12.0")
     # Preserve the checked-in CRT and CFG options and remove local paths from panic locations.
     cargo_home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")).resolve()
     paths = {ROOT: "hogwatch", cargo_home: "cargo", Path.home(): "home"}
@@ -255,7 +262,7 @@ def verify_queue(release):
             raise ValueError("Canceled task is still pending")
 
 
-def package(meta, output, repository):
+def package(meta, output):
     release = Path(meta["target_directory"]) / TARGET / "release"
     if WINDOWS:
         dumpbin = find_dumpbin()
@@ -269,16 +276,7 @@ def package(meta, output, repository):
         version = subprocess.check_output([release / name, "--version"], timeout=15).decode().strip()
         if version != f"{Path(name).stem} {VERSION}":
             raise ValueError(f"Unexpected version for {name}: {version}")
-    readme = Path("README.md").read_text("utf8").replace(
-        'src="assets/hogwatch.png"', 'src="hogwatch.png"'
-    )
-    revision = os.environ.get("GITHUB_SHA", TAG)
-    for path in ("packaging/", "docs/PUBLISHING.md", "AGENTS.md", "docs/ARCHITECTURE.md", "providers/windows/"):
-        link = f"[`{path}`]({path})"
-        replacement = f"`{path}`"
-        if repository:
-            replacement = link.replace(f"]({path})", f"](https://github.com/{repository}/tree/{revision}/{path})")
-        readme = readme.replace(link, replacement)
+    readme = suite.offline_readme(ROOT, GUIDES)
 
     for name in BINARIES:
         verify_closed_pipe(release / name, "--bench", "1")
@@ -348,7 +346,13 @@ def package(meta, output, repository):
         notice = "THIRD-PARTY-NOTICES.txt"
         (stage / notice).write_text(notices(meta["packages"]), "utf8")
         files = sorted(p for p in stage.rglob("*") if p.is_file())
-        if WINDOWS:
+        if MACOS:
+            archive = Path(tmp) / f"{NAME}.zip"
+            suite.mac_archive(stage, archive, "Hogwatch", VERSION, *BINARIES, ROOT / "assets/hogwatch.png")
+            with zipfile.ZipFile(archive) as z:
+                contents = z.read(notice)
+                members = z.namelist()
+        elif WINDOWS:
             archive = Path(tmp) / f"{NAME}.zip"
             with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
                 for file in files:
@@ -390,4 +394,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.tag != TAG:
         parser.error(f"Expected tag {TAG}, got {args.tag}")
-    package(build(), args.output, os.environ.get("GITHUB_REPOSITORY"))
+    package(build(), args.output)

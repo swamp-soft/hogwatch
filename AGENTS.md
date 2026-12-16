@@ -6,7 +6,7 @@ Welcome to `hogwatch`! This file gives human contributors and AI coding agents e
 
 ## 1. Project Mission & Non-Goals
 
-`hogwatch` monitors processes, AI agents and hardware on Windows x64 and Linux x86-64. Each platform archive contains **two native Rust binaries** sharing one engine. The optional Windows sensor helper has a separate [build and test guide](providers/windows/README.md).
+`hogwatch` monitors processes, AI agents and hardware on Windows x64, Linux x86-64 and macOS (Apple Silicon and Intel). Each platform archive contains **two native Rust binaries** sharing one engine. The optional Windows sensor helper has a separate [build and test guide](providers/windows/README.md).
 
 - **`hogwatch`** in `app/` uses `eframe`, `egui` and `glow` for the OpenGL desktop. Windows reuses a dashboard and a Situation Room independently. Use `--room` for the second display. Reserve `--new-window` for an explicit extra copy.
 - **`hogwatch-tui`** in `tui/` provides a TrueColor terminal UI and synchronous CLI without a TUI framework. Use `--bench 30` to measure local sampling cost and memory usage. Use `--agents` for a bounded report without command lines or paths.
@@ -31,6 +31,7 @@ hogwatch/
 │   └── src/
 │       ├── sys/           # Single-syscall NtQuerySystemInformation, PDH/DXGI GPU, IsHungAppWindow, details/kill
 │       ├── linux/         # Linux procfs collectors and read-only process support
+│       ├── macos/         # macOS read-only libproc, Mach CPU and memory collectors
 │       ├── sensors/       # Read-only temperature, RPM and watt providers and channel history
 │       ├── dashboard.rs   # Shared tiles, availability, pins, aliases and local RPM warnings
 │       ├── displays/      # Read-only display inventory, model labels, placement and --displays JSON
@@ -63,7 +64,7 @@ hogwatch/
 │       ├── app.rs         # Layout, OLED cell shift, keyboard/mouse handling, modals
 │       ├── configure.rs, sensors.rs  # Keyboard dashboard settings and hardware view
 │       ├── displays.rs    # F3 read-only display snapshot
-│       ├── term_linux.rs  # Linux terminal input, output and restore
+│       ├── term_linux.rs  # Unix terminal input, output and restore
 │       └── term.rs        # Raw Win32 console I/O, mouse, AltGr, panic/Ctrl-C restore
 ├── providers/windows/     # Optional .NET 10 sensor helper, built and tested separately
 ├── themes/                # Custom theme template (`template.ini`) and theme guide (`README.md`)
@@ -85,7 +86,7 @@ hogwatch/
    - Every kill target is keyed by `(pid, create_time)` and verified via `GetProcessTimes` on the open handle immediately prior to `TerminateProcess`.
    - Core Windows system/launcher image names (`svchost.exe`, `csrss.exe`, `explorer.exe`, `WindowsTerminal.exe`, etc.) are **only** shielded when verified inside trusted non-writable Windows / Defender / WindowsApps install roots (using anchored `GetSystemWindowsDirectoryW` + DOS device paths, never blindly trusting user-set `%WINDIR%` or writable subfolders like `C:\Windows\Temp`).
 4. **Shared single source of truth for themes.**
-   - Define all color tokens, presets, custom `.ini` parsing, and OLED shift math in `engine/src/theme.rs`.
+   - Keep Hogwatch defaults in `engine/src/theme.rs` and the seven shared presets, `.ini` parser and shift calculations in `engine/src/theme/suite.rs`. Pirogue pins the common module for independent offline builds.
    - Never hardcode hex palette literals inside `app/src/ui/app.rs` or `tui/src/app.rs` — always read from `theme::*()` (GUI) or `self.theme.*` (TUI).
    - Keep `oled` pure `#000000` on outer surfaces with invariant `2r` px (GUI) / `2×1` cell (TUI) margins so OLED shifting never causes layout reflow or jitter.
    - Keep `daylight` at readable WCAG AA+ contrast for text, borders, pills, and sparklines.
@@ -111,7 +112,7 @@ hogwatch/
 4. Add classification unit tests in `core/src/classify.rs`.
 
 ### Adding or Tuning a Theme
-1. Built-in themes live in [`engine/src/theme.rs`](engine/src/theme.rs) (`Theme::<preset>()` + `builtin_themes()`).
+1. Hog lives in [`engine/src/theme.rs`](engine/src/theme.rs). Common themes live in [`engine/src/theme/suite.rs`](engine/src/theme/suite.rs). When both checkouts are available, run `python3 tools/sync_themes.py ../hogwatch --check` from Pirogue to compare the shared files.
 2. Users don't need to recompile to add themes — point them to [`themes/README.md`](themes/README.md) and `hogwatch-tui --export-theme <base> <file.ini>`.
 3. Always verify new built-in themes visually using both `--qa-shot` (GUI) and `--tui-shot` (TUI) across dark, OLED, and light modes.
 
@@ -155,4 +156,4 @@ For the Situation Room, also check a vertical split at 1280×1440 and 853×960, 
 
 On Linux run the same Cargo checks and use `./target/release/hogwatch-tui` for headless checks over SSH. Run `--qa-shot` only in a graphical session. A VM may return an empty `sensors` array. Check that `--configure` explains unavailable sources. Linux process management remains read-only.
 
-On macOS run `cargo test --locked -p hogwatch-core`. Only the portable core currently targets macOS.
+On Apple Silicon and Intel macOS run the full workspace checks. Use `python3 packaging/release.py` to verify the app bundle, including its embedded CLI. Check `--sensors --jsonl 1` for thermal state. Verify `--displays` distinguishes desktop points from signal pixels. Process control stays read-only.

@@ -1,6 +1,6 @@
 # Working with Hogwatch
 
-Use `hogwatch-tui` for synchronous Windows or Linux commands. Use its trusted
+Use `hogwatch-tui` for synchronous Windows, Linux or macOS commands. Use its trusted
 absolute path if it is outside PATH. Run `hogwatch-tui --agent-guide` to read
 these instructions offline. Use `--agents --help` and `--queue --help` for flags.
 If the binary lacks revision checks, report the version mismatch before claiming reviewed work.
@@ -32,10 +32,22 @@ hogwatch-tui --queue status --cores 1 --memory-mib 2048 --gpu-pct 20 --vram-mib 
   CPU-only status previews a 20% GPU and 2048 MiB VRAM workload. Only a positive
   GPU or VRAM request checks that resource during admission. A required `null`
   means unknown. Defer the work. Never silently remove a requirement.
+- On macOS, thermal pressure is categorical. This collector has no live GPU,
+  VRAM or temperature counters. A CPU and RAM claim is suitable only for
+  work that actually has no GPU requirement.
+- To monitor your own live process trees, add `--roots PID1,PID2` to
+  `--agents`. Replace the examples with numeric PIDs you have verified.
+  An observed relation is never permission to stop a process.
 - No observation reserves capacity. Status can exit 0 with zero slots.
   `next` is the first task estimated to fit, regardless of your assignment.
 
 ## Keep long jobs identifiable
+
+- For a saved Pirogue lane, run `piro lane status --json` inside its tab.
+  Use `piro lane notify running --progress 25` with actual progress,
+  `waiting` when blocked on input, and `done` or `failed` at completion.
+  These local signals neither acquire nor renew a Hogwatch lease.
+  Keep the queue protocol below independent of terminal status.
 
 - Give interactive work a short, non-sensitive window title. For example, with
   Pirogue 0.1.3 or later, run `pirogue --title "Build A" -e cargo test` in

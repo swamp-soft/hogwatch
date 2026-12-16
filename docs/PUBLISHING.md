@@ -6,9 +6,10 @@ A push to `main` builds private CI artifacts when the repository is private. Eac
 
 - Windows produces `hogwatch-vX.Y.Z-x86_64-pc-windows-msvc.zip`. The script checks imports, CFG instrumentation and function table, manifest and version resources, and local build paths.
 - Linux produces `hogwatch-vX.Y.Z-x86_64-unknown-linux-gnu.tar.gz`. The archive preserves executable permissions and omits local owner names.
-- Both packages include the four font licenses copied from the locked `epaint_default_fonts` crate and a target-specific dependency inventory with bundled license texts. Review license changes before updating the lockfile. Source links in packaged READMEs point to the matching repository revision when available.
+- On the private CI branch, native macOS runners build Apple Silicon and Intel app bundles. Each includes its CLI in `Contents/MacOS`. The archive check verifies Mach-O architecture, ad hoc signatures, extracted versions and executable modes.
+- All packages include the four font licenses copied from the locked `epaint_default_fonts` crate and a target-specific dependency inventory with bundled license texts. Review license changes before updating the lockfile. User guides are linked inside the packaged README so they remain available offline.
 
-Before tagging, check the version in `Cargo.toml`, `CHANGELOG.md` and the distribution templates. Validate the actual ZIP on a clean Windows installation without a VC redistributable, test the Linux tarball on a desktop and over SSH, and review the dependency inventory. The current workflow produces unsigned executables. If signing is required, sign and timestamp before archive creation and verify the signed executables.
+Before tagging, check the version in `Cargo.toml`, `CHANGELOG.md` and the distribution templates. Validate the actual ZIP on a clean Windows installation without a VC redistributable, test the Linux tarball on a desktop and over SSH, and review the dependency inventory. Windows builds are unsigned. The CI Mac apps have ad hoc signatures for local review. Obtain distribution identities and validate the signed packages before public distribution.
 
 Only push a version tag when ready to publish. The [release workflow](../.github/workflows/release.yml) requires both native builds and checksums before creating a GitHub release. A branch push never creates a release.
 

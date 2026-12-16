@@ -4,6 +4,12 @@ All notable changes to `hogwatch` are documented in this file.
 
 ## [0.3.0] - Unreleased
 
+### Cross-platform preview
+- Added native read-only macOS CPU, process, memory, hardware, display and thermal-pressure collectors, plus Apple Silicon and Intel test bundles. Unsupported counters stay unavailable.
+- Added optional `--agents --roots` tree totals for terminal sessions. Each process belongs to at most one requested root. PID lifetime changes invalidate a root for the stream.
+- Shared seven palettes, the template format, OLED movement and title-bar controls with Pirogue. Hog remains the default for new profiles.
+- Added platform setup guides, a queue walkthrough, offline user documentation and archive verification.
+
 ### Dashboards and automation
 - Integrated window controls into the desktop toolbar, including Hardware and Situation Room. Use `--native-frame` for system decorations.
 - Added the **Hog** palette inspired by Louisiana wild hogs. New profiles start with it and saved preferences take precedence.

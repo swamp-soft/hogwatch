@@ -1,97 +1,73 @@
-# hogwatch Themes & OLED Burn-In Protection
+# Themes and OLED shifting
 
-Both `hogwatch.exe` (OpenGL desktop GUI) and `hogwatch-tui.exe` (24-bit TrueColor TUI) share the exact same theme engine (`hogwatch-engine::theme`) and theme files.
+[Home](../README.md) · [Starter file](template.ini) · [Color keys](#color-keys)
 
-## Built-in Themes
+**Hog** gives Hogwatch a dark bristle brown background with ivory text. **Bayou** gives Pirogue deep green surfaces, cypress accents and a warm paddle color. Each app also ships the same seven shared palettes.
 
-| ID | Name | Style | Best For |
-|---|---|---|---|
-| `hog` | **Hog** *(default)* | Bristle brown and tusk ivory | Copper CPU, bayou blue RAM, cypress green GPU and iris VRAM |
-| `midnight` | **Midnight** | Deep obsidian slate | General side-monitor telemetry |
-| `oled` | **OLED** | True `#000000` black + dimmed palette + **pixel shift** | Always-on OLED / QD-OLED / WOLED displays and dark rooms |
-| `nord` | **Nord** | Arctic polar-night slate with frost accents | Low-contrast calm coding setups |
-| `gruvbox` | **Gruvbox** | Warm retro dark charcoal with amber/ochre accents | Warm-lit workspaces and late-night sessions |
-| `tokyo-night` | **Tokyo Night** | Indigo-charcoal with electric sky/violet/mint | High-clarity dark terminal & editor pairing |
-| `catppuccin` | **Catppuccin** | Mocha dark base with soft pastel accents | Gentle extended reading with clear category separation |
-| `daylight` | **Daylight** | Crisp high-legibility light theme | Bright rooms, sunlit desks, and laptop screens |
+| ID | Palette | Good for |
+| --- | --- | --- |
+| `midnight` | Deep slate and cool highlights | An all-day desk |
+| `oled` | Black surfaces with dim accents | A persistent dark display |
+| `nord` | Blue-gray surfaces with frost accents | Lower visual intensity |
+| `gruvbox` | Charcoal, amber and ochre | Warm lighting |
+| `tokyo-night` | Indigo, sky blue and mint | Separating busy panels |
+| `catppuccin` | Mocha and pastel colors | Long reading sessions |
+| `daylight` | Dark ink on pale surfaces | Bright rooms |
 
-### Switching Themes
+In Hogwatch use the header theme button or **Ctrl+T**. In its terminal, press **p**. In Pirogue, click the theme name or open **Commands** with **Ctrl+Shift+P**. The palette is per window. A tab color can be changed separately.
 
-- **Desktop GUI (`hogwatch`):** Click the theme menu button in the top header (`Theme: Midnight` / `OLED · shift`) or press **`Ctrl+T`** to cycle.
-- **Terminal UI (`hogwatch-tui`):** Press **`p`** (or **`Ctrl+T`**), or click the **`p:<Theme>`** pill in the header.
-- **Command line:**
-  ```powershell
-  hogwatch --theme hog
-  hogwatch --theme oled
-  hogwatch-tui --theme nord
-  hogwatch-tui --list-themes
-  ```
-New profiles start with Hog. Existing profiles keep their saved theme. Your chosen theme is automatically persisted in `%LOCALAPPDATA%\hogwatch\settings.ini`.
+## Make one theme for both apps
 
----
+Create `marsh.ini` in the shared folder. Use the same file on both machines or export a starting palette. For a portable theme, inherit from one of the seven shared IDs above.
 
-## OLED Burn-In Protection (`oled` & Custom Themes)
-
-Static UI chrome (borders, table headers, pinned status bars) sitting at high luminance for hours is the #1 cause of subpixel burn-in on OLED monitors. `hogwatch`'s `oled` theme combines three hardware-friendly mitigations:
-
-1. **True-black `#000000` surfaces:** Window background, header panel, and outer margins emit pure `0, 0, 0` RGB so OLED pixels turn completely off.
-2. **Low-luminance anti-glare palette:** Peak text is tuned to `#9AA3B2` (~40% luminance of pure white) and telemetry/tool accents are softly attenuated (~60–65%) so the window stays effortlessly readable without glowing or accelerating blue/red emitter wear.
-3. **Automatic zero-jitter serpentine pixel shifting:**
-   - **Desktop GUI (`hogwatch`):** Reserves a constant `2r` px pure-black outer border (`top + bottom = 2r`, `left + right = 2r`) and glides the entire window layout across a `(2r + 1) × (2r + 1)` **boustrophedon (serpentine)** path — 1 pixel per interval (`shift_interval_secs = 45`, `shift_radius_px = 2` → 25 positions, zero wrapping jumps, zero inner layout reflow or text re-wrapping). Even when live sampling is paused, egui wakes on the shift timer so static frames keep drifting.
-   - **Terminal UI (`hogwatch-tui`):** On terminals `>= 84×26`, reserves a pure-black 2-column × 1-row void and smoothly glides the entire TUI across 6 cell positions (`[0..=2, 0..=1]`) by 1 cell per interval, keeping mouse hitboxes aligned.
-
-> You can enable burn-in pixel shifting on **any** custom theme by setting `oled_shift = true` in its `.ini` file.
-
----
-
-## Creating a Custom Theme (5 Lines or Full Override)
-
-Custom themes live in:
-
-```text
-%LOCALAPPDATA%\hogwatch\themes\<your-theme-id>.ini
-```
-
-### Fast Path: Minimal Override with `extends`
-
-Any key you omit inherits cleanly from `extends`. For example, save this as `%LOCALAPPDATA%\hogwatch\themes\oled-mint.ini`:
+| Platform | Shared folder |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\Swampsoft\themes` |
+| Linux or macOS | `$XDG_CONFIG_HOME/swampsoft/themes`, normally `~/.config/swampsoft/themes` |
 
 ```ini
-name = OLED Mint
-description = True-black OLED with muted mint & cyan telemetry
-extends = oled
-cpu = #38889E
-gpu = #2E8F6B
+name = Marsh
+description = Amber warnings and green selections
+extends = midnight
+gpu = #A7D991
+warn = #EEB766
+row_sel = #1B3835
 ```
 
-Then run `hogwatch --theme oled-mint` or `hogwatch-tui --theme oled-mint` (or cycle to it with `Ctrl+T` / `p`).
+Restart the receiving app to reload its catalog. Run any installed command from the following list.
 
-### Full Starter Template
-
-Export any built-in theme as a commented starting point, or copy [`template.ini`](template.ini):
-
-```powershell
-# Export any built-in theme directly into your user themes folder
-New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\hogwatch\themes" | Out-Null
-hogwatch-tui --export-theme oled "$env:LOCALAPPDATA\hogwatch\themes\my-oled.ini"
+```sh
+pirogue --list-themes
+pirogue --theme marsh
+hogwatch --theme marsh
+hogwatch-tui --theme marsh
 ```
 
-### Schema & Safety Rules
+To edit every color, run `piro --export-theme oled night-shift.ini` or `hogwatch-tui --export-theme oled night-shift.ini`. Move the resulting file to the shared folder. Give each theme a distinct filename. Hogwatch also loads its original `hogwatch/themes` directory under local app data or the configuration root. A Hogwatch-specific file takes precedence for the same ID.
 
-- **Theme ID:** Taken from the `.ini` filename (lowercased). Allowed characters: `a-z`, `0-9`, `-`, `_` (1–48 chars). A custom file named `oled.ini` cleanly overrides the built-in `oled` preset.
-- **Metadata & Behavior Keys:**
-  - `name` — Display label shown in the GUI dropdown, TUI badge, and `--list-themes`.
-  - `description` — Short tooltip / `--list-themes` description.
-  - `extends` — Base theme ID (built-in or another custom theme; chains up to depth 4 with cycle protection).
-  - `light` — `true` or `false` (switches egui light/dark base visuals and light-mode tool dot colors).
-  - `oled_shift` — `true` or `false` (enables automatic serpentine pixel/cell shifting and muted tool dots).
-  - `shift_interval_secs` — Seconds between 1-px / 1-cell shift steps (clamped to `10..=600`, default `45`).
-  - `shift_radius_px` — GUI shift half-amplitude in pixels (clamped to `1..=6`, default `2` → 5×5 orbit).
-- **Color Keys (`#RRGGBB` or `#RGB`):**
-  - **Surfaces:** `bg`, `panel`, `card`, `card_hi`, `track`, `row_alt`, `row_hover`, `row_sel`, `border`
-  - **Text:** `text`, `text2`, `text3`
-  - **Telemetry:** `cpu`, `ram`, `gpu`, `vram`
-  - **Alerts:** `crit`, `warn`, `info`
-  - **Categories:** `owner_agent`, `owner_game`, `owner_app`, `owner_bg`, `owner_sys`
-  - **AI Agents:** `claude`, `agy`, `codex`, `vibe`, `gemini`, `cursor`, `local_ai`, `other_ai`
-- **Resilience:** Comments start with `#` or `;`. Malformed hex values or unknown keys are safely ignored (falling back to the inherited color), and loader scans are bounded to 64 files / 64 KB each.
+## OLED behavior
+
+The `oled` preset uses a true black background. Desktop content moves one physical pixel at a time through a 5 × 5 area by default. The desktop keeps the reserved border width constant so content and pointer targets travel together. The Hogwatch TUI uses a cell grid with a fixed margin. Shifting reduces static exposure. Use your display's own care settings as well.
+
+| Key | Default for OLED | Range |
+| --- | --- | --- |
+| `oled_shift` | `true` | `true` or `false` |
+| `shift_interval_secs` | `45` | 10 to 600 seconds |
+| `shift_radius_px` | `2` | 1 to 6 desktop pixels |
+
+## Color keys
+
+Use `#RRGGBB` or `#RGB`. The same token can have several roles. Pirogue uses `gpu` for its main accent, `cpu` for secondary actions, `ram` for purple highlights and `row_sel` for the selection tint. The alert and client colors carry through to the Lanes board.
+
+| Role | Keys |
+| --- | --- |
+| Surface | `bg`, `panel`, `card`, `card_hi`, `track`, `row_alt`, `row_hover`, `row_sel`, `border` |
+| Text | `text`, `text2`, `text3` |
+| Resources | `cpu`, `ram`, `gpu`, `vram` |
+| Alerts | `crit`, `warn`, `info` |
+| Owner type | `owner_agent`, `owner_game`, `owner_app`, `owner_bg`, `owner_sys` |
+| Agents | `claude`, `agy`, `codex`, `vibe`, `gemini`, `cursor`, `local_ai`, `other_ai` |
+
+Use `name` and `description` for display text. Set `light = true` for a light base. The filename supplies the theme ID. Use 1 to 48 letters, digits, underscores or hyphens. IDs are normalized to lowercase. A file named after a built-in can override it.
+
+The loader bounds theme files to 64 KiB each, the custom catalog to 64 entries, and inheritance to four levels. Unknown keys and malformed colors leave the inherited values in place. Theme files describe appearance only.

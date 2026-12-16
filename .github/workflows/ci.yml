@@ -8,21 +8,33 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   native:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-22.04]
+        os: [windows-latest, ubuntu-22.04, macos-latest, macos-26-intel]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
       - name: Check formatting
         run: cargo fmt --all -- --check
+      - name: Check documentation and packaging helpers
+        run: python packaging/check_docs.py
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Test workspace
@@ -50,7 +62,7 @@ jobs:
         run: python packaging/release.py
       - uses: actions/upload-artifact@v7
         with:
-          name: hogwatch-${{ runner.os }}-x64
+          name: hogwatch-${{ runner.os }}-${{ runner.arch }}
           path: dist/candidate/*
           if-no-files-found: error
           retention-days: 7
@@ -66,11 +78,3 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Check MSRV compilation
         run: cargo check --locked --workspace --all-targets
-
-  macos-core:
-    runs-on: macos-26-intel
-    steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo test --locked -p hogwatch-core

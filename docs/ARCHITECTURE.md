@@ -44,6 +44,8 @@
 - `KillReport` reports `requested`, `already_exited`, `reused` (PID reused), and `failed` distinctly. An accepted request does not confirm exit.
 
 ### 4. Shared Theme Engine & OLED Burn-In Protection (`engine/src/theme.rs`)
+`engine/src/theme/suite.rs` is the canonical shared palette engine. Pirogue pins a copy alongside the same desktop chrome, theme starter and guide. Host adapters own app-specific defaults, text sanitation and file access.
+
 Both `hogwatch.exe` and `hogwatch-tui.exe` consume a single `Theme` struct and `ThemeRegistry` (8 curated built-ins + `%LOCALAPPDATA%\hogwatch\themes\*.ini` with cycle-safe `extends` inheritance up to depth 4, bounded to 64 files / 64 KB each).
 - When `oled_shift = true`, the GUI reserves an invariant `2r` px outer `#000000` margin (`left = dx, right = 2r - dx, top = dy, bottom = 2r - dy`) and glides along a boustrophedon (serpentine) path across `(2r + 1)²` positions at 1 px per step — keeping inner dimensions strictly constant (zero layout reflow) and scheduling egui wakeups even while paused. The TUI applies the same 1-step serpentine glide across a 2-col × 1-row true-black void when terminal dimensions are `>= 84×26`.
 
@@ -58,23 +60,23 @@ duckdb -c "COPY (SELECT * FROM read_json_auto('trace.jsonl')) TO 'trace.parquet'
 
 ### 6. Linux monitoring preview
 
-`engine/src/linux/` reads procfs with one open directory per process record, derives start and CPU times from kernel ticks, and rechecks identity around the one-time executable and argument reads. PID 1, kernel threads and systemd form system boundaries. Shared grouping, themes, export and history run on both targets. Linux preview builds disable termination in both planning and execution. See the [JSONL field guide](../README.md#jsonl-and-privacy) for platform differences.
+`engine/src/linux/` reads procfs with one open directory per process record, derives start and CPU times from kernel ticks, and rechecks identity around the one-time executable and argument reads. PID 1, kernel threads and systemd form system boundaries. Grouping, themes, export and history are shared across platforms. Linux preview builds disable termination in both planning and execution. See the [JSONL field guide](REFERENCE.md#jsonl-and-privacy) for platform differences.
 
-`tui/src/term_linux.rs` handles tty modes, keyboard and SGR mouse input, resize detection, and terminal restoration. The GUI uses eframe with X11 and Wayland. Test the full workspace on Linux and Windows. The macOS job runs the portable classifier and fixtures.
-
-### 7. macOS Porting Contract (v0.4 Roadmap)
-`hogwatch-core` is already tested on `macos-latest` and `ubuntu-22.04` in CI, `eframe`/`glow` supports macOS natively, and `tui/src/{canvas,app}.rs` are pure Rust. A native macOS port still needs platform integration and testing. Potential components include
-
-1. **`engine/src/sys/macos/` (~350 LOC):**
-   - Process list & metrics: `proc_listallpids` + `proc_pidinfo(PROC_PIDTASKALLINFO)` + `proc_pid_rusage`.
-   - Exe path & cmdline: `proc_pidpath` + `sysctl(KERN_PROCARGS2)`.
-   - Machine CPU/RAM: `host_statistics64(HOST_VM_INFO64)` + `host_processor_info(PROCESSOR_CPU_LOAD_INFO)`.
-   - Apple Silicon GPU/VRAM: `IOKit` (`IOAccelerator` statistics) / `IOReport`.
-   - Termination: keep disabled until the platform can guarantee that an action addresses the confirmed process lifetime.
-2. **`tui/src/term_unix.rs` (~150 LOC):**
-   - `termios` raw mode, `SIGWINCH` resize handling, SGR mouse (`\x1b[?1006h`), `poll(2)` idle wait, and `pbcopy` clipboard.
+`tui/src/term_linux.rs` handles tty modes, keyboard and SGR mouse input, resize detection, and terminal restoration. The GUI uses eframe with X11 and Wayland. The same tty backend supports macOS. CI tests the full workspace on all three operating systems.
 
 On Linux, `engine/src/linux/gpu.rs` reads utilization and memory together from one device. The worker first tries NVIDIA NVML device zero, then looks for an AMDGPU DRM card with `gpu_busy_percent` and the most reported VRAM. Its choice is fixed for the sampler lifetime. The worker never holds the snapshot lock over a driver call. A failed sample clears the snapshot and a blocked driver loses validity after two seconds, measured from the start of the call. Per-process counters remain absent. See the [AMDGPU utilization ABI](https://docs.kernel.org/gpu/amdgpu/thermal.html), [memory accounting](https://docs.kernel.org/gpu/amdgpu/driver-misc.html) and [NVML C ABI](https://github.com/NVIDIA/go-nvml/blob/main/pkg/nvml/nvml.h).
+
+### 7. Native macOS preview
+
+`engine/src/macos/` uses [libproc](https://github.com/apple-oss-distributions/xnu/blob/main/libsyscall/wrappers/libproc/libproc.c) to enumerate visible PIDs. Each task record includes process birth time. The collector checks the same lifetime around a supplemental usage read, uses physical footprint when available, and falls back to resident size. I/O and handle counters remain nullable. The Mac provider never opens a termination handle.
+
+Mach host counters supply system CPU and memory. Process CPU uses [task accounting](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/kern/bsd_kern.c) with a cached timebase. Available RAM is an estimate from free and inactive pages. Neither system nor process commit is measured.
+
+CoreGraphics supplies display locations in points and signal dimensions in backing pixels. Metal device names are inventory only. The [Foundation thermal state](https://developer.apple.com/documentation/foundation/processinfo/thermalstate-swift.enum) travels separately from numerical readings. GPU admission and Celsius thresholds require real measurements and remain unavailable without them.
+
+### 8. Bounded process-tree reports
+
+`--agents --roots` is opt-in. The reporter builds a PID lookup and a flat child index from the current sample. It cuts links across requested roots, checks parent birth time, and walks without recursion. A missing or reused PID cannot silently become a different process in the same stream. The report includes state, process count, CPU cores, memory bytes, maximum reported GPU utilization and summed VRAM with partial-data flags. No command line, title or working folder is added.
 
 ## Hardware specifications
 
