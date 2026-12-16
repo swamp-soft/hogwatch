@@ -12,6 +12,7 @@ import sys
 import tarfile
 import zipfile
 
+import crate_notices
 import suite
 
 WINDOWS = sys.platform == "win32"
@@ -98,22 +99,7 @@ def notices(packages):
         parts.extend([f"{name} — {copyright_line}", text])
 
     parts.append(f"Cargo packages for {TARGET} (including build dependencies)")
-    by_text = {}
-    for pkg in sorted(packages, key=lambda p: (p["name"], p["version"])):
-        name = f"{pkg['name']} {pkg['version']}"
-        parts.append(f"{name}   {pkg['license']}")
-        folder = Path(pkg["manifest_path"]).parent
-        for file in sorted(folder.iterdir()):
-            if file.is_file() and re.match(r"^(licen[cs]e|notice|copying|copyright|unlicense)", file.name, re.I):
-                text = file.read_text("utf8").strip()
-                by_text.setdefault(text, []).append(name)
-    # Some packages publish their SPDX declaration without a standalone license file.
-    for text, owners in by_text.items():
-        if text.startswith("Boost Software License"):
-            owners.extend(p["name"] for p in packages if p["name"] == "clipboard-win")
-        if text.startswith("Apache License") and "Version 2.0" in text[:150]:
-            owners.append("Other packages offering Apache-2.0 above")
-        parts.extend([", ".join(owners), text])
+    parts.extend(crate_notices.sections(packages))
     return "\n\n".join(parts) + "\n"
 
 

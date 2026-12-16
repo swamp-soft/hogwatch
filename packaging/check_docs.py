@@ -40,6 +40,26 @@ def check(path, text, *, offline=False):
                 raise ValueError(f"Missing anchor in {path.name}: {target}")
 
 
+def check_notices(root):
+    from crate_notices import sections
+
+    crate = {
+        "name": "block2",
+        "version": "0.5.1",
+        "license": "MIT",
+        "manifest_path": root / "Cargo.toml",
+    }
+    output = sections([crate, dict(crate, name="hexf-parse", license="CC0-1.0")])
+    assert any("MIT License" in item for item in output)
+    assert any("CC0 1.0 Universal" in item for item in output)
+    try:
+        sections([dict(crate, version="0.0.0")])
+    except ValueError as error:
+        assert "missing license" in str(error)
+    else:
+        raise AssertionError("Unreviewed package accepted")
+
+
 def main():
     hogwatch = (ROOT / "engine").is_dir()
     if hogwatch:
@@ -65,6 +85,7 @@ def main():
     assert plistlib.loads(plistlib.dumps(info))["CFBundleExecutable"] == executable
     with tempfile.TemporaryDirectory() as private:
         work = Path(private)
+        check_notices(work)
         content = work / "stage"
         content.mkdir()
         (content / "README.md").write_bytes(offline.encode("utf8"))
