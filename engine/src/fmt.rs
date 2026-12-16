@@ -326,7 +326,7 @@ mod tests {
         assert!(text.contains("available") && !text.contains("commit"));
         assert!(memory_capacity(&MemStats::default()).contains("unavailable"));
         if cfg!(target_os = "macos") {
-            assert!(!memory_detail(4 << 20, 0).contains("0 MB"));
+            assert_eq!(memory_detail(4 << 20, 0), "4.0 MB footprint/RSS");
         }
     }
 

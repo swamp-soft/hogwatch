@@ -76,33 +76,51 @@ pub fn mem_stats() -> MemStats {
             number(c"hw.pagesize").unwrap_or(0),
         )
     });
-    let mut out = MemStats::default();
-    let mut stats = std::mem::MaybeUninit::<libc::vm_statistics64>::uninit();
+    // SAFETY: vm_statistics64 contains only integer fields. Older kernels
+    // can return a prefix, so initialize the entire destination up front.
+    let mut stats: libc::vm_statistics64 = unsafe { std::mem::zeroed() };
     let mut count = libc::HOST_VM_INFO64_COUNT;
-    // SAFETY: HOST_VM_INFO64 and its matching count describe the exact
-    // aligned buffer. Reject errors and short responses before assuming init.
-    let vm = unsafe {
-        if libc::host_statistics64(
+    // SAFETY: count is in integer_t words and matches the writable buffer.
+    let rc = unsafe {
+        libc::host_statistics64(
             host(),
             libc::HOST_VM_INFO64,
-            stats.as_mut_ptr().cast(),
+            std::ptr::from_mut(&mut stats).cast(),
             &mut count,
-        ) != libc::KERN_SUCCESS
-            || count != libc::HOST_VM_INFO64_COUNT
-            || page == 0
-        {
-            return out;
-        }
-        stats.assume_init()
+        )
     };
-    out.phys_total = total;
-    // Inactive pages are potentially reclaimable. Speculative pages are
-    // already included in free_count. Never add all purgeable pages twice.
-    out.phys_avail = (u64::from(vm.free_count) + u64::from(vm.inactive_count))
+    if rc != libc::KERN_SUCCESS {
+        return MemStats::default();
+    }
+    memory_from_vm(total, page, &stats, count)
+}
+
+// Mach versioning follows <mach/host_info.h>. The libc crate can describe
+// a newer revision than the host OS. Only consume fields reported by Mach.
+const VM_REV0: u32 = (std::mem::offset_of!(libc::vm_statistics64, decompressions)
+    / size_of::<libc::integer_t>()) as u32;
+const VM_REV1: u32 = (std::mem::offset_of!(libc::vm_statistics64, swapped_count)
+    / size_of::<libc::integer_t>()) as u32;
+
+fn memory_from_vm(total: u64, page: u64, vm: &libc::vm_statistics64, count: u32) -> MemStats {
+    if total == 0 || page == 0 || !(VM_REV0..=libc::HOST_VM_INFO64_COUNT).contains(&count) {
+        return MemStats::default();
+    }
+    // Speculative pages are included in free_count. Inactive pages may
+    // be reclaimed. Adding purgeable pages as well would double-count.
+    let available = (u64::from(vm.free_count) + u64::from(vm.inactive_count))
         .saturating_mul(page)
         .min(total);
-    out.system_cache = u64::from(vm.external_page_count).saturating_mul(page);
-    out
+    MemStats {
+        phys_total: total,
+        phys_avail: available,
+        system_cache: if count >= VM_REV1 {
+            u64::from(vm.external_page_count).saturating_mul(page)
+        } else {
+            0
+        },
+        ..MemStats::default()
+    }
 }
 
 pub fn with_process_counts(
@@ -199,6 +217,23 @@ pub mod details {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reads_older_vm_revisions_without_using_their_missing_tail() {
+        // SAFETY: this fixture is an all-integer C struct.
+        let mut vm: libc::vm_statistics64 = unsafe { std::mem::zeroed() };
+        vm.free_count = 3;
+        vm.inactive_count = 5;
+        vm.external_page_count = 4;
+        let read = |words| memory_from_vm(16 * 4096, 4096, &vm, words);
+        for count in [VM_REV0, VM_REV1, libc::HOST_VM_INFO64_COUNT] {
+            let m = read(count);
+            assert_eq!(m.phys_total, 16 * 4096);
+            assert_eq!(m.phys_avail, 8 * 4096);
+            assert_eq!(m.system_cache, if count >= VM_REV1 { 4 * 4096 } else { 0 });
+        }
+        assert_eq!(read(VM_REV0 - 1), MemStats::default());
+        assert_eq!(read(libc::HOST_VM_INFO64_COUNT + 1), MemStats::default());
+    }
     #[test]
     fn wraps_cpu_ticks_and_bounds_memory() {
         assert!((busy([1, 2, 5, 0], [u32::MAX, 0, 1, 0]) - 0.5).abs() < 0.01);
