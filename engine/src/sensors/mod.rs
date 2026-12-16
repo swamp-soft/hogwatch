@@ -9,12 +9,12 @@ use serde::Serialize;
 
 #[cfg(target_os = "linux")]
 mod linux;
-mod nvml;
+pub(crate) mod nvml;
 pub mod setup;
 #[cfg(target_os = "linux")]
 use linux::Provider;
 #[cfg(windows)]
-mod windows;
+pub(crate) mod windows;
 #[cfg(windows)]
 use windows::Provider;
 

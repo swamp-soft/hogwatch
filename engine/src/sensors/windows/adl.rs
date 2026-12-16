@@ -93,6 +93,10 @@ impl Adl {
     }
 
     pub(super) fn collect(&self, batch: &mut Batch) {
+        self.visit(|out, id, i| out.decode(batch, id, i));
+    }
+
+    fn visit(&self, mut visit: impl FnMut(&Output, i32, i32)) {
         let mut n = 0;
         // SAFETY: context is live and used only by its creating worker.
         if unsafe { (self.count)(self.context, &mut n) } != 0 {
@@ -118,7 +122,68 @@ impl Adl {
                 continue;
             }
             seen.push(id);
-            out.decode(batch, id, i);
+            visit(&out, id, i);
+        }
+    }
+}
+
+// ADLMemoryInfo2 and ADLBiosInfo in the public GPUOpen ADL SDK.
+#[repr(C)]
+struct MemoryInfo {
+    size: i64,
+    kind: [u8; 256],
+    bandwidth: i64,
+    hyper: i64,
+    invisible: i64,
+    visible: i64,
+}
+#[repr(C)]
+struct BiosInfo {
+    part: [u8; 256],
+    version: [u8; 256],
+    date: [u8; 256],
+}
+const _: () = assert!(size_of::<MemoryInfo>() == 296 && size_of::<BiosInfo>() == 768);
+
+/// Only used when both DXGI and ADL find a single Radeon. No index guessing.
+pub(crate) fn inventory(card: &mut crate::hardware::Graphics) {
+    type Memory = unsafe extern "system" fn(Context, i32, *mut MemoryInfo) -> i32;
+    type Bios = unsafe extern "system" fn(Context, i32, *mut BiosInfo) -> i32;
+    let Some(adl) = Adl::open() else { return };
+    let mut active = Vec::new();
+    adl.visit(|out, _, i| {
+        let clock = |slot: usize| match out.sensors[slot] {
+            [1, n @ 1..=40000] => Some(n as u32),
+            _ => None,
+        };
+        active.push((i, clock(1), clock(2), clock(41)));
+    });
+    let [(index, core, memory, width)] = active.as_slice() else {
+        return;
+    };
+    card.core_clock_mhz = *core;
+    card.memory_clock_mhz = memory.or(card.memory_clock_mhz);
+    card.link = width
+        .filter(|n| matches!(n, 1 | 2 | 4 | 8 | 16 | 32))
+        .map(|n| format!("PCIe x{n}"));
+    let string = |b: &[u8]| crate::hardware::clean(&String::from_utf8_lossy(b));
+    // SAFETY: optional symbols from the live, system-only ADL2 module. Each
+    // fixed-layout, integer-only output is initialized before the driver call.
+    unsafe {
+        if let Some(f) = GetProcAddress(adl._module.0, s!("ADL2_Adapter_MemoryInfo2_Get")) {
+            let mut info: MemoryInfo = std::mem::zeroed();
+            let get = std::mem::transmute::<unsafe extern "system" fn() -> isize, Memory>(f);
+            if get(adl.context, *index, &mut info) == 0 {
+                card.memory_type = string(&info.kind);
+                card.memory_bandwidth_mb_s = u64::try_from(info.bandwidth).ok().filter(|v| *v > 0);
+            }
+        }
+        if let Some(f) = GetProcAddress(adl._module.0, s!("ADL2_Adapter_VideoBiosInfo_Get")) {
+            let mut info: BiosInfo = std::mem::zeroed();
+            let get = std::mem::transmute::<unsafe extern "system" fn() -> isize, Bios>(f);
+            if get(adl.context, *index, &mut info) == 0 {
+                card.bios = string(&info.version);
+            }
         }
     }
 }

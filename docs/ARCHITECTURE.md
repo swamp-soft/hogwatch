@@ -74,6 +74,17 @@ duckdb -c "COPY (SELECT * FROM read_json_auto('trace.jsonl')) TO 'trace.parquet'
 2. **`tui/src/term_unix.rs` (~150 LOC):**
    - `termios` raw mode, `SIGWINCH` resize handling, SGR mouse (`\x1b[?1006h`), `poll(2)` idle wait, and `pbcopy` clipboard.
 
+On Linux, `engine/src/linux/gpu.rs` reads utilization and memory together from one device. The worker first tries NVIDIA NVML device zero, then looks for an AMDGPU DRM card with `gpu_busy_percent` and the most reported VRAM. Its choice is fixed for the sampler lifetime. The worker never holds the snapshot lock over a driver call. A failed sample clears the snapshot and a blocked driver loses validity after two seconds, measured from the start of the call. Per-process counters remain absent. See the [AMDGPU utilization ABI](https://docs.kernel.org/gpu/amdgpu/thermal.html), [memory accounting](https://docs.kernel.org/gpu/amdgpu/driver-misc.html) and [NVML C ABI](https://github.com/NVIDIA/go-nvml/blob/main/pkg/nvml/nvml.h).
+
+## Hardware specifications
+
+`engine/src/hardware` owns the F6 inventory and the `hogwatch.hardware.v1` schema. It caches one snapshot per inspector, reuses snapshots for 30 seconds when reopening a view and allows one outstanding reader. The UI can keep rendering if a driver times out. The CLI and captures wait for a bounded interval. Neither path launches a helper.
+
+- CPU identification uses supported CPUID leaves. Cache capacities describe individual cache instances. Core clocks from the helper and Linux frequency readings are samples.
+- Windows combines local WMI, DXGI, storage queries and optional Radeon ADL data. The helper can supply DDR4 timings on explicitly recognized controllers. Missing information stays unavailable. No speed-to-latency conversion or SPD profile inference takes place.
+- Linux reads sysfs, accessible SMBIOS memory records and EDAC. Storage can use read-only NVMe health requests and optional local smartctl results. The report selects individual fields instead of forwarding vendor or driver buffers.
+- Storage distinguishes firmware-reported health, NVMe health counters, ATA attributes, device TRIM support and OS discard policy. It sends no discard requests.
+
 ## Hardware telemetry
 
 `engine/src/sensors` owns the sensor session, separate from the process sampler. Each window lazily creates a worker. The dashboard tiles, sensor view, configuration preview, fan alerts and room share that worker. At most one request can be outstanding. Switching views keeps history while a consumer is active. Disabling all consumers clears the session and discards any pending response. Pausing stops requests. The desktop also skips polling while minimized. The worker waits between requests. Blocking provider calls cannot delay process sampling, keyboard input or shutdown. An eight-second timeout clears stale readings. A blocked provider must return before the same worker can accept another request. CLI sensor export uses the same provider and exits with an error on timeout.
@@ -91,6 +102,8 @@ To add a provider, implement collection inside the platform module. Validate uni
 The F4 dialog in both clients uses `engine/src/sensors/setup.rs`. Coverage considers each enabled group individually. Native GPU, storage or RPM data cannot mask a missing CPU or board reading. The optional Windows pairing script supplies a build-time SHA-256 digest. On confirmation a worker checks the adjacent local executable, rejects redirected helper objects and holds read-only handles across the Windows approval request. A session mutex limits simultaneous launches. The normal pipe reader remains the source of truth for connection state. The CLI, capture modes and preferences do not launch the helper.
 
 ## Shared dashboard and Situation Room
+
+The terminal F7 view consumes the same panel visibility flags and sampled frame as the desktop. Its pane rectangles also define mouse targets. Focus, per-pane scroll offsets, workload sort and zoom live in `tui/src/room.rs`. This input context handles no process management actions.
 
 `engine/src/dashboard.rs` stores visible tiles, room panels, startup choice, aliases, pins and RPM thresholds in a size-bounded JSON file. Both frontends apply settings explicitly. An editor merges changed fields against the latest saved file before the atomic replacement. This preserves unrelated edits saved by a second open window. Monitor values and management unlock state never enter the file. Pins and thresholds include the provider ID and original name to avoid following a reused slot. Local warning thresholds inspect the last three samples and leave the provider's alarm flag intact.
 
@@ -118,9 +131,9 @@ Source filtering happens during report construction. No process labels, argument
 
 ## Local task coordination
 
-`engine/src/queue` is the shared implementation for both binaries and the terminal F5 view. It accepts up to 128 short task IDs and integer costs in millicores and MiB. It has no command or script fields. Tasks and worker names are local metadata. They never appear in agent summaries. A worker supplies its own ID, independent of process attribution.
+`engine/src/queue` is the shared implementation for both binaries and the terminal F5 view. It accepts up to 128 short task IDs and integer costs in millicores, MiB and percentage points of GPU utilization. It has no command or script fields. Tasks and worker names are local metadata. They never appear in agent summaries. A worker supplies its own ID, independent of process attribution.
 
-`Capacity` uses the last primed frame and no saved user thresholds. It subtracts a capped reserve and every live claim from CPU and RAM, and live VRAM claims from dedicated VRAM. A requested counter with no sample yields an unknown estimate. The minimum whole number of tasks that fit across required resources is the current slot estimate. The estimate may count running work twice. It cannot enforce limits on the OS, detect every workload or guarantee future headroom.
+`Capacity` uses the last primed frame and no saved user thresholds. It subtracts capped reserves from CPU and RAM, five percentage points from GPU headroom, and every live claim from its corresponding resource. The CPU/RAM and GPU/VRAM comparisons are independent. Combined slots require both. A zero GPU and VRAM request previews a 20% and 2048 MiB GPU budget but does not add either to the claim. Each job is admitted against its own explicit costs. A requested counter with no sample yields an unknown estimate. The minimum whole number of tasks that fit across required resources is the current slot estimate. The estimate may count running work twice. It cannot enforce limits on the OS, detect every workload or guarantee future headroom.
 
 Readers open an atomic file snapshot without a lock or any writes. Writers obtain an exclusive handle on Windows or `flock` on Linux on a stable sibling lock file. They load and validate the latest state, expire leases, recheck the operation and atomically replace the JSON file through a synced temporary file. A claim requires a frame within five seconds of the locked snapshot. No worker holds the lock while sampling or running a job. Keep this directory on a local filesystem with reliable locking and replacement semantics.
 

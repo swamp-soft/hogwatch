@@ -115,6 +115,7 @@ pub struct HogApp {
     sensor_focus: Option<String>,
     pub sensors: hogwatch_engine::sensors::Monitor,
     setup: hogwatch_engine::sensors::setup::Setup,
+    specs: hogwatch_engine::hardware::Inspector,
     qa: Option<super::qa::Qa>,
 }
 
@@ -176,6 +177,7 @@ impl HogApp {
             dock: None,
             sensors: Default::default(),
             setup: Default::default(),
+            specs: Default::default(),
             qa: None,
         }
     }
@@ -197,6 +199,13 @@ impl HogApp {
     fn toggle_fullscreen(ctx: &egui::Context) {
         let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
+    }
+
+    pub fn show_specs(&mut self, page: hogwatch_engine::hardware::Page) {
+        if self.kill.is_none() && self.management.is_none() && self.editor.is_none() {
+            self.room.lock();
+            self.specs.open(page);
+        }
     }
 
     pub fn configure(&mut self) {
@@ -497,12 +506,18 @@ impl eframe::App for HogApp {
             self.ensure_rows(&f);
         }
         self.shortcuts(ctx, &f);
-        self.drive_qa(ctx, &f);
+        self.specs.poll();
+        if self.specs.busy() && self.specs.error.is_none() {
+            ctx.request_repaint_after(Duration::from_millis(80));
+        } else {
+            self.drive_qa(ctx, &f);
+        }
         let oled_offset = self.apply_oled_shift(ctx);
-        if !self.room.open || self.editor.is_some() {
+        if self.specs.page.is_none() && (!self.room.open || self.editor.is_some()) {
             self.header(ctx, &f, oled_offset);
         }
         let enabled = self.sensors.open
+            || self.specs.page.is_some()
             || self.setup.is_open()
             || matches!(self.management, Some(super::room::Management::Fans(_)))
             || self.qa.as_ref().is_some_and(|qa| qa.panel.is_some())
@@ -522,6 +537,10 @@ impl eframe::App for HogApp {
                 self.sensors
                     .next_poll(Duration::from_secs_f32(self.interval)),
             );
+        }
+        if self.specs.page.is_some() {
+            super::specs::show(ctx, &mut self.specs, &f, &self.sensors, self.paused);
+            return;
         }
         let room = self.room.open && self.editor.is_none();
         let layout = self.editor.as_ref().map_or(&self.layout, |e| &e.layout);
@@ -597,6 +616,7 @@ impl eframe::App for HogApp {
                 &mut self.sensor_focus,
                 &self.layout,
                 &mut self.setup,
+                &mut self.specs,
             );
             return;
         }
@@ -679,6 +699,7 @@ impl HogApp {
                 Action::Dashboard => self.room.open(false),
                 Action::Configure => self.configure(),
                 Action::Displays => self.display_settings(None),
+                Action::Specs => self.show_specs(hogwatch_engine::hardware::Page::Overview),
                 Action::Pause => self.toggle_pause(),
                 Action::Theme => {
                     let id = self.themes.next_after(&self.active_theme.id).id.clone();
@@ -725,10 +746,21 @@ impl HogApp {
         if self.management.is_some() {
             return;
         }
+        if self.specs.page.is_some() {
+            if ctx.input(|i| i.key_pressed(Key::F11)) {
+                Self::toggle_fullscreen(ctx);
+            }
+            super::specs::key(ctx, &mut self.specs);
+            return;
+        }
         if self.setup.is_open() {
             if ctx.input(|i| i.key_pressed(Key::F4)) {
                 self.setup.close();
             }
+            return;
+        }
+        if self.kill.is_none() && self.editor.is_none() && ctx.input(|i| i.key_pressed(Key::F6)) {
+            self.show_specs(hogwatch_engine::hardware::Page::Overview);
             return;
         }
         if self.kill.is_none() && self.qa.is_none() && ctx.input(|i| i.key_pressed(Key::F4)) {
@@ -1046,6 +1078,10 @@ impl HogApp {
                             .on_hover_text("Monitor map and window placement (F3)").clicked() {
                             self.display_settings(None);
                         }
+                        if width>=960. && !self.sensors.open && self.kill.is_none() && self.editor.is_none()
+                            && ui.button("Specs").on_hover_text("Processor, graphics, board, memory and storage (F6)").clicked() {
+                            self.show_specs(hogwatch_engine::hardware::Page::Overview);
+                        }
                         let button = if self.sensors.open { "Dashboard" } else { "Sensors" };
                         if self.kill.is_none() && self.editor.is_none() && ui.add(egui::Button::selectable(self.sensors.open, button))
                             .on_hover_text("Switch between processes and hardware sensors (S)").clicked() {
@@ -1124,6 +1160,7 @@ impl HogApp {
             return;
         }
         let visible = |t: Tile| self.layout.enabled(t) && t.resource_available(f);
+        let mut target = None;
 
         egui::TopBottomPanel::top("cards")
             .show_separator_line(false)
@@ -1145,7 +1182,11 @@ impl HogApp {
                             format!("{:.1}%", f.cpu * 100.0),
                             f.cpu,
                             theme::cpu(),
-                            format!("{busy_cores:.1} of {} threads busy", f.logical_cpus),
+                            format!(
+                                "{} · {busy_cores:.1} of {} threads busy",
+                                hogwatch_engine::hardware::short_brand(),
+                                f.logical_cpus
+                            ),
                         ),
                         (
                             "MEM",
@@ -1199,7 +1240,7 @@ impl HogApp {
                                 continue;
                             }
                             let (rect, resp) =
-                                ui.allocate_exact_size(vec2(w, 38.0), Sense::hover());
+                                ui.allocate_exact_size(vec2(w, 38.0), Sense::click());
                             let p = ui.painter_at(rect);
                             p.rect_filled(rect, CornerRadius::same(8), theme::card());
                             p.rect_stroke(
@@ -1232,9 +1273,10 @@ impl HogApp {
                                 frac,
                                 col,
                             );
-                            if !tip.is_empty() {
-                                resp.on_hover_text(tip);
+                            if resp.clicked() {
+                                target = Some(tile);
                             }
+                            resp.on_hover_text(format!("{tip}\nOpen hardware specifications (F6)"));
                         }
                     });
                     return;
@@ -1252,7 +1294,11 @@ impl HogApp {
                     CardSpec {
                         label: "CPU",
                         value: format!("{:.1}%", f.cpu * 100.0),
-                        sub: format!("{busy_cores:.1} of {} threads busy", f.logical_cpus),
+                        sub: format!(
+                            "{} · {busy_cores:.1} of {} threads busy",
+                            hogwatch_engine::hardware::short_brand(),
+                            f.logical_cpus
+                        ),
                         color: theme::cpu(),
                         hist: &f.history.cpu,
                         cores: Some(&f.per_core),
@@ -1306,18 +1352,35 @@ impl HogApp {
                 let specs: Vec<_> = Tile::RESOURCES
                     .into_iter()
                     .zip(specs)
-                    .filter_map(|(tile, card)| visible(tile).then_some(card))
+                    .filter(|(tile, _)| visible(*tile))
                     .collect();
                 for row in specs.chunks(per_row) {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = gap;
-                        for c in row {
-                            card(ui, vec2(w, h), c);
+                        for (tile, c) in row {
+                            if card(ui, vec2(w, h), c)
+                                .on_hover_text(format!(
+                                    "{}\nOpen hardware specifications (F6)",
+                                    c.sub
+                                ))
+                                .clicked()
+                            {
+                                target = Some(*tile);
+                            }
                         }
                     });
                     ui.add_space(if per_row == 2 { gap - 6.0 } else { 0.0 });
                 }
             });
+        if let Some(tile) = target {
+            use hogwatch_engine::hardware::Page;
+            self.show_specs(match tile {
+                Tile::Cpu => Page::Cpu,
+                Tile::Memory => Page::Memory,
+                Tile::Gpu | Tile::Vram => Page::Gpu,
+                Tile::Sensor(_) => Page::Overview,
+            });
+        }
     }
 
     // --------------------------------------------------------------------------------------------
@@ -1635,8 +1698,11 @@ impl HogApp {
             .show(ctx, |ui| {
                 self.toolbar(ui, f);
                 ui.add_space(6.0);
-                let cols =
-                    Columns::new(ui.available_width(), f.gpu.available, f.gpu.vram_total > 0);
+                let cols = Columns::new(
+                    ui.available_width(),
+                    f.gpu.per_process(),
+                    f.gpu.per_process() && f.gpu.vram_total > 0,
+                );
                 self.table_header(ui, &cols);
                 self.ensure_rows(f);
 
@@ -2811,7 +2877,7 @@ struct CardSpec<'a> {
     cores: Option<&'a [f32]>,
 }
 
-fn card(ui: &mut Ui, size: Vec2, c: &CardSpec<'_>) {
+fn card(ui: &mut Ui, size: Vec2, c: &CardSpec<'_>) -> egui::Response {
     let CardSpec {
         label,
         ref value,
@@ -2820,7 +2886,7 @@ fn card(ui: &mut Ui, size: Vec2, c: &CardSpec<'_>) {
         hist,
         cores,
     } = *c;
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let p = ui.painter_at(rect);
     p.rect_filled(rect, CornerRadius::same(12), theme::card());
     p.rect_stroke(
@@ -2894,6 +2960,7 @@ fn card(ui: &mut Ui, size: Vec2, c: &CardSpec<'_>) {
             }
         }
     }
+    response
 }
 
 fn draw_logo(p: &egui::Painter, r: Rect) {

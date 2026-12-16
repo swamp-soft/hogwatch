@@ -112,11 +112,16 @@ impl Board<'_, '_> {
                 theme::cpu(),
                 "PROCESSOR",
                 format!("{:.1}%", f.cpu * 100.),
-                format!(
-                    "{:.1} of {} cores busy",
-                    f.cpu * f.logical_cpus as f32,
-                    f.logical_cpus
-                ),
+                if r.width() / k >= 365. {
+                    format!(
+                        "{} · {:.1}/{} threads busy",
+                        hogwatch_engine::hardware::short_brand(),
+                        f.cpu * f.logical_cpus as f32,
+                        f.logical_cpus
+                    )
+                } else {
+                    hogwatch_engine::hardware::short_brand().to_owned()
+                },
                 &f.history.cpu,
             ),
             Tile::Memory => (
@@ -296,7 +301,7 @@ impl Board<'_, '_> {
         } else {
             0.
         };
-        let gpu = if f.gpu.available && head.width() > 490. * k {
+        let gpu = if f.gpu.per_process() && head.width() > 490. * k {
             72. * k
         } else {
             0.

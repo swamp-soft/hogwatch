@@ -72,10 +72,17 @@ impl EngineType {
 pub struct GpuTotals {
     pub available: bool,
     pub adapter_name: String,
-    /// Busiest engine on the primary adapter, 0..=100.
+    /// Busiest Windows engine or Linux driver utilization, 0..=100.
     pub util: f32,
     pub vram_used: u64,
     pub vram_total: u64,
+}
+
+impl GpuTotals {
+    /// Aggregate Linux telemetry does not establish per-process attribution.
+    pub fn per_process(&self) -> bool {
+        cfg!(windows) && self.available
+    }
 }
 
 #[derive(Debug, Clone)]

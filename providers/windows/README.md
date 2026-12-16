@@ -66,6 +66,12 @@ cargo test --locked -p hogwatch-engine sensor_host_interop -- --ignored
 
 No service, automatic elevation, control settings, profiles or persisted log files are used. The library opens only its CPU and motherboard hardware groups. The helper requests temperatures, watts and RPM. It never requests a fan duty cycle or applies a fan curve. The room's optional handoff to cooling applications is a separate desktop action. Device and firmware support varies. Use one low-level monitoring application at a time if readings become intermittent.
 
+### Optional clock and timing fields
+
+F6 and `--hardware` can read two additional arrays from a connected helper. Earlier snapshots without these fields still work. The helper separates CPU core clock samples in MHz from bus and effective clock readings. A refresh reads the latest sample.
+
+On AMD Family 19h Model 21h (Vermeer), the helper makes one read-only DDR4 timing snapshot at startup. It takes the hardware library’s PCI mutex with a bounded wait, checks channel state and field bounds, and returns only validated channel values. A busy mutex, unsupported CPU, unavailable PawnIO module or invalid reading leaves timings absent. These values represent active controller settings. They do not enumerate SPD or overclocking profiles. Reconnect the helper after a hardware configuration change.
+
 ## Connection status
 
 | JSONL `helper` | Meaning |

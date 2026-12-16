@@ -37,6 +37,7 @@ pub(super) enum Action {
     Dashboard,
     Configure,
     Displays,
+    Specs,
     Fullscreen,
     Pause,
     Theme,
@@ -302,6 +303,16 @@ impl Board<'_, '_> {
             "Configure panels (F2) or open the display map (F3)",
         ) {
             *self.action = Action::Configure;
+        }
+        if r.width() >= 970. * k
+            && control(
+                "specs",
+                "Specs",
+                theme::text2(),
+                "CPU, GPU, board, memory and storage (F6)",
+            )
+        {
+            *self.action = Action::Specs;
         }
         if r.width() >= 1260. * k
             && control(

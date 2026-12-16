@@ -5,12 +5,12 @@ use super::{
 };
 use hogwatch_engine::queue::Job;
 
-const LABELS: [&str; 4] = ["Task ID", "CPU cores", "RAM MiB", "VRAM MiB"];
+const LABELS: [&str; 5] = ["Task ID", "CPU cores", "RAM MiB", "VRAM MiB", "GPU %"];
 
 #[derive(Debug)]
 pub(super) struct Form {
     original: Option<(String, u64)>,
-    fields: [String; 4],
+    fields: [String; 5],
     field: usize,
     cursor: usize,
     selected: bool,
@@ -23,6 +23,7 @@ impl Form {
             original: original.map(|j| (j.task.clone(), j.id)),
             fields: [
                 original.map(|j| j.task.clone()).unwrap_or_default(),
+                String::new(),
                 String::new(),
                 String::new(),
                 String::new(),
@@ -41,6 +42,7 @@ impl Form {
         self.fields[1] = render::cpu(d.millicores.into());
         self.fields[2] = d.memory_mib.to_string();
         self.fields[3] = d.vram_mib.to_string();
+        self.fields[4] = d.gpu_pct.to_string();
     }
 
     pub(super) fn select(&mut self, i: usize) {
@@ -51,7 +53,12 @@ impl Form {
     }
 
     fn cost(&self) -> Result<Demand, &'static str> {
-        Demand::from_fields(&self.fields[1], &self.fields[2], &self.fields[3])
+        Demand::from_fields(
+            &self.fields[1],
+            &self.fields[2],
+            &self.fields[3],
+            &self.fields[4],
+        )
     }
 
     fn change(&self) -> Result<Action, &'static str> {
@@ -84,8 +91,8 @@ impl Form {
                 Ok(action) => return Some(action),
                 Err(reason) => self.error = Some(reason.into()),
             },
-            Key::Tab | Key::Down => self.select((i + 1) % 4),
-            Key::BackTab | Key::Up => self.select((i + 3) % 4),
+            Key::Tab | Key::Down => self.select((i + 1) % LABELS.len()),
+            Key::BackTab | Key::Up => self.select((i + LABELS.len() - 1) % LABELS.len()),
             Key::Char('a') if mods.ctrl => self.select(i),
             Key::Char(_) if mods.ctrl => {}
             Key::Char('[' | ']') => {
@@ -167,7 +174,7 @@ impl Form {
         let x = r.x + (r.w - w) / 2;
         let y = r.y + (r.h - h) / 2;
         let wide = w >= 66;
-        let roomy = h >= 16;
+        let roomy = h >= 17;
         let title = if self.original.is_some() {
             "Edit task"
         } else {
@@ -227,7 +234,8 @@ impl Form {
             0 => "1-48 characters. Letters, 0-9, . _ -",
             1 => "0.001 to 1024 logical cores",
             2 => "1 to 16777216 MiB of RAM",
-            _ => "Set to 0 to skip the VRAM check",
+            3 => "Set to 0 to skip the VRAM check",
+            _ => "0-100% of GPU. 0 skips usage.",
         };
         c.text_elided(x + 1, bottom - 5, w - 2, tip, dim);
         let (feedback, style) = if pending {
@@ -325,7 +333,7 @@ mod tests {
         form.input(Key::Char('b'), mods);
         assert_eq!(form.fields[0], "b");
         form.input(Key::BackTab, mods);
-        assert_eq!(form.field, 3);
+        assert_eq!(form.field, 4);
         form.input(Key::Delete, mods);
         assert!(form.input(Key::Enter, mods).is_none());
         assert!(form.error.is_some());

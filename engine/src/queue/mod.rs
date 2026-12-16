@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub use capacity::{Available, Capacity, Demand, DemandUpdate, Estimate};
+pub use capacity::{Available, Capacity, Demand, DemandUpdate, Estimate, SlotComparison};
 pub use cli::{HELP, run};
 pub use store::{Snapshot, Store};
 
@@ -148,6 +148,7 @@ impl Snapshot {
             "waiting": self.queue.jobs.len() - active,
             "claimed": active,
             "estimate": cap.estimate(Demand::default()),
+            "slots":cap.compare(Demand::default()),
             "available": cap.available,
         })
     }

@@ -5,12 +5,12 @@
 | Platform | Desktop and terminal | Platform features |
 |---|---|---|
 | Windows x64 | `hogwatch.exe` and `hogwatch-tui.exe` | GPU and dedicated VRAM when available, window responsiveness, separate dashboard and Situation Room windows, and confirmed process actions |
-| Linux x86-64 preview | `hogwatch` and `hogwatch-tui` | Read-only procfs monitoring, X11 or Wayland desktop, terminal over SSH, JSONL export. Hardware sensors depend on system drivers and permissions. GPU utilization, VRAM usage, window responsiveness and termination are unavailable. |
+| Linux x86-64 preview | `hogwatch` and `hogwatch-tui` | Read-only procfs monitoring, X11 or Wayland desktop, terminal over SSH, JSONL export. Hardware sensors depend on system drivers and permissions. GPU and VRAM totals use AMDGPU or NVIDIA NVML when available. Per-process GPU usage, window responsiveness and termination are unavailable. |
 | macOS | Portable core tests only | No desktop or terminal binary yet |
 
 ## Choose a dashboard
 
-Press **F5** in the terminal for the [agent workspace and local task queue](#agent-workspace-and-local-queue). Press **F4** in either app for sensor coverage and setup.
+In the terminal, press **F5** for [agents and task slots](#agent-workspace-and-local-queue) or **F7** for the [Situation Room](#situation-room). Both apps have **F4** for sensor setup and **F6** for [hardware specifications](#hardware-specifications).
 
 The default view combines process groups, resource usage and live hardware tiles. Click a sensor tile to inspect its channels. A wide window keeps the process table beside the sensor details. A narrow window opens the selected sensor group in the detail view.
 
@@ -53,7 +53,7 @@ hogwatch --room --fullscreen
 hogwatch --room --monitor secondary --placement left
 ```
 
-Press **R** to switch between the room and the desktop dashboard, and **F11** for full screen. Snap a window to a half or corner to change the layout. The room uses the available area after display scaling. **F2 → Situation Room** controls the five panels. Hiding unavailable hardware or a selected panel makes room for the others. An empty agent panel collapses when the other workloads panel is enabled. The terminal uses its regular dashboard when the saved desktop start view is Situation Room.
+Press **R** to switch between the room and the desktop dashboard, and **F11** for full screen. Snap a window to a half or corner to change the layout. The room uses the available area after display scaling. **F2 → Situation Room** controls the five panels. Hiding unavailable hardware or a selected panel makes room for the others. An empty agent panel collapses when the other workloads panel is enabled. Both apps honor the saved Situation Room startup choice.
 
 | Window | Room layout |
 |---|---|
@@ -69,6 +69,29 @@ Click a workload to follow its group through resorting. The short agent ID is th
 - **Processes** freezes the candidate list. On Windows choose a PID, its tree or a group and review the confirmation. The existing system and launcher protections and PID plus creation-time checks still apply. Linux process actions remain read-only.
 - **Fans → RPM alerts** sets optional minimums for individual fans. Three consecutive low readings trigger a warning. One healthy reading clears it. A missing reading resets the history. Keep alerts off for fans designed to stop at idle. Saved alerts keep sensor sampling enabled even with hidden tiles. Pausing, minimizing or closing the app suspends monitoring.
 - **Fans → Cooling controls** can open installed controllers in their standard locations after confirmation. On Windows these include Argus Monitor, AMD Software and Fan Control. On Linux they include CoolerControl and Fancontrol GUI. On compatible Windows installations you can request an existing [Fan Control configuration](https://getfancontrol.com/docs/) from its `Configurations` folder. Starting a controller may apply saved settings. Verify the actual state there. Hogwatch does not write PWM values, modify curves or confirm changes made by another program.
+
+### Terminal Situation Room
+
+Run `hogwatch-tui --room` or press **F7**. Large terminals show five panels across three columns. Smaller terminals use two columns or focus on one panel. Use **Tab** or **1–5** to focus, **↑/↓**, **PgUp/PgDn** or the wheel to scroll, and **Enter** or a double-click to zoom. **c** and **m** sort workloads by cores and memory. **F2** sets panel visibility, **F4** checks sensor coverage, **F5** opens the queue and **F6** opens specs. **Esc** leaves zoom or returns to the dashboard. The terminal Room is read-only.
+
+## Hardware specifications
+
+Press **F6** or run `hogwatch-tui --hardware-view memory`. Switch pages with **1–6** or **←/→**, refresh the snapshot with **R** and go back with **Esc**. Opening the view does not prompt for elevation.
+
+| Page | What to look for |
+|---|---|
+| **1** Overview | CPU, graphics, board, memory and drive summaries. The live strip keeps updating independently of the snapshot. |
+| **2** CPU | CPU identification, family, model, stepping, topology, socket, caches, features and clock samples. |
+| **3** GPU | Per-adapter PCI identity, driver, dedicated and shared limits, link and vendor-reported memory details. |
+| **4** Board | Manufacturer, product, revision and BIOS version and date. |
+| **5** Memory | Slots, per-module part numbers, capacities, ranks, configured data rates, voltage and supported live controller timings. |
+| **6** Storage | Physical disks, firmware, health, NVMe SMART, ATA failure prediction and attributes, device TRIM support and OS policy or discard limits. |
+
+Fields depend on the hardware, permissions and driver. Firmware clocks and DIMM data rates describe configuration. The optional Windows helper can also sample core clocks and read active DDR4 timings on supported AMD Vermeer controllers. Connect it with **F4**, then refresh **F6**. Missing timings are never inferred from a DIMM speed or a part number. Linux reads accessible sysfs, DMI and EDAC fields. Guest systems often hide the physical host.
+
+A drive’s TRIM support and OS settings do not establish when a discard last ran. NVMe percentage used is a vendor endurance estimate. Raw ATA attributes are vendor-specific. No benchmark, self-test or TRIM is started.
+
+Both binaries accept `--hardware` for a single `hogwatch.hardware.v1` JSON snapshot. Review it before sharing. Model and part numbers, firmware and bus locations can identify a configuration. Serial numbers, device paths and machine names are excluded.
 
 ## Hardware sensors
 
@@ -252,6 +275,9 @@ hogwatch-tui --displays              Display details and predicted placements as
 hogwatch-tui --sensors               Inspect sensor channels
 hogwatch-tui --sensor-setup          Inspect available providers and gaps
 hogwatch-tui --agent-view            Open live agents, capacity and local tasks
+hogwatch-tui --room                  Open the terminal Situation Room
+hogwatch-tui --hardware-view cpu      Open hardware specifications
+hogwatch-tui --hardware              Read a hardware inventory as JSON
 hogwatch-tui --queue status          Inspect tasks and estimated slots as JSON
 hogwatch-tui --agents                One compact JSON report for an agent
 hogwatch-tui --jsonl 300             Stream 300 NDJSON process snapshots to stdout
@@ -270,31 +296,37 @@ Run `hogwatch-tui --agent-view` or press **F5**. The left pane ranks detected ag
 | **↑/↓**, **PgUp/PgDn**, **Home/End** | Select a row. A manual agent selection follows its ID across rank changes. **Home** follows the top group again. |
 | **c**, **m** | Rank by CPU cores or working memory. |
 | **[** and **]** | Preview a different budget per task. The choice applies to the next task you add. |
-| **a** | Add a task. Use **Tab** or **↑/↓** to change ID, CPU cores, RAM and VRAM. |
+| **g** | Switch between the GPU and Standard presets. |
+| **a** | Add a task. Use **Tab** or **↑/↓** to change ID, CPU cores, RAM, VRAM and GPU percent. |
 | **Enter**, **e** or **F2** | Edit a selected waiting task. Type to replace a field or use **←/→** to position the cursor. **Enter** saves and **Esc** discards the draft. |
 | **Delete** or **d**, then **Y** | Delete the selected waiting task after review. A worker must release or finish a claimed task. |
 | **F4**, **Space**, **Esc**, **q** | Inspect sensors, pause the view, go back or quit. Pausing does not stop a lease clock. |
 
-| Preset | Logical cores | RAM (MiB) | Dedicated VRAM (MiB) |
-|---|---:|---:|---:|
-| Light | 0.25 | 256 | 0 |
-| Standard | 1 | 1024 | 0 |
-| Build | 2 | 4096 | 0 |
-| Large | 4 | 8192 | 0 |
-| GPU | 1 | 2048 | 2048 |
+| Preset | Logical cores | RAM (MiB) | GPU (%) | Dedicated VRAM (MiB) |
+|---|---:|---:|---:|---:|
+| Light | 0.25 | 256 | 0 | 0 |
+| Standard | 1 | 1024 | 0 | 0 |
+| Build | 2 | 4096 | 0 | 0 |
+| Large | 4 | 8192 | 0 | 0 |
+| GPU | 1 | 2048 | 20 | 2048 |
 
-**What a slot means.** Each slot is one more task of the selected size that appears to fit now. Hogwatch keeps 10% of logical cores and 10% of physical memory in reserve, capped at one core and 1024 MiB. It subtracts all outstanding claims from measured headroom, even for work that may already be consuming resources. It divides each remaining resource by its requested amount and rounds the smallest result down. A GPU budget of zero skips VRAM. A missing required reading yields `null`. For example, 2.5 usable cores and 1500 MiB fit one Standard task or five Light tasks.
+**What a slot means.** Each slot is one more task of the selected size that appears to fit now. Hogwatch keeps 10% of logical cores and 10% of physical memory in reserve, capped at one core and 1024 MiB. It subtracts all outstanding claims from measured headroom, even for work that may already be consuming resources. It divides each remaining resource by its requested amount and rounds the smallest result down. An explicit GPU budget reserves percentage points of utilization. Hogwatch also leaves five percentage points free. GPU and VRAM costs are independent. A zero cost skips just that check. A missing required reading yields `null`.
+
+**Reading F5.** CPU + RAM and GPU + VRAM show how many additional tasks fit each pair of resources. Combined is the smaller of the two counts when both are known. A CPU-only profile previews a reference GPU workload of 20% and 2048 MiB alongside it. The preview does not change what a CPU-only claim needs. For example, three CPU slots and two GPU slots give two combined slots. Utilization is a recent sample, so the estimate can change between status and claim.
+
+Windows uses the busiest engine on the primary adapter. On Linux, the sampler uses device zero if NVIDIA NVML reports utilization, otherwise the AMDGPU device reporting the most VRAM at startup. VRAM belongs to that same device. Linux hides per-process GPU columns.
 
 **Coordination is local to one user on one machine.** A worker claims a task, runs its own work and reports back. Hogwatch never executes queue entries, controls the worker or enforces resource limits. Use short opaque IDs with no paths, commands or secrets. IDs are case-sensitive, 1–48 ASCII letters, digits, dots, hyphens or underscores and must start with a letter or digit. There are at most 128 tasks.
 
 ```text
 hogwatch-tui --queue status --cores 1.5 --memory-mib 2048 --jsonl 3 --interval 1
 hogwatch-tui --queue add build-a --cores 2 --memory-mib 4096
-hogwatch-tui --queue add gpu-a --cores 1 --memory-mib 2048 --vram-mib 4096
+hogwatch-tui --queue add gpu-a --cores 1 --memory-mib 2048 --gpu-pct 25 --vram-mib 4096
+hogwatch-tui --queue status --gpu-pct 25 --vram-mib 4096
 hogwatch-tui --queue claim --worker worker-1 --ttl 300
 ```
 
-Both executables accept `--queue` as the first argument. Status returns `hogwatch.queue.v1` with `capacity`, `estimate`, waiting and claimed counts, `tasks` and the first fitting task in `next`. Multiple tasks can fit individually without fitting together. Claiming rechecks capacity under the queue lock. To require a specific task use `--queue claim build-a --worker worker-1`. Only begin work on exit **0**. Keep the returned `task` and `lease` values.
+Both executables accept `--queue` as the first argument. Status returns `hogwatch.queue.v1` with `capacity`, `estimate`, `slots` (`cpu`, `gpu`, `combined` and the GPU budget), waiting and claimed counts, `tasks` and the first fitting task in `next`. Multiple tasks can fit individually without fitting together. Claiming rechecks capacity under the queue lock. To require a specific task use `--queue claim build-a --worker worker-1`. Only begin work on exit **0**. Keep the returned `task` and `lease` values.
 
 ```text
 hogwatch-tui --queue renew TASK --lease N --progress 50
@@ -386,7 +418,8 @@ duckdb -c "COPY (SELECT * FROM read_json_auto('trace.jsonl')) TO 'trace.parquet'
 | Displays | `F3` map and placement | `F3` snapshot |
 | Sensor setup | `F4` | `F4` |
 | Agent workspace | `--queue` CLI | `F5` or `--agent-view` |
-| Situation Room / full screen | `R` / `F11` | Desktop only |
+| Hardware specifications | `F6` | `F6` or `--hardware-view` |
+| Situation Room / full screen | `R` / `F11` | `F7` or `--room`, terminal controls full screen |
 | Hardware sensors | `S` | `s` |
 | Filter (name, cmdline, path, group subtitle, flag, PID) | `Ctrl+F` | `/` or `Ctrl+F` |
 | Navigate rows | `↑` / `↓` | `↑` / `↓`, `j` / `k`, `PgUp` / `PgDn`, `Home` / `End` |

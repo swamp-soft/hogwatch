@@ -20,11 +20,12 @@ use hogwatch_core::{
 
 use crate::model::GpuProc;
 use crate::model::{Alert, Frame, Group, HISTORY, Proc, Totals};
+use crate::sys::gpu::GpuSampler;
 use crate::sys::ntproc::{CoreSampler, Snapshotter};
 use crate::sys::sessions::ClaudeSessions;
 use crate::sys::{CpuTotal, SYSTEM_NAME, details, mem_stats};
 #[cfg(windows)]
-use crate::sys::{dos_device_map, gpu::GpuSampler, hung, ntproc};
+use crate::sys::{dos_device_map, hung, ntproc};
 
 /// Lightweight string interner for repeated process image names, labels, and app names
 /// (e.g. 90× `svchost.exe`, 48× `grep`), sharing a single `Arc<str>` across identical instances.
@@ -183,7 +184,6 @@ pub struct Sampler {
     snap: Snapshotter,
     cores: CoreSampler,
     cpu_total: CpuTotal,
-    #[cfg(windows)]
     gpu: Option<GpuSampler>,
     sessions: ClaudeSessions,
     tracked: HashMap<(u32, i64), Tracked>,
@@ -223,7 +223,6 @@ impl Sampler {
             snap: Snapshotter::default(),
             cores: CoreSampler::default(),
             cpu_total: CpuTotal::default(),
-            #[cfg(windows)]
             gpu: GpuSampler::new(),
             sessions: ClaudeSessions::new(),
             tracked: HashMap::with_capacity(512),
@@ -273,7 +272,6 @@ impl Sampler {
     fn sample_impl(&mut self, build_frame: bool) -> Option<Frame> {
         let t0 = Instant::now();
         // GPU counters first, so their (variable) collection time never lands inside the process-CPU interval.
-        #[cfg(windows)]
         if let Some(g) = self.gpu.as_mut() {
             g.sample();
         }
@@ -466,14 +464,11 @@ impl Sampler {
         }
 
         // Record machine-wide history unconditionally so graphs stay continuous across pause/minimize.
-        #[cfg(windows)]
         let gpu_totals = self
             .gpu
             .as_ref()
             .map(|g| g.totals.clone())
             .unwrap_or_default();
-        #[cfg(not(windows))]
-        let gpu_totals = crate::model::GpuTotals::default();
         let used = mem.phys_total.saturating_sub(mem.phys_avail);
         let points = [
             cpu,
@@ -1112,7 +1107,7 @@ fn new_group(
         commit: 0,
         gpu: None,
         vram: 0,
-        vram_unknown: false,
+        vram_unknown: !cfg!(windows),
         spark: Arc::from([]),
         flags: Vec::new(),
         worst: None::<Severity>,

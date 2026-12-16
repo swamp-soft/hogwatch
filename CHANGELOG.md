@@ -5,8 +5,12 @@ All notable changes to `hogwatch` are documented in this file.
 ## [0.3.0] - Unreleased
 
 ### Dashboards and automation
+- Added the **F7** terminal Situation Room with configurable panes, zoom, keyboard navigation and mouse scrolling.
+- Added **F6** hardware specifications and `--hardware` JSON, including processor identification and caches, graphics adapters, firmware, DIMMs, drive health and TRIM. The optional Windows helper adds sampled core clocks and supported AMD Vermeer DDR4 controller timings.
+- Added CPU, GPU and combined slot estimates, `--gpu-pct` task costs and the **g** budget shortcut. Linux can report utilization and dedicated VRAM from AMDGPU and NVIDIA NVML.
+- Updated serialization and font dependencies and added release checks for hardware privacy and resource accounting.
 - Added a keyboard and mouse task editor for **F5**, including custom resource budgets, confirmed deletion and protection against editing a task that another worker has claimed. Both executables support `--queue edit` and `--queue delete`.
-- Added the **F5** terminal agent workspace, per-task CPU, RAM and VRAM estimates, and a cooperative `--queue` CLI with expiring claims. `--agents --with-queue` includes aggregate counts and estimated Standard slots.
+- Added the **F5** terminal agent workspace, per-task CPU, RAM, GPU and VRAM estimates, and a cooperative `--queue` CLI with expiring claims. `--agents --with-queue` includes aggregate counts and estimated Standard slots.
 - Added a desktop display map and terminal snapshot on **F3**, along with `--displays` JSON and JSONL. Current refresh, driver modes, color and panel provenance are shown where available.
 - Added per-view monitor and placement rules. Windows reuses a dashboard and a Situation Room independently, including when launched through the optional sensor script.
 - Added shared tile visibility, per-channel names and pins, startup choices, availability explanations and a desktop hardware inspector. Press **F2** to configure.

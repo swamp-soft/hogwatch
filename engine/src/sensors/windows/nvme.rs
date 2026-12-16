@@ -13,7 +13,11 @@ use windows::Win32::System::Ioctl::{
     STORAGE_TEMPERATURE_INFO as Info, StorageDeviceProperty, StorageDeviceTemperatureProperty,
 };
 
-fn query<'a>(file: &File, id: STORAGE_PROPERTY_ID, bytes: &'a mut [u8; 1024]) -> Option<&'a [u8]> {
+pub(crate) fn query<'a>(
+    file: &File,
+    id: STORAGE_PROPERTY_ID,
+    bytes: &'a mut [u8; 1024],
+) -> Option<&'a [u8]> {
     let request = STORAGE_PROPERTY_QUERY {
         PropertyId: id,
         QueryType: PropertyStandardQuery,
@@ -38,11 +42,15 @@ fn query<'a>(file: &File, id: STORAGE_PROPERTY_ID, bytes: &'a mut [u8; 1024]) ->
     bytes.get(..returned as usize)
 }
 
-fn open_nvme(index: u8) -> Option<File> {
-    let file = OpenOptions::new()
+pub(crate) fn open_disk(index: u32) -> Option<File> {
+    OpenOptions::new()
         .access_mode(0)
         .open(format!(r"\\.\PhysicalDrive{index}"))
-        .ok()?;
+        .ok()
+}
+
+fn open_nvme(index: u8) -> Option<File> {
+    let file = open_disk(index.into())?;
     let mut bytes = [0u8; 1024];
     let data = query(&file, StorageDeviceProperty, &mut bytes)?;
     let offset = offset_of!(STORAGE_DEVICE_DESCRIPTOR, BusType);

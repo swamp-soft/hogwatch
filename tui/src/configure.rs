@@ -1,10 +1,12 @@
 //! Keyboard-accessible dashboard controls. No process shortcuts run here.
 use super::{Canvas, Frame, Key, Layout, Rect, Start, Style, Tile, TuiApp};
+use hogwatch_engine::dashboard::Panel;
 use hogwatch_engine::sensors::Reading;
 
 #[derive(Debug)]
 pub(super) struct Editor {
     layout: Layout,
+    panels: bool,
     index: usize,
     alias: Option<(Reading, String)>,
     error: Option<String>,
@@ -14,6 +16,7 @@ impl TuiApp {
     pub fn configure(&mut self) {
         self.editor = Some(Editor {
             layout: self.layout.clone(),
+            panels: self.room.is_some(),
             index: 0,
             alias: None,
             error: None,
@@ -35,6 +38,31 @@ impl TuiApp {
                     value.pop();
                 }
                 Key::Char(c) if !c.is_control() && value.chars().count() < 36 => value.push(c),
+                _ => {}
+            }
+            return;
+        }
+        if matches!(key, Key::Tab | Key::BackTab) {
+            e.panels = !e.panels;
+            e.index = 0;
+            return;
+        }
+        if e.panels && !matches!(key, Key::Enter | Key::Esc | Key::Char('q' | 'o')) {
+            let last = Panel::ALL.len() - 1;
+            match key {
+                Key::Up | Key::Char('k') => e.index = e.index.saturating_sub(1),
+                Key::Down | Key::Char('j') => e.index = (e.index + 1).min(last),
+                Key::Home => e.index = 0,
+                Key::End => e.index = last,
+                Key::Char(' ') => {
+                    let p = Panel::ALL[e.index];
+                    e.layout.set_panel(p, !e.layout.panel(p));
+                }
+                Key::Char('a') => {
+                    for p in Panel::ALL {
+                        e.layout.set_panel(p, true);
+                    }
+                }
                 _ => {}
             }
             return;
@@ -66,7 +94,8 @@ impl TuiApp {
                 e.layout.start = match e.layout.start {
                     Start::Dashboard => Start::Agents,
                     Start::Agents => Start::Sensors,
-                    Start::Sensors | Start::Room => Start::Dashboard,
+                    Start::Sensors => Start::Room,
+                    Start::Room => Start::Dashboard,
                 }
             }
             Key::Left | Key::Right if matches!(tile, Tile::Sensor(_)) => {
@@ -135,6 +164,49 @@ impl TuiApp {
             &format!("HOGWATCH  /  Configure   ·   {status}"),
             bright,
         );
+        if e.panels {
+            c.text_elided(
+                x,
+                r.y + 1,
+                w,
+                &format!("Room panels   ·   o Open on {}", e.layout.start.label()),
+                dim,
+            );
+            for (i, p) in Panel::ALL.into_iter().enumerate() {
+                let label = format!(
+                    "{} [{}] {}",
+                    i + 1,
+                    if e.layout.panel(p) { 'x' } else { ' ' },
+                    p.title()
+                );
+                let style = if i == e.index {
+                    Style::new(t.cpu, t.row_sel).bold()
+                } else {
+                    dim
+                };
+                let line = r.y + 3 + i as u16;
+                c.fill_rect(Rect::new(r.x, line, r.w, 1), ' ', style);
+                c.text_elided(x, line, w, &label, style);
+            }
+            if let Some(err) = &e.error {
+                c.text_elided(x, r.bottom() - 4, w, err, Style::new(t.warn, t.panel));
+            }
+            c.text_elided(
+                x,
+                r.bottom() - 3,
+                w,
+                "Tab Tiles   Space Toggle   a Show all",
+                dim,
+            );
+            c.text_elided(
+                x,
+                r.bottom() - 2,
+                w,
+                "↑↓ Select   Enter Save   Esc Cancel",
+                dim,
+            );
+            return;
+        }
         c.text_elided(
             x,
             r.y + 1,
@@ -149,7 +221,7 @@ impl TuiApp {
             x,
             r.y + 2,
             w,
-            "Checked tiles appear when readings are available.",
+            "Tab Room panels    ·    Checked tiles appear when available.",
             dim,
         );
         let mut selected = String::new();

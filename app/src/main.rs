@@ -36,6 +36,8 @@ OPTIONS:
   --theme <NAME>        Theme preset or custom theme (midnight, oled, nord, gruvbox, tokyo-night, catppuccin, daylight)
   --list-themes         List all built-in and custom themes and exit
   --export-theme <N> <P> Write a commented starter theme .ini based on theme N to path P
+  --hardware            CPU, GPUs, board, DIMMs and storage health as JSON
+  --hardware-view [PAGE] Open F6. overview, cpu, gpu, board, memory, storage
   --displays            Report connected displays and window placements as JSON
   --sensors             Open hardware detail with live readings and history
   --queue <ACTION>      Coordinate tasks locally. See --queue --help
@@ -60,6 +62,10 @@ Windows PowerShell tip:
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|arg| arg == "--hardware") {
+        ensure_console();
+        std::process::exit(i32::from(hogwatch_engine::hardware::run(&args)));
+    }
     if args.first().is_some_and(|a| a == "--queue") {
         ensure_console();
         std::process::exit(i32::from(hogwatch_engine::queue::run(&args)));
@@ -80,6 +86,7 @@ fn main() -> eframe::Result {
     let mut bench_n: Option<usize> = None;
     let mut dump = false;
     let mut sensors = false;
+    let mut specs = None;
     let mut configure = false;
     let mut dashboard = false;
     let mut room = false;
@@ -114,6 +121,19 @@ fn main() -> eframe::Result {
             }
             "-V" | "--version" => {
                 return cli_output(|out| writeln!(out, "hogwatch {VERSION}"));
+            }
+            "--hardware-view" if specs.is_none() => {
+                use hogwatch_engine::hardware::Page;
+                specs = Some(
+                    if let Some(label) = args.get(i + 1).filter(|s| !s.starts_with('-')) {
+                        i += 1;
+                        Page::parse(label).unwrap_or_else(|| {
+                            cli_error("Choose overview, cpu, gpu, board, memory or storage")
+                        })
+                    } else {
+                        Page::Overview
+                    },
+                );
             }
             "--list-themes" => list_themes = true,
             "--export-theme" => {
@@ -279,6 +299,19 @@ fn main() -> eframe::Result {
     if qa_panel.is_some() && (!room || qa_shot.is_none()) {
         cli_error("--qa-panel is only available with --room and --qa-shot");
     }
+    if specs.is_some()
+        && (dashboard
+            || room
+            || sensors
+            || configure
+            || display_settings
+            || launch_tui
+            || bench_n.is_some()
+            || list_themes
+            || export_theme.is_some())
+    {
+        cli_error("--hardware-view opens a dedicated desktop view");
+    }
     if [dashboard, room, sensors]
         .into_iter()
         .filter(|v| *v)
@@ -367,7 +400,7 @@ fn main() -> eframe::Result {
     }
 
     let layout = Layout::load();
-    let start = if dashboard {
+    let start = if dashboard || specs.is_some() {
         Start::Dashboard
     } else if room {
         Start::Room
@@ -468,6 +501,9 @@ fn main() -> eframe::Result {
                 .expect("spawn sampler thread");
             let mut app = ui::HogApp::new(slot, tx, handle, settings, registry, layout, plan);
             app.start_view(start);
+            if let Some(page) = specs {
+                app.show_specs(page);
+            }
             if display_settings {
                 app.display_settings(replay);
             } else if configure {

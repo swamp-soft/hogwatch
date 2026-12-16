@@ -5,6 +5,7 @@ pub mod qa;
 mod room;
 mod sensor_setup;
 mod sensors;
+mod specs;
 pub mod theme;
 pub mod widgets;
 

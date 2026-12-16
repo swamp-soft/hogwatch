@@ -20,6 +20,7 @@ const PROFILES: [(&str, Demand); 5] = [
             millicores: 250,
             memory_mib: 256,
             vram_mib: 0,
+            gpu_pct: 0,
         },
     ),
     (
@@ -28,6 +29,7 @@ const PROFILES: [(&str, Demand); 5] = [
             millicores: 1000,
             memory_mib: 1024,
             vram_mib: 0,
+            gpu_pct: 0,
         },
     ),
     (
@@ -36,6 +38,7 @@ const PROFILES: [(&str, Demand); 5] = [
             millicores: 2000,
             memory_mib: 4096,
             vram_mib: 0,
+            gpu_pct: 0,
         },
     ),
     (
@@ -44,6 +47,7 @@ const PROFILES: [(&str, Demand); 5] = [
             millicores: 4000,
             memory_mib: 8192,
             vram_mib: 0,
+            gpu_pct: 0,
         },
     ),
     (
@@ -52,6 +56,7 @@ const PROFILES: [(&str, Demand); 5] = [
             millicores: 1000,
             memory_mib: 2048,
             vram_mib: 2048,
+            gpu_pct: 20,
         },
     ),
 ];
@@ -321,6 +326,8 @@ impl TuiApp {
             Key::Esc | Key::F(5) => self.agents = None,
             Key::Char('q' | 'Q') => self.quit = true,
             Key::F(4) => self.setup.open(),
+            Key::F(6) => self.show_specs(hogwatch_engine::hardware::Page::Overview),
+            Key::F(7) => self.show_room(),
             Key::Char(' ') => self.toggle_pause(),
             Key::Char('p') => self.cycle_theme(),
             Key::Tab | Key::BackTab | Key::Left | Key::Right => view.task_focus = !view.task_focus,
@@ -329,6 +336,13 @@ impl TuiApp {
                 view.agent = 0;
                 view.anchor = None;
                 view.remember_selection = false;
+            }
+            Key::Char('g') => {
+                view.profile = if view.profile == PROFILES.len() - 1 {
+                    1
+                } else {
+                    PROFILES.len() - 1
+                }
             }
             Key::Char('[' | ']') => {
                 let dir = if key == Key::Char(']') {

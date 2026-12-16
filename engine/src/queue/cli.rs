@@ -16,7 +16,7 @@ Cooperative local queue. Hogwatch never executes a task.
   --queue release TASK --lease N                    Return the task to the tail
   --queue finish TASK --lease N                     Remove completed work
   --queue cancel TASK [--id N]                      Remove pending work only (alias: delete)
-Costs: --cores 1 --memory-mib 1024 --vram-mib 0 (defaults, up to 3 decimal places for cores).
+Costs: --cores 1 --memory-mib 1024 --vram-mib 0 --gpu-pct 0 (defaults, up to 3 decimal places for cores).
 Task and worker IDs: 1..48 ASCII letters, digits, dots, dashes or underscores.
 Start with a letter or digit. Use opaque IDs. Avoid personal data.
 Lease TTL: 10..86400 seconds (default 300). Renew before it expires.
@@ -58,6 +58,9 @@ fn parse(args: &[String]) -> Option<Request> {
         }
         if let Some(s) = flags.remove("--memory-mib") {
             update.memory_mib = Some(s.parse().ok()?);
+        }
+        if let Some(s) = flags.remove("--gpu-pct") {
+            update.gpu_pct = Some(s.parse().ok()?);
         }
         if let Some(s) = flags.remove("--vram-mib") {
             update.vram_mib = Some(s.parse().ok()?);
@@ -176,7 +179,7 @@ pub(super) fn status(snapshot: &Snapshot, f: &Frame, cost: Demand, seq: usize) -
         .collect::<Vec<_>>();
     let next = q.candidate(None, &cap).ok().map(|i| &q.jobs()[i].task);
     json!({"schema":SCHEMA,"status":"ok","seq":seq,"ts_unix_ms":snapshot.at,
-        "capacity":cap,"estimate":cap.estimate(cost),"next":next,
+        "capacity":cap,"estimate":cap.estimate(cost),"slots":cap.compare(cost),"next":next,
         "waiting":jobs.len()-q.active(),"claimed":q.active(),"tasks":jobs})
 }
 
@@ -325,6 +328,7 @@ mod tests {
             "edit x",
             "edit x --name ../bad",
             "edit x --memory-mib 0",
+            "status --gpu-pct 101",
             "edit x --id 2",
             "finish y --lease 1 --ttl 20",
         ] {

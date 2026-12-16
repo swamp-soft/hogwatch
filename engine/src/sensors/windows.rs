@@ -1,26 +1,14 @@
 //! Standard-user Windows sensors. The DXGI adapter LUID selects the display driver.
 //! Query only typed sensor properties on local WMI services.
 use super::{Batch, Group, Reading};
-mod adl;
-mod host;
-mod nvme;
+pub(crate) mod adl;
+pub(crate) mod host;
+pub(crate) mod nvme;
+use crate::sys::wmi::{Local, property, visit};
 use std::time::{Duration, Instant};
 use windows::Wdk::Graphics::Direct3D::*;
-use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1,
-};
-use windows::Win32::System::{
-    Com::{
-        CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
-        CoUninitialize,
-    },
-    Variant::{VARIANT, VT_NULL},
-    Wmi::{
-        IWbemClassObject, IWbemLocator, IWbemServices, WBEM_FLAG_FORWARD_ONLY,
-        WBEM_FLAG_RETURN_IMMEDIATELY, WbemLocator,
-    },
-};
-use windows::core::{BSTR, PCWSTR, w};
+use windows::Win32::System::Wmi::{IWbemClassObject, IWbemServices};
+use windows::core::{BSTR, w};
 
 #[derive(Default)]
 pub(super) struct Provider {
@@ -64,23 +52,7 @@ impl Provider {
 
 fn gpu(batch: &mut Batch) -> (bool, bool) {
     let (mut has_amd, mut has_nvidia) = (false, false);
-    // SAFETY: DXGI returns owned interfaces. No application pointer is retained.
-    let Ok(factory): windows::core::Result<IDXGIFactory1> = (unsafe { CreateDXGIFactory1() })
-    else {
-        return (false, false);
-    };
-    for index in 0..32 {
-        // SAFETY: factory remains live and enumeration stops on failure.
-        let Ok(adapter) = (unsafe { factory.EnumAdapters1(index) }) else {
-            break;
-        };
-        // SAFETY: valid DXGI adapter.
-        let Ok(desc) = (unsafe { adapter.GetDesc1() }) else {
-            continue;
-        };
-        if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
-            continue;
-        }
+    for desc in crate::sys::gpu::adapters() {
         has_amd |= desc.VendorId == 0x1002;
         has_nvidia |= desc.VendorId == 0x10de;
         let luid = desc.AdapterLuid;
@@ -118,12 +90,7 @@ fn gpu(batch: &mut Batch) -> (bool, bool) {
             continue;
         }
         let id = format!("{:08x}{:08x}", luid.HighPart, luid.LowPart);
-        let end = desc
-            .Description
-            .iter()
-            .position(|c| *c == 0)
-            .unwrap_or(desc.Description.len());
-        let name = String::from_utf16_lossy(&desc.Description[..end]);
+        let name = crate::sys::gpu::description(&desc);
         if data.Temperature > 0 {
             let mut r = Reading::new(
                 "WDDM",
@@ -168,47 +135,28 @@ fn rejects_ambiguous_driver_limits() {
     assert_eq!(gpu_limit(u32::MAX), None);
 }
 
-struct Apartment;
-impl Drop for Apartment {
-    fn drop(&mut self) {
-        // SAFETY: after the interfaces drop, balance the successful init on the same worker.
-        unsafe { CoUninitialize() };
-    }
-}
-
 struct Wmi {
     services: Vec<(&'static str, IWbemServices)>,
-    _apartment: Apartment,
+    _local: Local,
 }
 
 impl Wmi {
     fn connect() -> Option<Self> {
-        // SAFETY: only called on the dedicated worker. Apartment balances S_OK and S_FALSE.
-        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
-            .ok()
-            .ok()?;
-        let apartment = Apartment;
-        // SAFETY: registered WMI locator, no aggregation, correct requested interface.
-        let locator: IWbemLocator =
-            unsafe { CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER) }.ok()?;
+        let local = Local::connect()?;
         let mut services = Vec::new();
-        let empty = BSTR::new();
         for (source, namespace) in [
             ("LibreHardwareMonitor", r"ROOT\LibreHardwareMonitor"),
             ("OpenHardwareMonitor", r"ROOT\OpenHardwareMonitor"),
             ("IPMI", r"ROOT\Hardware"),
             ("ACPI", r"ROOT\WMI"),
         ] {
-            // SAFETY: fixed local namespaces, current identity, no remote connection.
-            if let Ok(service) = unsafe {
-                locator.ConnectServer(&namespace.into(), &empty, &empty, &empty, 0, &empty, None)
-            } {
+            if let Some(service) = local.service(namespace) {
                 services.push((source, service));
             }
         }
         Some(Self {
             services,
-            _apartment: apartment,
+            _local: local,
         })
     }
 
@@ -221,48 +169,16 @@ impl Wmi {
             } else {
                 "SELECT Name, Identifier, SensorType, Value FROM Sensor WHERE SensorType = 'Temperature' OR SensorType = 'Fan' OR SensorType = 'Power'"
             };
-            // SAFETY: live apartment and service with fixed WQL and valid BSTRs.
-            let Ok(rows) = (unsafe {
-                service.ExecQuery(
-                    &"WQL".into(),
-                    &sql.into(),
-                    WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
-                    None,
-                )
-            }) else {
-                continue;
-            };
-            let start = Instant::now();
-            for _ in 0..super::LIMIT {
-                if start.elapsed() > Duration::from_secs(2) {
-                    break;
-                }
-                let mut row = [None];
-                let mut count = 0;
-                // SAFETY: Next derives its capacity from the single-element output slice.
-                let result = unsafe { rows.Next(200, &mut row, &mut count) };
-                if result.is_err() || count != 1 {
-                    break;
-                }
-                if let Some(obj) = row[0].as_ref()
-                    && let Some(r) = decode(source, obj)
-                {
-                    // The host and LibreHardwareMonitor WMI report the same identifiers.
+            visit(service, sql, super::LIMIT, |obj| {
+                if let Some(r) = decode(source, obj) {
                     if source == "LibreHardwareMonitor" && host::already_read(batch, &r) {
-                        continue;
+                        return;
                     }
                     batch.add(r);
                 }
-            }
+            });
         }
     }
-}
-
-fn property(obj: &IWbemClassObject, key: PCWSTR) -> Option<VARIANT> {
-    let mut v = VARIANT::default();
-    // SAFETY: all callers pass static NUL-terminated property names, VARIANT owns its result.
-    unsafe { obj.Get(key, 0, &mut v, None, None) }.ok()?;
-    (!v.is_empty() && v.vt() != VT_NULL).then_some(v)
 }
 
 fn decode(source: &'static str, obj: &IWbemClassObject) -> Option<Reading> {

@@ -28,6 +28,9 @@ fn fit(d: Demand) -> String {
         }
     }
     let mut s = format!("{}c  {}", cpu(u64::from(d.millicores)), size(d.memory_mib));
+    if d.gpu_pct > 0 {
+        s.push_str(&format!("  {}% GPU", d.gpu_pct));
+    }
     if d.vram_mib > 0 {
         s.push_str(&format!(" + {} VRAM", size(d.vram_mib)));
     }
@@ -38,6 +41,7 @@ fn resource(e: Estimate) -> &'static str {
     match e.limiting {
         "cpu" => "CPU",
         "memory" => "RAM",
+        "gpu" => "GPU",
         _ => "VRAM",
     }
 }
@@ -171,38 +175,67 @@ impl Screen {
                 label
             };
             c.text_elided(x, y + 1, w, &label, style);
-            if w >= 112 {
+            if w >= 124 {
                 // The floating-point Sum identity is -0.0 on an empty host.
                 let used = groups.iter().fold(0.0_f32, |total, g| total + g.cpu);
                 let memory: u64 = groups.iter().map(|g| g.mem).sum();
                 let totals = format!("All agents   {used:.2}c   {}", fmt::bytes(memory));
                 c.text_right(x + w, y + 1, 46, &totals, text);
             }
-            if mini && w < 60 {
-                c.text_elided(
-                    x,
-                    y + 2,
-                    w,
-                    &format!("Per task   {}", fit(profile.1)),
-                    muted,
+            let slots = cap.compare(profile.1);
+            let each = w / 3;
+            let wide = w >= 69;
+            let labels = if wide {
+                ["CPU + RAM", "GPU + VRAM", "Combined"]
+            } else {
+                ["CPU", "GPU", "Combined"]
+            };
+            for (i, (count, color)) in [
+                (slots.cpu, t.cpu),
+                (slots.gpu, t.gpu),
+                (slots.combined, t.text),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let start = x + each * i as u16;
+                let width = if i == 2 { w - each * 2 } else { each - 1 };
+                let style =
+                    Style::new(if count == Some(0) { t.warn } else { color }, t.card).bold();
+                c.fill_rect(Rect::new(start, y + 2, width, 1), ' ', style);
+                let value = count.map_or_else(|| "—".into(), |n| n.to_string());
+                let label = format!("{}  {value}", labels[i]);
+                c.text_elided(start + 1, y + 2, width - 1, &label, style);
+            }
+            if !mini {
+                let a = cap.available;
+                let cores = a.millicores.map(cpu).unwrap_or_else(|| "—".into());
+                let avail = format!(
+                    "Free  {cores}c  RAM {}  GPU {}  VRAM {}",
+                    metric(a.memory_mib, "MiB"),
+                    metric(a.gpu_pct, "%"),
+                    metric(a.vram_mib, "MiB")
                 );
-            } else if !mini {
-                let avail = cap.available;
-                let cores = avail.millicores.map(cpu).unwrap_or_else(|| "n/a".into());
-                let budget = format!(
-                    "Available   {cores}c   RAM {}   VRAM {}",
-                    metric(avail.memory_mib, "MiB"),
-                    metric(avail.vram_mib, "MiB")
-                );
-                c.text_elided(x, y + 2, w, &budget, muted);
-                if w >= 112 {
+                c.text_elided(x, y + 3, w, &avail, muted);
+                if h >= 21 {
+                    let costs = format!(
+                        "Per slot  {}c + {} MiB RAM   ·   {}% GPU + {} MiB VRAM",
+                        cpu(profile.1.millicores.into()),
+                        profile.1.memory_mib,
+                        slots.gpu_pct,
+                        slots.vram_mib
+                    );
+                    c.text_elided(x, y + 4, w, &costs, muted);
+                }
+                if w >= 116 {
                     let claims = format!(
-                        "Claimed   {}c   {} MiB   {} MiB VRAM",
+                        "Claimed  {}c  {} MiB  {}% GPU  {} MiB VRAM",
                         cpu(cap.claimed.millicores.into()),
                         cap.claimed.memory_mib,
+                        cap.claimed.gpu_pct,
                         cap.claimed.vram_mib
                     );
-                    c.text_right(x + w, y + 2, 48, &claims, muted);
+                    c.text_right(x + w, y + 3, 51, &claims, muted);
                 }
             }
         } else {
@@ -214,7 +247,13 @@ impl Screen {
                 warning,
             );
         }
-        let top = y + if mini { 3 } else { 4 };
+        let top = y + if mini {
+            3
+        } else if h >= 21 {
+            6
+        } else {
+            5
+        };
         let footer = r.bottom() - if mini { 2 } else { 3 };
         let area = Rect::new(x, top, w, footer - top);
         let (agent_area, task_area) = if split {
@@ -307,9 +346,9 @@ impl Screen {
                 }
                 (true, false) => "Enter Edit task   Delete Remove task",
                 (false, true) => {
-                    "c CPU   m Memory   ·   F4 Sensor setup   ·   Space Pause   ·   q Quit"
+                    "c CPU   m Memory   g GPU budget   F6 Specs   F7 Room   Space Pause"
                 }
-                (false, false) => "c CPU  m Memory  F4 Setup  Space Pause  q Quit",
+                (false, false) => "c CPU  m RAM  g GPU  F6 Specs  F7 Room  q Quit",
             };
             c.text_elided(x, footer + 1, w, tip, muted);
         }
@@ -462,11 +501,20 @@ impl Screen {
         let wide = r.w >= 56;
         let x = r.x + 2;
         let right = r.right();
-        let state = right - if wide { 40 } else { 18 };
+        // Let long GPU + VRAM requests use available space without crowding
+        // out the task name in narrow terminals.
+        let request = r.w.saturating_sub(38).clamp(29, 49);
+        let state = right - if wide { request + 11 } else { 18 };
         c.text_elided(x, r.y + 1, 10, "TASK", dim);
         c.text_elided(state, r.y + 1, 10, "STATE", dim);
         if wide {
-            c.text_elided(state + 11, r.y + 1, 29, "REQUEST / WORKER · % · LEASE", dim);
+            c.text_elided(
+                state + 11,
+                r.y + 1,
+                request,
+                "REQUEST / WORKER · % · LEASE",
+                dim,
+            );
         } else {
             c.text_right(right, r.y + 1, 7, "LEASE", dim);
         }
@@ -480,7 +528,7 @@ impl Screen {
             if let Some(l) = &job.lease {
                 c.text_elided(state, y, 10, "Claimed", Style::new(t.cpu, bg).bold());
                 if wide {
-                    c.text_elided(state + 11, y, 13, &l.worker, normal);
+                    c.text_elided(state + 11, y, request - 16, &l.worker, normal);
                     c.text_right(right - 8, y, 5, &format!("{}%", l.progress), normal);
                 }
                 let left = l.expires_unix_ms.saturating_sub(s.at).div_ceil(1000);
@@ -496,7 +544,13 @@ impl Screen {
                 };
                 c.text_elided(state, y, 10, &label, Style::new(col, bg).bold());
                 if wide {
-                    c.text_elided(state + 11, y, 29, &fit(job.demand), Style::new(t.text2, bg));
+                    c.text_elided(
+                        state + 11,
+                        y,
+                        request,
+                        &fit(job.demand),
+                        Style::new(t.text2, bg),
+                    );
                 }
             }
         }

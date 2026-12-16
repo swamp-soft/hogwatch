@@ -42,7 +42,10 @@ OPTIONS:
   --display-view         Open the read-only display inspector (F3)
   --sensor-setup         Inspect sensor coverage and providers (F4)
   --agent-view           Agent workloads, estimated slots and task queue (F5)
+  --hardware-view [PAGE] Hardware specs (F6). overview, cpu, gpu, board, memory, storage
+  --room                 Situation Room (F7)
   --queue <ACTION>       Coordinate tasks locally. See --queue --help
+  --hardware             CPU, GPUs, board, DIMMs and storage health as JSON
   --displays             Report display state and placement as JSON. Use --jsonl to watch
   --sensors              Open hardware sensors or use with --jsonl to log hardware
   --configure            Choose dashboard tiles and review sensor availability
@@ -55,7 +58,7 @@ OPTIONS:
 
 KEYS (inside TUI):
   ↑/↓ j/k Nav   ←/→ Expand/Collapse   / Filter   1-7 Tabs   c/m/g/v/n Sort
-  F2 Configure  F3 Displays  F4 Sensor setup  F5 Agents  s Sensors  p Theme   d Inspect   Space Pause   z Compact   ? Help   q Quit
+  F2 Configure  F3 Displays  F4 Sensor setup  F5 Agents  F6 Specs  F7 Room  s Sensors  p Theme   d Inspect   Space Pause   z Compact   ? Help   q Quit
 ";
 
 enum Mode {
@@ -81,6 +84,9 @@ fn cli_output(write: impl FnOnce(&mut dyn std::io::Write) -> std::io::Result<()>
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|arg| arg == "--hardware") {
+        return ExitCode::from(hogwatch_engine::hardware::run(&args));
+    }
     if args.first().is_some_and(|a| a == "--queue") {
         return ExitCode::from(hogwatch_engine::queue::run(&args));
     }
@@ -103,6 +109,8 @@ fn main() -> ExitCode {
     let mut display_view = false;
     let mut sensor_setup = false;
     let mut agent_view = false;
+    let mut specs = None;
+    let mut room = false;
     let mut shot_path: Option<PathBuf> = None;
     let mut shot_size: Option<(u16, u16)> = None;
     let mut shot_ansi = false;
@@ -129,6 +137,22 @@ fn main() -> ExitCode {
             "--display-view" => display_view = true,
             "--sensor-setup" => sensor_setup = true,
             "--agent-view" => agent_view = true,
+            "--room" => room = true,
+            "--hardware-view" if specs.is_none() => {
+                use hogwatch_engine::hardware::Page;
+                specs = Some(
+                    if let Some(name) = args.get(i + 1).filter(|s| !s.starts_with('-')) {
+                        i += 1;
+                        let Some(page) = Page::parse(name) else {
+                            eprintln!("error: use overview, cpu, gpu, board, memory or storage");
+                            return ExitCode::from(2);
+                        };
+                        page
+                    } else {
+                        Page::Overview
+                    },
+                );
+            }
             "--dump" => dump = true,
             "--ansi" => shot_ansi = true,
             "--list-themes" => list_themes = true,
@@ -235,10 +259,17 @@ fn main() -> ExitCode {
         i += 1;
     }
 
-    let views = [configure, display_view, sensor_setup, agent_view]
-        .into_iter()
-        .filter(|v| *v)
-        .count();
+    let views = [
+        configure,
+        display_view,
+        sensor_setup,
+        agent_view,
+        specs.is_some(),
+        room,
+    ]
+    .into_iter()
+    .filter(|v| *v)
+    .count();
     if views > 0
         && (views > 1
             || sensors
@@ -327,6 +358,8 @@ fn main() -> ExitCode {
         display_view,
         sensor_setup,
         agent_view,
+        specs,
+        room,
     };
     match mode {
         Mode::Bench { n, dump } => cli_output(|out| bench::run(n, dump, out)),
@@ -349,10 +382,21 @@ struct Launch {
     display_view: bool,
     sensor_setup: bool,
     agent_view: bool,
+    specs: Option<hogwatch_engine::hardware::Page>,
+    room: bool,
 }
 
 impl Launch {
     fn apply(self, app: &mut TuiApp) {
+        if self.sensors
+            || self.configure
+            || self.display_view
+            || self.sensor_setup
+            || self.agent_view
+            || self.specs.is_some()
+        {
+            app.hide_room();
+        }
         app.sensors.open |= self.sensors;
         if self.configure {
             app.configure();
@@ -362,6 +406,10 @@ impl Launch {
             app.show_setup();
         } else if self.agent_view {
             app.show_agents();
+        } else if let Some(page) = self.specs {
+            app.show_specs(page);
+        } else if self.room {
+            app.show_room();
         }
     }
 }
@@ -400,6 +448,10 @@ fn run_shot(
         eprintln!("error: {error}");
         return ExitCode::FAILURE;
     }
+    if let Err(error) = app.wait_specs() {
+        eprintln!("error: {error}");
+        return ExitCode::FAILURE;
+    }
     let mut canvas = Canvas::new(w, h);
     app.render(&mut canvas);
     let content = if ansi {
@@ -435,6 +487,10 @@ fn run_interactive(settings: &Settings, registry: ThemeRegistry, launch: Launch)
     launch.apply(&mut app);
     let mut last_prefs = app.prefs_snapshot();
     let (w, h) = term.size();
+    if let Err(error) = app.wait_specs() {
+        eprintln!("error: {error}");
+        return ExitCode::FAILURE;
+    }
     let mut canvas = Canvas::new(w, h);
     let mut dirty = true;
     let mut write_failed = false;

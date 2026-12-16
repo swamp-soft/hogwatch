@@ -7,6 +7,7 @@ pub mod dashboard;
 pub mod displays;
 pub mod export;
 pub mod fmt;
+pub mod hardware;
 pub mod kill;
 pub mod model;
 pub mod queue;

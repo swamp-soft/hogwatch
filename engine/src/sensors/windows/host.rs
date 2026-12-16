@@ -38,16 +38,89 @@ struct Channel<'a> {
 }
 
 pub(super) fn collect(batch: &mut Batch) -> HelperStatus {
-    let mut session = 0;
-    // SAFETY: own process ID and valid output variable.
-    if unsafe { ProcessIdToSessionId(std::process::id(), &mut session) }.is_err() {
-        return HelperStatus::Unavailable;
-    }
-    let path = format!(r"\\.\pipe\hogwatch.sensors.v1.{session}");
-    match read_snapshot(&path, session) {
+    match snapshot() {
         Ok(bytes) => decode(&bytes, batch),
         Err(status) => status,
     }
+}
+
+fn snapshot() -> Result<Vec<u8>, HelperStatus> {
+    let mut session = 0;
+    // SAFETY: own process ID and valid output variable.
+    if unsafe { ProcessIdToSessionId(std::process::id(), &mut session) }.is_err() {
+        return Err(HelperStatus::Unavailable);
+    }
+    let path = format!(r"\\.\pipe\hogwatch.sensors.v1.{session}");
+    read_snapshot(&path, session)
+}
+
+pub(crate) fn hardware(cpu: &mut crate::hardware::Cpu, memory: &mut crate::hardware::Memory) {
+    memory.timing_status =
+        "Active timings require the read-only helper on a supported DDR4 controller.";
+    if let Ok(bytes) = snapshot() {
+        apply_extras(&bytes, cpu, memory);
+    }
+}
+
+fn apply_extras(
+    bytes: &[u8],
+    cpu: &mut crate::hardware::Cpu,
+    memory: &mut crate::hardware::Memory,
+) {
+    #[derive(Deserialize)]
+    struct Extras {
+        version: u32,
+        #[serde(default)]
+        timings: Option<Vec<crate::hardware::Timing>>,
+        #[serde(default, rename = "coreClocks")]
+        clocks: Vec<f32>,
+    }
+    if bytes.len() > MAX_BYTES {
+        return;
+    }
+    let Ok(Extras {
+        version: 1,
+        timings,
+        clocks,
+    }) = serde_json::from_slice(bytes)
+    else {
+        return;
+    };
+    if !clocks.is_empty()
+        && clocks.len() <= 128
+        && clocks.iter().all(|n| (1.0..=20_000.0).contains(n))
+    {
+        cpu.clocks_mhz = clocks.into_iter().map(|v| v.round() as u32).collect();
+        cpu.clock_source = Some("CPU sensor sample");
+    }
+    let Some(rows) = timings else {
+        memory.timing_status =
+            "This helper predates timing support. Reconnect with an updated pair.";
+        return;
+    };
+    memory.timing_status =
+        "Active timings unavailable. The helper supports Vermeer DDR4 with PawnIO.";
+    if !(1..=2).contains(&rows.len())
+        || rows.iter().any(|t| {
+            t.channel > 1
+                || !(4..=62).contains(&t.cl)
+                || !(4..=62).contains(&t.rcd_rd)
+                || !(4..=62).contains(&t.rcd_wr)
+                || !(4..=62).contains(&t.rp)
+                || !(8..=126).contains(&t.ras)
+                || t.rc < t.ras
+                || t.rc == 255
+                || !(1..=2).contains(&t.command_rate)
+                || !(12..=120).contains(&t.ratio_thirds)
+                || t.refresh_interval == 0
+        })
+        || (rows.len() == 2 && rows[0].channel == rows[1].channel)
+    {
+        return;
+    }
+    memory.timings = rows;
+    memory.timing_status = "Controller sample in DRAM cycles";
+    memory.timing_source = Some("AMD UMC / PawnIO");
 }
 
 fn read_snapshot(path: &str, session: u32) -> Result<Vec<u8>, HelperStatus> {
@@ -280,5 +353,33 @@ mod tests {
             assert_eq!(decode(input, &mut b), HelperStatus::Invalid);
         }
         assert!(b.readings.is_empty());
+    }
+}
+
+#[test]
+fn extra_hardware_fields_are_bounded_and_independent_of_sensor_protocol() {
+    use crate::hardware::{Cpu, Memory};
+    let (mut processor, mut mem) = (Cpu::default(), Memory::default());
+    let sample = serde_json::json!({
+        "channel":0, "cl":16, "rcdRd":18,"rcdWr":18,"rp":18, "ras":36,"rc":54,
+        "commandRate":1,"gearDown":true,"refreshInterval":10000,"ratioThirds":48
+    });
+    let data = serde_json::json!({"version":1,"coreClocks":[3032.5,3100.0],"timings":[sample]});
+    apply_extras(
+        &serde_json::to_vec(&data).unwrap(),
+        &mut processor,
+        &mut mem,
+    );
+    assert_eq!(processor.clocks_mhz, [3033, 3100]);
+    assert_eq!(mem.timings[0].rcd_rd, 18);
+    for bad in [
+        serde_json::json!({"version":1,"timings":[sample,sample],"coreClocks":[-1]}),
+        serde_json::json!({"version":2,"timings":[sample],"coreClocks":[3]}),
+        serde_json::json!({"version":1,"timings":[],"coreClocks":[20001]}),
+        serde_json::json!({"version":1,"channels":[]}),
+    ] {
+        let (mut cpu, mut ram) = (Cpu::default(), Memory::default());
+        apply_extras(&serde_json::to_vec(&bad).unwrap(), &mut cpu, &mut ram);
+        assert!(ram.timings.is_empty() && cpu.clocks_mhz.is_empty());
     }
 }

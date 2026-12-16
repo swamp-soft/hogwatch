@@ -69,8 +69,11 @@ impl Tile {
         Some(match self {
             Self::Cpu => "The OS has not reported a processor count.",
             Self::Memory => "The OS did not return physical memory totals.",
-            Self::Gpu | Self::Vram if cfg!(target_os = "linux") => {
-                "GPU usage and VRAM counters are unavailable in this Linux build."
+            Self::Gpu if cfg!(target_os = "linux") => {
+                "No usable AMDGPU sysfs or NVIDIA NVML utilization reading. Check device access."
+            }
+            Self::Vram if cfg!(target_os = "linux") => {
+                "No valid dedicated VRAM usage and capacity pair from AMDGPU or NVIDIA NVML."
             }
             Self::Gpu => "No Windows GPU performance counters. Check the display driver.",
             Self::Vram => "The display driver did not report dedicated video memory.",

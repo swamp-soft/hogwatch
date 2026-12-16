@@ -5,6 +5,7 @@ pub mod gpu;
 pub mod hung;
 pub mod ntproc;
 pub mod sessions;
+pub(crate) mod wmi;
 pub const SYSTEM_NAME: &str = "Windows";
 
 pub fn logical_cpus() -> u32 {

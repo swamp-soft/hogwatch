@@ -196,6 +196,8 @@ fn decode(bytes: &[u8]) -> Option<(usize, Option<Event>)> {
                 b"R" | b"13~" => Key::F(3),
                 b"S" | b"14~" => Key::F(4),
                 b"15~" => Key::F(5),
+                b"17~" => Key::F(6),
+                b"18~" => Key::F(7),
                 [b'<', body @ .., b'M'] => return Some((used, mouse(body))),
                 _ => return Some((used, None)),
             }
@@ -271,6 +273,8 @@ fn decodes_utf8_and_fragmented_terminal_events() {
         (b"\x1bOS".as_slice(), 4),
         (b"\x1b[14~", 4),
         (b"\x1b[15~", 5),
+        (b"\x1b[17~", 6),
+        (b"\x1b[18~", 7),
     ] {
         assert_eq!(decode(&bytes[..bytes.len() - 1]), None);
         assert_eq!(

@@ -335,9 +335,9 @@ fn compact_rows(
 
 fn sensor_keys(w: u16) -> &'static str {
     match w {
-        0..=52 => " Esc Back  F4 Setup  ↑↓ Scroll  q Quit",
-        53..=77 => " Esc Back  F4 Setup  F2 Config  ↑↓ Scroll  q Quit",
-        _ => " Esc Back  F4 Setup  F2 Config  r Reset  Space Pause  ↑↓ Scroll  i Rate  q Quit",
+        0..=52 => " Esc Back  F4 Setup  F6 Specs  ↑↓ Move",
+        53..=77 => " Esc Back  F4 Setup  F6 Specs  ↑↓ Scroll  q Quit",
+        _ => " Esc Back  F4 Setup  F5 Agents  F6 Specs  F7 Room  r Reset  ↑↓ Scroll  q Quit",
     }
 }
 

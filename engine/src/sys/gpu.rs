@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1,
+    CreateDXGIFactory1, DXGI_ADAPTER_DESC1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1,
 };
 use windows::Win32::System::Performance::{
     PDH_FMT, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_FMT_LARGE, PDH_HCOUNTER, PDH_HQUERY,
@@ -115,8 +115,11 @@ impl GpuSampler {
             &mut buf,
             &mut name_buf,
             |name, v| {
-                if let Some(luid) = parse_luid(name) {
-                    adapter_used.insert(luid, v.max(0.0) as u64);
+                if let Some(luid) = parse_luid(name)
+                    && v.is_finite()
+                    && v >= 0.0
+                {
+                    adapter_used.insert(luid, v as u64);
                 }
             },
         ));
@@ -320,35 +323,42 @@ fn parse_eng(name: &str) -> Option<u32> {
     rest[..end].parse().ok()
 }
 
+/// DXGI reports byte counts at pointer width, including cards with >4 GiB.
+pub(crate) fn adapters() -> impl Iterator<Item = DXGI_ADAPTER_DESC1> {
+    // SAFETY: DXGI supplies an owned interface, no COM apartment required.
+    let factory: Option<IDXGIFactory1> = unsafe { CreateDXGIFactory1() }.ok();
+    (0..32)
+        .map_while(move |index| {
+            // SAFETY: factory stays alive and iteration stops on the first error.
+            unsafe { factory.as_ref()?.EnumAdapters1(index) }.ok()
+        })
+        .filter_map(|adapter| {
+            // SAFETY: adapter owns a valid DXGI interface.
+            let d = unsafe { adapter.GetDesc1() }.ok()?;
+            (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0).then_some(d)
+        })
+}
+
+pub(crate) fn description(d: &DXGI_ADAPTER_DESC1) -> String {
+    let end = d
+        .Description
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(d.Description.len());
+    String::from_utf16_lossy(&d.Description[..end])
+        .trim()
+        .to_string()
+}
+
 /// (luid, description, dedicated bytes) of the hardware adapter with the most dedicated VRAM.
 fn primary_adapter() -> Option<(u64, String, u64)> {
-    // SAFETY: COM factory creation; DXGI does not require CoInitialize.
-    let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.ok()?;
     let mut best: Option<(u64, String, u64)> = None;
-    for i in 0.. {
-        // SAFETY: valid factory; iteration stops at the first error (DXGI_ERROR_NOT_FOUND).
-        let Ok(adapter) = (unsafe { factory.EnumAdapters1(i) }) else {
-            break;
-        };
-        // SAFETY: valid adapter interface.
-        let Ok(d) = (unsafe { adapter.GetDesc1() }) else {
-            continue;
-        };
-        if d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
-            continue;
-        }
-        let luid = ((d.AdapterLuid.HighPart as u32 as u64) << 32) | d.AdapterLuid.LowPart as u64;
-        let end = d
-            .Description
-            .iter()
-            .position(|&c| c == 0)
-            .unwrap_or(d.Description.len());
-        let name = String::from_utf16_lossy(&d.Description[..end])
-            .trim()
-            .to_string();
+    for d in adapters() {
         let ded = d.DedicatedVideoMemory as u64;
         if best.as_ref().is_none_or(|b| ded > b.2) {
-            best = Some((luid, name, ded));
+            let luid =
+                ((d.AdapterLuid.HighPart as u32 as u64) << 32) | d.AdapterLuid.LowPart as u64;
+            best = Some((luid, description(&d), ded));
         }
     }
     best

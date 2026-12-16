@@ -101,7 +101,7 @@ fn editing_waiting_work_preserves_order_and_invalidates_stale_selection() {
     let modified = q.apply(edit(first.id, "first"), 13, None).unwrap();
     assert_eq!(
         modified.demand,
-        Demand::from_fields("0.75", "1024", "0").unwrap()
+        Demand::from_fields("0.75", "1024", "0", "0").unwrap()
     );
     assert_ne!(modified.id, first.id);
     for stale in [
@@ -302,4 +302,67 @@ fn snapshot_is_read_only_and_one_racing_worker_wins() {
     std::fs::remove_file(path).unwrap();
     std::fs::remove_file(dir.join("queue-v1.lock")).unwrap();
     std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn gpu_load_memory_and_combined_slots_account_for_leases_separately() {
+    let mut f = machine();
+    let mut q = Queue::default();
+    let cost = Demand::default();
+    let mix = Demand {
+        gpu_pct: 20,
+        vram_mib: 2048,
+        ..cost
+    };
+    let cap = Capacity::from_frame(&f, &q);
+    assert_eq!(
+        (
+            cap.compare(cost).cpu,
+            cap.compare(cost).gpu,
+            cap.compare(cost).combined
+        ),
+        (Some(3), None, None)
+    );
+    f.gpu.available = true;
+    f.gpu.util = 50.0;
+    f.gpu.vram_total = 8192 * MIB;
+    let cap = Capacity::from_frame(&f, &q);
+    let estimates = cap.compare(cost);
+    assert_eq!(
+        (estimates.cpu, estimates.gpu, estimates.combined),
+        (Some(3), Some(2), Some(2))
+    );
+    assert_eq!(cap.estimate(mix).limiting, "gpu");
+    q.apply(
+        Action::Add {
+            task: "compute".into(),
+            demand: mix,
+        },
+        10,
+        None,
+    )
+    .unwrap();
+    q.apply(claim(None), 11, Some(&f)).unwrap();
+    let cap = Capacity::from_frame(&f, &q);
+    assert_eq!(
+        (cap.available.gpu_pct, cap.available.vram_mib),
+        (Some(25), Some(6144))
+    );
+    assert_eq!(cap.compare(mix).combined, Some(1));
+    f.gpu.vram_used = 5_200 * MIB;
+    let cap = Capacity::from_frame(&f, &q);
+    assert_eq!(cap.compare(mix).gpu, Some(0));
+    assert_eq!(cap.estimate(mix).limiting, "vram");
+    f.gpu.util = f32::NAN;
+    let cap = Capacity::from_frame(&f, &q);
+    assert_eq!(cap.compare(mix).gpu, None);
+    assert_eq!(cap.estimate(cost).slots, Some(2));
+}
+
+#[test]
+fn original_cpu_only_task_format_stays_compatible() {
+    let json = r#"{"millicores":1500,"memory_mib":4096,"vram_mib":0}"#;
+    let d: Demand = serde_json::from_str(json).unwrap();
+    assert_eq!(d.gpu_pct, 0);
+    assert_eq!(serde_json::to_string(&d).unwrap(), json);
 }

@@ -6,10 +6,14 @@ mod agents;
 mod configure;
 #[path = "displays.rs"]
 mod displays;
+#[path = "room.rs"]
+mod room;
 #[path = "sensor_setup.rs"]
 mod sensor_setup;
 #[path = "sensors.rs"]
 mod sensors;
+#[path = "specs.rs"]
+mod specs;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -152,6 +156,8 @@ pub struct TuiApp {
     sensor_scroll: usize,
     setup: hogwatch_engine::sensors::setup::Setup,
     agents: Option<agents::Screen>,
+    room: Option<room::Room>,
+    specs: specs::Specs,
     reviewing_helper: bool,
     pub quit: bool,
 }
@@ -211,6 +217,8 @@ impl TuiApp {
             oled_origin: Instant::now(),
             last_oled_pos: (0, 0),
             theme_changed: true,
+            room: (layout.start == Start::Room).then(room::Room::default),
+            specs: Default::default(),
             layout,
             editor: None,
             screens: None,
@@ -225,6 +233,7 @@ impl TuiApp {
 
     pub fn needs_sensors(&self) -> bool {
         self.agents.is_some()
+            || self.specs.reader.page.is_some()
             || self.setup.is_open()
             || self.layout.fan_count() > 0
             || (self.screens.is_none()
@@ -287,6 +296,11 @@ impl TuiApp {
             self.needs_sensors(),
         );
         dirty |= self.setup.poll(&self.sensors.dashboard);
+        if self.specs.reader.busy() {
+            let had_error = self.specs.reader.error.is_some();
+            self.specs.reader.poll();
+            dirty |= !self.specs.reader.busy() || self.specs.reader.error.is_some() != had_error;
+        }
         if let Some(view) = &mut self.agents {
             dirty |= view.tick(self.paused);
         }
@@ -397,6 +411,10 @@ impl TuiApp {
             self.setup_key(key);
             return;
         }
+        if self.specs.reader.page.is_some() {
+            self.specs_key(key);
+            return;
+        }
         if self.agents.is_some() {
             self.agent_key(key, mods);
             return;
@@ -436,6 +454,18 @@ impl TuiApp {
 
         if self.screens.is_some() {
             self.display_key(key);
+            return;
+        }
+        if self.room.is_some() {
+            self.room_key(key);
+            return;
+        }
+        if key == Key::F(6) {
+            self.show_specs(hogwatch_engine::hardware::Page::Overview);
+            return;
+        }
+        if key == Key::F(7) {
+            self.show_room();
             return;
         }
         if key == Key::F(3) {
@@ -555,6 +585,10 @@ impl TuiApp {
         if self.setup.is_open() {
             return;
         }
+        if self.specs.reader.page.is_some() {
+            self.specs_mouse(x, y, kind);
+            return;
+        }
         if self.agents.is_some() {
             self.agent_mouse(x, y, kind);
             return;
@@ -573,6 +607,10 @@ impl TuiApp {
                 MouseKind::WheelDown => self.configure_key(Key::Down),
                 _ => {}
             }
+            return;
+        }
+        if self.room.is_some() {
+            self.room_mouse(x, y, kind);
             return;
         }
         if self.sensors.open {
@@ -1234,6 +1272,10 @@ impl TuiApp {
             self.draw_setup(c, Rect::new(ox, oy, w, h));
             return;
         }
+        if self.specs.reader.page.is_some() {
+            self.draw_specs(c, Rect::new(ox, oy, w, h));
+            return;
+        }
         if let Some(view) = self.agents.as_mut() {
             if let Some(f) = self.frame.as_ref() {
                 view.draw(
@@ -1271,6 +1313,10 @@ impl TuiApp {
                     Style::new(self.theme.text, self.theme.bg),
                 );
             }
+            return;
+        }
+        if self.room.is_some() {
+            self.draw_room(c, Rect::new(ox, oy, w, h));
             return;
         }
         if self.sensors.open {
@@ -1670,7 +1716,11 @@ impl TuiApp {
             TuiCard {
                 title: "● CPU",
                 val: format!("{:.1}%", f.cpu * 100.0),
-                sub: format!("{busy_cores:.1}/{} thr", f.logical_cpus),
+                sub: format!(
+                    "{} · {busy_cores:.1}/{} thr",
+                    hogwatch_engine::hardware::short_brand(),
+                    f.logical_cpus
+                ),
                 col: self.theme.cpu,
                 hist: &f.history.cpu,
                 cores: Some(&f.per_core),
@@ -2109,7 +2159,12 @@ impl TuiApp {
         }
 
         // Column layout.
-        let cols = TableCols::new(r.x, r.w, f.gpu.available, f.gpu.vram_total > 0);
+        let cols = TableCols::new(
+            r.x,
+            r.w,
+            f.gpu.per_process(),
+            f.gpu.per_process() && f.gpu.vram_total > 0,
+        );
         let head_y = r.y + 1;
         c.fill_rect(
             Rect::new(r.x, head_y, r.w, 1),
@@ -2875,14 +2930,14 @@ impl TuiApp {
 
     fn draw_footer(&self, c: &mut Canvas, r: Rect) {
         c.fill_rect(r, ' ', Style::new(self.theme.text3, self.theme.panel));
-        let keys = if r.w < 60 {
-            " F4 Setup  F5 Agents  ? Help  q Quit"
-        } else if r.w < 72 {
-            " F2 Config  F4 Setup  F5 Agents  s Sensors  ? Help  q Quit"
-        } else if r.w < 130 {
-            " F2 Config  F3 Displays  F4 Setup  F5 Agents  s Sensors  ? Help  q Quit"
+        let keys = if r.w < 56 {
+            " F5 Agents  F6 Specs  F7 Room  ?  q Quit"
+        } else if r.w < 76 {
+            " F4 Setup  F5 Agents  F6 Specs  F7 Room  ? Help  q Quit"
+        } else if r.w < 111 {
+            " F2 Config  F3 Displays  F4 Setup  F5 Agents  F6 Specs  F7 Room  s Sensors  ?"
         } else {
-            " F2 Config  F3 Displays  F4 Setup  F5 Agents  s Sensors  ↑↓ Nav  ←→ Tree  / Filter  d Inspect  ? Help  q Quit  Space Pause  p Theme"
+            " F2 Config  F3 Displays  F4 Setup  F5 Agents  F6 Specs  F7 Room  s Sensors  / Filter  d Inspect  ? Help  q Quit"
         };
         c.text_elided(
             r.x,
@@ -3073,6 +3128,8 @@ impl TuiApp {
             ("F3", "Displays · Tab to switch · r to refresh"),
             ("F4", "Sensor setup and channel coverage"),
             ("F5", "Agent workloads, slot estimates and queue"),
+            ("F6", "CPU, GPU, board, memory and disk specs"),
+            ("F7", "Situation Room and live metrics"),
             (
                 "F2 / ,  ·  s  ·  d  ·  z  ·  a / A",
                 "Configure · Sensors · Inspect · Compact · Alerts",

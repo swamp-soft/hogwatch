@@ -11,7 +11,8 @@ using LibreHardwareMonitor.Hardware;
 namespace Hogwatch.Sensors;
 
 internal sealed record Channel(string Id, string Name, string Kind, float Value);
-internal sealed record Snapshot(int Version, string Board, Channel[] Channels);
+internal sealed record Snapshot(int Version, string Board, Channel[] Channels,
+    Timing[] Timings, float[] CoreClocks);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(Snapshot))]
@@ -47,6 +48,13 @@ internal static class Program
                 Console.WriteLine("Run as administrator with PawnIO installed. Ctrl+C stops the session.");
                 return 0;
             }
+#if DEBUG
+            // Exercise the real read-only snapshot beside a running helper.
+            // A PID-scoped, one-client pipe avoids replacing its endpoint.
+            bool probe = args is ["--probe-hardware"];
+            if (probe)
+                args = ["--once"];
+#endif
             if (args is not ([] or ["--once"]))
             {
                 Console.Error.WriteLine("Unknown arguments. Use --help.");
@@ -71,12 +79,24 @@ internal static class Program
             // Default in-memory settings leave every fan control undefined.
             // Do not read the user's monitoring profiles or instantiate other hardware groups.
             var computer = new Computer { IsCpuEnabled = true, IsMotherboardEnabled = true };
+#if DEBUG
+            if (probe)
+                computer.IsMotherboardEnabled = false;
+#endif
             try
             {
                 Console.Error.WriteLine("Reading CPU power, motherboard and cooling sensors…");
                 computer.Open();
                 var sampler = new Sampler(computer, allowRetry: args.Length == 0);
                 byte[] data = sampler.Read();
+#if DEBUG
+                if (probe)
+                {
+                    using var expiry = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+                    Serve($"hogwatch.probe.{Environment.ProcessId}", identity.User!, () => data, expiry.Token, 1);
+                    return 0;
+                }
+#endif
                 if (args is ["--once"])
                 {
                     using var output = Console.OpenStandardOutput();
@@ -114,6 +134,7 @@ internal static class Program
 
     private sealed class Sampler(Computer computer, bool allowRetry)
     {
+        private readonly Timing[] timings = MemoryTimings.Read();
         // Multiple UIs can share the same physical poll. Limit bus access to once a second.
         private readonly Stopwatch age = new();
         private byte[]? cached;
@@ -138,9 +159,10 @@ internal static class Program
             }
 
             var items = new List<Channel>();
+            var coreClocks = new List<float>();
             var board = new BoardProbe();
             foreach (IHardware hardware in computer.Hardware)
-                Collect(hardware, items, hardware.HardwareType == HardwareType.Motherboard ? board : null);
+                Collect(hardware, items, coreClocks, hardware.HardwareType == HardwareType.Motherboard ? board : null);
             Count = items.Count;
             retryPending = allowRetry && !retried && board.State == "no_controller";
             string state = retryPending ? "retrying" : board.State;
@@ -149,7 +171,7 @@ internal static class Program
                 Console.Error.WriteLine($"Board probe   ·   {state}   ·   {board.Controllers} controllers   ·   {board.Channels} channels");
                 lastBoardState = state;
             }
-            cached = Encode(items.ToArray(), state);
+            cached = Encode(items.ToArray(), state, timings, coreClocks.ToArray());
             age.Restart();
             return cached;
         }
@@ -170,7 +192,7 @@ internal static class Program
             };
         }
 
-        private static void Collect(IHardware hardware, List<Channel> items, BoardProbe? board)
+        private static void Collect(IHardware hardware, List<Channel> items, List<float> clocks, BoardProbe? board)
         {
             if (board != null && hardware.HardwareType != HardwareType.Motherboard)
                 board.Controllers++;
@@ -181,6 +203,10 @@ internal static class Program
                 {
                     if (items.Count >= MaxChannels)
                         return;
+                    if (hardware.HardwareType == HardwareType.Cpu && sensor.SensorType == SensorType.Clock
+                        && IsCoreClock(sensor.Name)
+                        && clocks.Count < MaxChannels && sensor.Value is float mhz && mhz is >= 1 and <= 20000)
+                        clocks.Add(mhz);
                     bool power = sensor.SensorType == SensorType.Power;
                     if (sensor.SensorType is not (SensorType.Fan or SensorType.Temperature) && !power)
                         continue;
@@ -204,8 +230,21 @@ internal static class Program
                     board.Failed = true;
             }
             foreach (IHardware child in hardware.SubHardware)
-                Collect(child, items, board);
+                Collect(child, items, clocks, board);
         }
+    }
+
+    private static bool IsCoreClock(string name)
+    {
+        // LHM uses Core #N on Zen and P-Core/E-Core on hybrid Intel CPUs.
+        // Keep the measured series distinct from both bus and effective clocks.
+        var prefix = name.AsSpan();
+        if (prefix.StartsWith("CPU ", StringComparison.Ordinal))
+            prefix = prefix[4..];
+        else if (prefix.StartsWith("P-", StringComparison.Ordinal) || prefix.StartsWith("E-", StringComparison.Ordinal))
+            prefix = prefix[2..];
+        return prefix.StartsWith("Core #", StringComparison.Ordinal) &&
+            uint.TryParse(prefix[6..], System.Globalization.NumberStyles.None, null, out _);
     }
 
     private static Channel? ToChannel(HardwareType hardware, SensorType type, string id, string name, float value)
@@ -223,9 +262,9 @@ internal static class Program
         };
     }
 
-    private static byte[] Encode(Channel[] rows, string board)
+    private static byte[] Encode(Channel[] rows, string board, Timing[] timings, float[] clocks)
     {
-        byte[] data = JsonSerializer.SerializeToUtf8Bytes(new Snapshot(1, board, rows), Protocol.Default.Snapshot);
+        byte[] data = JsonSerializer.SerializeToUtf8Bytes(new Snapshot(1, board, rows, timings, clocks), Protocol.Default.Snapshot);
         if (data.Length > MaxBytes)
             throw new InvalidDataException();
         return data;
@@ -301,6 +340,15 @@ internal static class Program
             ToChannel(HardwareType.SuperIO, SensorType.Control, "/ctl/0", "Ignored", 60f),
             ToChannel(HardwareType.Cpu, SensorType.Temperature, "/cpu/1", "Invalid", float.NaN),
         ];
-        return Encode(rows.OfType<Channel>().ToArray(), "active");
+        if (!IsCoreClock("Core #1") || !IsCoreClock("CPU Core #1") || !IsCoreClock("E-Core #4")
+            || IsCoreClock("Bus Speed") || IsCoreClock("Core #2 (Effective)"))
+            throw new InvalidDataException("Unexpected core clock label.");
+        var timing = MemoryTimings.Decode(0, 0x830, 0x10122410, 0x120036, 12480);
+        if (timing is not { Cl: 16, RcdRd: 18, RcdWr: 16, Rp: 18, Ras: 36, Rc: 54,
+                            CommandRate: 1, GearDown: true, RatioThirds: 48 }
+            || MemoryTimings.Decode(0, 0, 0, 0, 0) != null
+            || MemoryTimings.Decode(2, 0x830, 0x10122410, 0x120036, 12480) != null)
+            throw new InvalidDataException("Unexpected controller timing decode.");
+        return Encode(rows.OfType<Channel>().ToArray(), "active", [timing], [3321, 3120]);
     }
 }

@@ -1,8 +1,9 @@
-//! Linux monitoring backend. Only reads procfs, never sends process signals.
+//! Linux monitoring backend. Reads procfs and GPU driver counters. Never sends process signals.
 use crate::model::MemStats;
 use hogwatch_core::{Class, Role};
 use std::fs;
 
+pub(crate) mod gpu;
 pub mod ntproc;
 #[path = "../sys/sessions.rs"]
 pub mod sessions;

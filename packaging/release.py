@@ -153,6 +153,32 @@ def verify_display_report(binary):
                 raise ValueError("Placement without desktop geometry")
 
 
+def verify_hardware(binary):
+    # The headless path must also work on a VM with no DIMMs, GPU or SMART data.
+    # Restrict diagnostics to field names. Do not print the inventory in CI.
+    def check_fields(fields):
+        if any(k in fields for k in ("serial", "serial_number", "edid", "uuid",
+                                     "host", "hostname", "device_path", "path")):
+            raise ValueError("Unexpected private hardware field")
+        return fields
+
+    data = json.loads(subprocess.check_output([binary, "--hardware"], timeout=45),
+                      object_hook=check_fields)
+    if (data["schema"] != "hogwatch.hardware.v1" or not data["cpu"]["architecture"]
+            or not isinstance(data["board"], dict)
+            or not all(isinstance(rows, list) for rows in (
+                data["graphics"], data["memory"]["dimms"], data["memory"]["timings"],
+                data["cpu"]["clocks_mhz"], data["storage"]["drives"]))):
+        raise ValueError("Unexpected hardware inventory")
+
+
+def verify_slots(slots, gpu_pct=20, vram_mib=2048):
+    pair = (slots["cpu"], slots["gpu"])
+    if (slots["combined"] != (None if None in pair else min(pair))
+            or slots["gpu_pct"] != gpu_pct or slots["vram_mib"] != vram_mib):
+        raise ValueError("Invalid combined slot estimate")
+
+
 def verify_queue(release):
     # Both front ends must share the same queue. Never touch a developer's
     # actual tasks or depend on the CI machine having spare capacity.
@@ -169,7 +195,15 @@ def verify_queue(release):
         status = invoke(1, "--queue", "status")
         if status["tasks"] or (Path(tmp) / "hogwatch").exists():
             raise ValueError("Queue status must be read-only on a clean profile")
-        job = invoke(0, "--queue", "add", "test-budget", "--cores", "0.5", "--memory-mib", "256")
+        verify_slots(status["slots"])
+        status = invoke(0, "--queue", "status", "--gpu-pct", "25", "--vram-mib", "4096")
+        verify_slots(status["slots"], 25, 4096)
+        invalid = subprocess.run([release / BINARIES[1], "--queue", "status", "--gpu-pct", "101"],
+                                 env=env, capture_output=True, timeout=15)
+        if invalid.returncode != 2 or invalid.stdout:
+            raise ValueError("Invalid GPU percentage was accepted")
+        job = invoke(0, "--queue", "add", "test-budget", "--cores", "0.5", "--memory-mib", "256",
+                     "--gpu-pct", "25")
         duplicate = invoke(1, "--queue", "add", "test-budget", expected=5)
         status = invoke(1, "--queue", "status")
         if (status["schema"] != "hogwatch.queue.v1" or status["waiting"] != 1
@@ -177,6 +211,7 @@ def verify_queue(release):
                 or duplicate["reason"] != "duplicate_task" or "lease" in status["tasks"][0]):
             raise ValueError("Invalid queue snapshot")
         agent = invoke(1, "--agents", "--with-queue", "--top", "1", "--no-sensors")
+        verify_slots(agent["queue"]["slots"])
         if agent["queue"]["waiting"] != 1 or "test-budget" in json.dumps(agent):
             raise ValueError("Agent report must only include aggregate queue data")
         edited = invoke(1, "--queue", "edit", "test-budget", "--id", str(job["id"]),
@@ -185,6 +220,7 @@ def verify_queue(release):
         row = invoke(0, "--queue", "status")["tasks"][0]
         if (row["task"] != "revised" or row["id"] != edited["id"] or row["id"] == job["id"]
                 or row["demand"]["millicores"] != 250 or row["demand"]["memory_mib"] != 256
+                or row["demand"]["gpu_pct"] != 25
                 or stale["reason"] != "claim_or_task_changed"):
             raise ValueError("Unsafe or incomplete task edit")
         invoke(1, "--queue", "delete", "revised", "--id", str(edited["id"]))
@@ -222,6 +258,8 @@ def package(meta, output, repository):
         verify_closed_pipe(release / name, "--queue", "--help")
         verify_closed_pipe(release / name, "--displays")
         verify_display_report(release / name)
+        verify_closed_pipe(release / name, "--hardware")
+        verify_hardware(release / name)
     verify_closed_pipe(release / BINARIES[1], "--sensors", "--jsonl", "1")
     verify_queue(release)
 

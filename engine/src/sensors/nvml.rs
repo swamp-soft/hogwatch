@@ -99,7 +99,33 @@ mod library {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[repr(C)]
+#[derive(Default)]
+struct Utilization {
+    gpu: u32,
+    memory: u32,
+}
+
+#[cfg(target_os = "linux")]
+#[repr(C)]
+#[derive(Default)]
+struct Memory {
+    total: u64,
+    free: u64,
+    used: u64,
+}
+
+#[cfg(target_os = "linux")]
+type UtilQuery = unsafe extern "C" fn(Device, *mut Utilization) -> i32;
+#[cfg(target_os = "linux")]
+type MemQuery = unsafe extern "C" fn(Device, *mut Memory) -> i32;
+
 struct Queries {
+    #[cfg(target_os = "linux")]
+    utilization: Option<UtilQuery>,
+    #[cfg(target_os = "linux")]
+    memory: Option<MemQuery>,
     count: Count,
     device: Handle,
     name: Name,
@@ -110,13 +136,18 @@ struct Queries {
     legacy: Option<LegacyTemp>,
 }
 
-pub(super) struct Nvml {
+pub(crate) struct Nvml {
     queries: Queries,
     shutdown: Init,
     _library: library::Library,
 }
 
 impl Nvml {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn adapter(&self) -> Option<crate::model::GpuTotals> {
+        self.queries.adapter()
+    }
+
     pub fn open() -> Option<Self> {
         let lib = library::Library::open()?;
         macro_rules! get {
@@ -131,6 +162,10 @@ impl Nvml {
         let init = get!(c"nvmlInit_v2", Init)?;
         let shutdown = get!(c"nvmlShutdown", Init)?;
         let queries = Queries {
+            #[cfg(target_os = "linux")]
+            utilization: get!(c"nvmlDeviceGetUtilizationRates", UtilQuery),
+            #[cfg(target_os = "linux")]
+            memory: get!(c"nvmlDeviceGetMemoryInfo", MemQuery),
             count: get!(c"nvmlDeviceGetCount_v2", Count)?,
             device: get!(c"nvmlDeviceGetHandleByIndex_v2", Handle)?,
             name: get!(c"nvmlDeviceGetName", Name)?,
@@ -151,7 +186,7 @@ impl Nvml {
         })
     }
 
-    pub fn collect(&self, batch: &mut Batch) {
+    pub(super) fn collect(&self, batch: &mut Batch) {
         self.queries.collect(batch);
     }
 }
@@ -166,6 +201,40 @@ impl Drop for Nvml {
 }
 
 impl Queries {
+    #[cfg(target_os = "linux")]
+    fn adapter(&self) -> Option<crate::model::GpuTotals> {
+        let mut dev = std::ptr::null_mut();
+        let mut label = [0u8; 96];
+        let mut util = Utilization::default();
+        let mut mem = Memory::default();
+        // SAFETY: resolved nvml.h entrypoints on this worker's live session.
+        // The unversioned memory call writes the v1 repr(C) triple of u64.
+        // All outputs remain in scope, and the handle never leaves this call.
+        unsafe {
+            if (self.device)(0, &mut dev) != 0
+                || dev.is_null()
+                || (self.name)(dev, label.as_mut_ptr().cast(), label.len() as u32) != 0
+                || (self.utilization?)(dev, &mut util) != 0
+                || util.gpu > 100
+            {
+                return None;
+            }
+            if let Some(query) = self.memory
+                && (query(dev, &mut mem) != 0 || mem.used.checked_add(mem.free) != Some(mem.total))
+            {
+                mem = Memory::default();
+            }
+        }
+        let label = CStr::from_bytes_until_nul(&label).ok()?.to_string_lossy();
+        Some(crate::model::GpuTotals {
+            available: true,
+            adapter_name: crate::fmt::sanitize_meta(&label, 96),
+            util: util.gpu as f32,
+            vram_used: mem.used,
+            vram_total: mem.total,
+        })
+    }
+
     fn collect(&self, batch: &mut Batch) {
         let mut count = 0;
         // SAFETY: all queries run on the worker that initialized the library.
@@ -284,6 +353,26 @@ mod tests {
         }
         0
     }
+    #[cfg(target_os = "linux")]
+    unsafe extern "C" fn util(_: Device, p: *mut Utilization) -> i32 {
+        // SAFETY: the caller provides a complete Utilization output.
+        unsafe { (*p).gpu = 56 };
+        0
+    }
+
+    #[cfg(target_os = "linux")]
+    unsafe extern "C" fn memory(_: Device, p: *mut Memory) -> i32 {
+        // SAFETY: the caller provides a complete Memory output.
+        unsafe {
+            *p = Memory {
+                total: 8 << 30,
+                free: 6 << 30,
+                used: 2 << 30,
+            }
+        };
+        0
+    }
+
     unsafe extern "C" fn speed(_: Device, p: *mut Fan) -> i32 {
         // SAFETY: caller supplies the complete versioned structure.
         let f = unsafe { &mut *p };
@@ -306,6 +395,10 @@ mod tests {
     #[test]
     fn reads_milliwatts_temperature_and_stopped_fans_without_inventing_data() {
         let mut q = Queries {
+            #[cfg(target_os = "linux")]
+            utilization: Some(util),
+            #[cfg(target_os = "linux")]
+            memory: Some(memory),
             count,
             device,
             name,
@@ -315,6 +408,17 @@ mod tests {
             temperature: Some(temperature),
             legacy: None,
         };
+        #[cfg(target_os = "linux")]
+        {
+            let totals = q.adapter().unwrap();
+            assert_eq!(totals.util, 56.);
+            assert_eq!(totals.vram_used, 2 << 30);
+            assert_eq!(totals.vram_total, 8 << 30);
+            q.memory = None;
+            assert_eq!(q.adapter().unwrap().vram_total, 0);
+            q.utilization = None;
+            assert!(q.adapter().is_none());
+        }
         let mut data = Batch::default();
         q.collect(&mut data);
         let channels: Vec<_> = data.readings.iter().map(|r| (r.group, r.value)).collect();

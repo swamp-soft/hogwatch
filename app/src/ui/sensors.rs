@@ -101,7 +101,9 @@ fn band_card(
     let inset = if short { 8. } else { 12. };
     let x = r.left() + inset;
     let y = r.top() + if height > 45. { 15. } else { 11. };
+    let grouped = w > 199. && height < 45.;
     let heading = match g {
+        Group::Cpu if !grouped && w >= 142. => hogwatch_engine::hardware::short_brand(),
         Group::Cpu => "CPU temp",
         Group::Gpu => "GPU temp",
         Group::Board => "Board",
@@ -113,7 +115,6 @@ fn band_card(
         Group::Psu => "PSU power",
         Group::Power => "Other power",
     };
-    let grouped = w > 171. && height < 45.;
     let title_y = if grouped { r.center().y } else { y };
     p.circle_filled(pos2(x + 2.5, title_y), 2.5, accent);
     widgets::text_elided(
@@ -123,7 +124,7 @@ fn band_card(
         heading,
         theme::semibold(if short { 10.5 } else { 12. }),
         theme::text2(),
-        w - 2. * inset - 10.,
+        w - 2. * inset - 10. - if grouped { 82. } else { 0. },
     );
     let value = g.format(s.value);
     let sz = if height > 45. {
@@ -147,7 +148,7 @@ fn band_card(
         &value,
         theme::semibold(sz),
         if warning { accent } else { theme::text() },
-        w - 2. * inset,
+        if grouped { 80. } else { w - 2. * inset },
     );
     if height > 45. {
         let trend = Rect::from_min_max(
@@ -561,6 +562,7 @@ pub(super) fn show(
     focus: &mut Option<String>,
     layout: &Layout,
     setup: &mut hogwatch_engine::sensors::setup::Setup,
+    specs: &mut hogwatch_engine::hardware::Inspector,
 ) {
     let frame = egui::Frame::new()
         .fill(theme::bg())
@@ -575,6 +577,17 @@ pub(super) fn show(
                     .size(12.)
                     .color(theme::text2()),
             );
+            if ui.available_width() > 500. {
+                ui.add_sized(
+                    vec2((ui.available_width() - 310.).min(340.), 22.),
+                    egui::Label::new(
+                        RichText::new(hogwatch_engine::hardware::short_brand())
+                            .font(theme::semibold(13.))
+                            .color(theme::cpu()),
+                    )
+                    .truncate(),
+                );
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .button("Sources")
@@ -582,6 +595,9 @@ pub(super) fn show(
                     .clicked()
                 {
                     setup.open();
+                }
+                if ui.button("Specs  F6").clicked() {
+                    specs.open(hogwatch_engine::hardware::Page::Overview);
                 }
                 let reset = ui.add_enabled(
                     monitor.dashboard.samples > 0,
@@ -756,6 +772,7 @@ mod tests {
                         &mut focus,
                         &Layout::default(),
                         &mut setup,
+                        &mut Default::default(),
                     );
                     if setup.is_open() {
                         super::super::sensor_setup::dialog(ctx, &monitor, &mut setup, false);
