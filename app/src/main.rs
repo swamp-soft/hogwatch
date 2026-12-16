@@ -48,6 +48,7 @@ OPTIONS:
   --dashboard           Open the dashboard even when set to start in another view
   --room                Open the large-format Situation Room (R)
   --fullscreen          Start in full screen (F11 toggles)
+  --native-frame        Use the system title bar and borders
   --display-settings    Open display map and window placements (F3)
   --monitor <TARGET>    auto, primary, secondary, largest or number from --displays
   --placement <MODE>    center, fill, left, right, top, bottom or fullscreen
@@ -102,6 +103,7 @@ fn main() -> eframe::Result {
     let mut dashboard = false;
     let mut room = false;
     let mut fullscreen = false;
+    let mut native_frame = false;
     let mut new_window = false;
     let mut display_settings = false;
     let mut monitor = None;
@@ -208,6 +210,7 @@ fn main() -> eframe::Result {
             "--dashboard" => dashboard = true,
             "--room" => room = true,
             "--fullscreen" => fullscreen = true,
+            "--native-frame" => native_frame = true,
             "--new-window" => new_window = true,
             "--tui" | "-t" => launch_tui = true,
             "--interval" => {
@@ -485,6 +488,7 @@ fn main() -> eframe::Result {
     let (tx, rx) = mpsc::channel();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(title)
+        .with_decorations(native_frame)
         .with_app_id("hogwatch")
         .with_inner_size(size)
         .with_fullscreen(
@@ -514,6 +518,7 @@ fn main() -> eframe::Result {
         "hogwatch",
         options,
         Box::new(move |cc| {
+            ui::chrome::install(cc, native_frame);
             let initial_theme = registry.resolve(&settings.theme).clone();
             ui::theme::apply(&cc.egui_ctx, &initial_theme);
             let ctx = cc.egui_ctx.clone();

@@ -8,6 +8,14 @@
 | Linux x86-64 preview | `hogwatch` and `hogwatch-tui` | Read-only procfs monitoring, X11 or Wayland desktop, terminal over SSH, JSONL export. Hardware sensors depend on system drivers and permissions. GPU and VRAM totals use AMDGPU or NVIDIA NVML when available. Per-process GPU usage, window responsiveness and termination are unavailable. |
 | macOS | Portable core tests only | No desktop or terminal binary yet |
 
+## Window controls
+
+Drag the logo or the status area to move the window. Double-click that area to
+maximize or restore. Use the clock menu to change the sampling interval.
+Narrow windows keep navigation available as icons with tooltips. F11 toggles
+full screen. Start with `hogwatch --native-frame --new-window` for the system
+title bar and borders.
+
 ## Choose a dashboard
 
 In the terminal, press **F5** for [agents and task slots](#agent-workspace-and-local-queue) or **F7** for the [Situation Room](#situation-room). Both apps have **F4** for sensor setup and **F6** for [hardware specifications](#hardware-specifications).

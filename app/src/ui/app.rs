@@ -500,6 +500,7 @@ impl eframe::App for HogApp {
         self.menu_open_last_frame = false;
 
         let Some(f) = self.frame.clone() else {
+            super::title::panel(ctx, "", |_| {});
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.centered_and_justified(|ui| {
                     ui.label(RichText::new("Taking the first samples…").color(theme::text2()))
@@ -521,6 +522,15 @@ impl eframe::App for HogApp {
         let oled_offset = self.apply_oled_shift(ctx);
         if self.specs.page.is_none() && (!self.room.open || self.editor.is_some()) {
             self.header(ctx, &f, oled_offset);
+            if self.specs.page.is_some() || (self.room.open && self.editor.is_none()) {
+                // These pages own their header. Start a clean layout pass instead
+                // of drawing two sets of caption buttons on the navigation click.
+                ctx.request_discard("Switch to a page with its own title bar");
+                if !ctx.will_discard() {
+                    ctx.request_repaint();
+                }
+                return;
+            }
         }
         let enabled = self.sensors.open
             || self.specs.page.is_some()
@@ -993,163 +1003,211 @@ impl HogApp {
     // Header
     // --------------------------------------------------------------------------------------------
     fn header(&mut self, ctx: &egui::Context, f: &Frame, oled_offset: Option<(u8, u8)>) {
-        let mut picked_theme: Option<String> = None;
-        egui::TopBottomPanel::top("header")
-            .exact_height(46.0)
-            .show_separator_line(false)
-            .frame(egui::Frame::new().fill(theme::panel()).inner_margin(Margin::symmetric(16, 0)))
-            .show(ctx, |ui| {
-                let width = ui.available_width();
-                ui.horizontal_centered(|ui| {
-                    let (r, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
-                    draw_logo(ui.painter(), r);
-                    ui.label(RichText::new("hogwatch").font(theme::semibold(16.0)).color(theme::text()));
-                    ui.add_space(6.0);
-                    if self.paused {
-                        let badge = match &self.paused_at {
-                            Some(t) => format!("PAUSED · {t}"),
-                            None => "PAUSED".into(),
-                        };
-                        let (br, _) = ui.allocate_exact_size(vec2(108.0, 22.0), Sense::hover());
-                        widgets::chip(ui.painter(), pos2(br.left(), br.center().y), &badge, theme::warn());
-                    } else if width >= 1260.0 && !self.sensors.open {
-                        let m = &f.mem;
-                        ui.label(
-                            RichText::new(format!(
-                                "{} processes · {} threads · {} {}",
-                                fmt::thousands(m.processes as u64),
-                                fmt::thousands(m.threads as u64),
-                                fmt::thousands(m.handles as u64), fmt::HANDLE_UNIT
-                            ))
-                            .color(theme::text3())
-                            .size(12.0),
-                        );
+        use super::title::{self, Symbol::*};
+        let mut picked_theme = None;
+        let page = if self.editor.is_some() {
+            "Configure"
+        } else if self.sensors.open {
+            "Sensors"
+        } else {
+            ""
+        };
+        title::panel(ctx, page, |bar| {
+            let w = bar.width();
+            if bar
+                .button(Pin, "", self.on_top, "Keep this window above others")
+                .clicked()
+            {
+                self.on_top = !self.on_top;
+                let level = if self.on_top {
+                    egui::WindowLevel::AlwaysOnTop
+                } else {
+                    egui::WindowLevel::Normal
+                };
+                ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
+            }
+            let name = &self.active_theme.name;
+            let mut tip =
+                format!("Theme {name} (Ctrl+T to cycle)\nOpen the list to choose a theme");
+            if let Some((dx, dy)) = oled_offset {
+                tip.push_str(&format!(
+                    "\nOLED pixel shift ({dx}, {dy}) px every {}s",
+                    self.active_theme.shift_interval_secs
+                ));
+            }
+            let menu = bar.button(Theme, if w >= 1090. { name } else { "" }, false, &tip);
+            egui::Popup::menu(&menu).show(|ui| {
+                ui.set_min_width(184.);
+                for t in self.themes.all() {
+                    let suffix = if t.oled_shift {
+                        "  [OLED]"
+                    } else if t.light {
+                        "  [Light]"
+                    } else {
+                        ""
+                    };
+                    if ui
+                        .selectable_label(
+                            t.id == self.active_theme.id,
+                            format!("{}{suffix}", t.name),
+                        )
+                        .on_hover_text(&t.description)
+                        .clicked()
+                    {
+                        picked_theme = Some(t.id.clone());
+                        ui.close();
                     }
-
-                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        let pin = ui.add(egui::Button::selectable(self.on_top, "Pin")).on_hover_text("Keep this window above others");
-                        if pin.clicked() {
-                            self.on_top = !self.on_top;
-                            let lvl = if self.on_top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal };
-                            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(lvl));
-                        }
-                        let theme_label = if oled_offset.is_some() {
-                            if width >= 920.0 {
-                                format!("{} · shift", self.active_theme.name)
-                            } else {
-                                self.active_theme.name.clone()
-                            }
-                        } else if width >= 1020.0 {
-                            format!("Theme: {}", self.active_theme.name)
-                        } else {
-                            self.active_theme.name.clone()
-                        };
-                        let theme_tip = if let Some((dx, dy)) = oled_offset {
-                            format!(
-                                "Active theme: {} (Ctrl+T to cycle)\nOLED burn-in pixel shift active: offset ({dx}, {dy}) px every {}s.\nCustom themes: %LOCALAPPDATA%\\hogwatch\\themes\\*.ini",
-                                self.active_theme.name, self.active_theme.shift_interval_secs
-                            )
-                        } else {
-                            format!(
-                                "Active theme: {} (Ctrl+T to cycle)\nCustom themes: %LOCALAPPDATA%\\hogwatch\\themes\\*.ini",
-                                self.active_theme.name
-                            )
-                        };
-                        let mb = ui.menu_button(theme_label, |ui| {
-                            ui.set_min_width(180.0);
-                            for t in self.themes.all() {
-                                let is_cur = t.id == self.active_theme.id;
-                                let suffix = if t.oled_shift {
-                                    "  [OLED]"
-                                } else if t.light {
-                                    "  [Light]"
-                                } else {
-                                    ""
-                                };
-                                let lbl = format!("{}{suffix}", t.name);
-                                if ui
-                                    .add(egui::Button::selectable(is_cur, lbl))
-                                    .on_hover_text(&t.description)
-                                    .clicked()
-                                {
-                                    picked_theme = Some(t.id.clone());
-                                    ui.close();
-                                }
-                            }
-                        });
-                        mb.response.on_hover_text(theme_tip);
-                        if self.kill.is_none() && self.editor.is_none() && ui.button(if width>=1000. {"Situation Room"}else{"Room"})
-                            .on_hover_text("Large-format monitoring (R). Toggle full screen with F11.").clicked() {
-                            self.room.open(true);
-                            self.dock=None;
-                            self.sensors.open=false;
-                        }
-                        if width>=1440. && self.kill.is_none() && self.editor.is_none() && ui.button("Displays")
-                            .on_hover_text("Monitor map and window placement (F3)").clicked() {
-                            self.display_settings(None);
-                        }
-                        if width>=960. && !self.sensors.open && self.kill.is_none() && self.editor.is_none()
-                            && ui.button("Specs").on_hover_text("Processor, graphics, board, memory and storage (F6)").clicked() {
-                            self.show_specs(hogwatch_engine::hardware::Page::Overview);
-                        }
-                        let button = if self.sensors.open { "Dashboard" } else { "Sensors" };
-                        if self.kill.is_none() && self.editor.is_none() && ui.add(egui::Button::selectable(self.sensors.open, button))
-                            .on_hover_text("Switch between processes and hardware sensors (S)").clicked() {
-                            self.dock = None;
-                            self.sensors.toggle();
-                        }
-                        if self.kill.is_none() && ui.add(egui::Button::selectable(self.editor.is_some(),"Configure"))
-                            .on_hover_text("Choose tiles and check availability (F2). Display map and window placement (F3).").clicked()
-                            && self.editor.is_none() {
-                            self.configure();
-                        }
-                        let pause = ui
-                            .add(egui::Button::selectable(self.paused, if self.paused { "Resume" } else { "Pause" }))
-                            .on_hover_text("Pause/resume live UI updates (Space)");
-                        if pause.clicked() {
-                            self.toggle_pause();
-                        }
-                        ui.add_space(4.0);
-                        if width<895. {
-                            ui.menu_button(format!("{}s",self.interval),|ui|{
-                                for (secs,label) in INTERVALS {
-                                    if ui.selectable_label(self.interval==secs,label).clicked(){
-                                        self.interval=secs;
-                                        self.send_cmd(Command::SetInterval(Duration::from_secs_f32(secs)));
-                                        ui.close();
-                                    }
-                                }
-                            });
-                        } else {for &(secs, label) in INTERVALS.iter().rev() {
-                            let on = (self.interval - secs).abs() < 1e-3;
-                            if ui.add(egui::Button::selectable(on, label)).on_hover_text("Sample interval").clicked() && !on {
-                                self.interval = secs;
-                                self.send_cmd(Command::SetInterval(Duration::from_secs_f32(secs)));
-                            }
-                        }
-                        }
-                        ui.add_space(8.0);
-                        if ui.available_width() < 135.0 { return; }
-                        let own = if ui.available_width() >= 205.0 {
-                            format!(
-                                "self {} · {} · {:.1} ms",
-                                fmt::cpu_pct(f.self_cpu, f.logical_cpus),
-                                fmt::bytes(f.self_mem),
-                                f.sample_cost.as_secs_f32() * 1000.0
-                            )
-                        } else {
-                            format!("self {} · {}", fmt::cpu_pct(f.self_cpu, f.logical_cpus), fmt::bytes(f.self_mem))
-                        };
-                        ui.label(RichText::new(own).color(theme::text3()).size(11.5)).on_hover_text(format!(
-                            "hogwatch's own CPU (10-min avg) and private RAM.\nLast sample: {:.1} ms total (snapshot {:.1} ms, GPU counters {:.1} ms, hung-window scan {:.1} ms).",
-                            f.sample_cost.as_secs_f32() * 1000.0,
-                            f.snap_cost.as_secs_f32() * 1000.0,
-                            f.gpu_cost.as_secs_f32() * 1000.0,
-                            f.hung_cost.as_secs_f32() * 1000.0
-                        ));
-                    });
-                });
+                }
             });
+            bar.divider();
+            if self.kill.is_none()
+                && bar
+                    .button(
+                        Configure,
+                        if w >= 900. { "Configure" } else { "" },
+                        self.editor.is_some(),
+                        "Configure panels and check availability (F2)",
+                    )
+                    .clicked()
+                && self.editor.is_none()
+            {
+                self.configure();
+            }
+            if self.kill.is_none() && self.editor.is_none() {
+                if bar
+                    .button(
+                        Displays,
+                        if w >= 1080. { "Displays" } else { "" },
+                        false,
+                        "Monitor map and window placement (F3)",
+                    )
+                    .clicked()
+                {
+                    self.display_settings(None);
+                }
+                if !self.sensors.open
+                    && bar
+                        .button(
+                            Specs,
+                            if w >= 835. { "Specs" } else { "" },
+                            false,
+                            "CPU, GPU, board, memory and storage (F6)",
+                        )
+                        .clicked()
+                {
+                    self.show_specs(hogwatch_engine::hardware::Page::Overview);
+                }
+                let (icon, label) = if self.sensors.open {
+                    (Dashboard, "Dashboard")
+                } else {
+                    (Sensors, "Sensors")
+                };
+                if bar
+                    .button(
+                        icon,
+                        if w >= 666. { label } else { "" },
+                        false,
+                        "Switch between processes and hardware sensors (S)",
+                    )
+                    .clicked()
+                {
+                    self.dock = None;
+                    self.sensors.toggle();
+                }
+                let label = if w >= 1010. {
+                    "Situation Room"
+                } else if w >= 666. {
+                    "Room"
+                } else {
+                    ""
+                };
+                if bar
+                    .button(
+                        Room,
+                        label,
+                        false,
+                        "Situation Room (R). Toggle full screen with F11.",
+                    )
+                    .clicked()
+                {
+                    self.room.open(true);
+                    self.dock = None;
+                    self.sensors.open = false;
+                }
+            }
+            bar.divider();
+            let details = format!(
+                "Sample interval\nHogwatch uses {} CPU and {} private RAM.\nLast sample {:.1} ms (snapshot {:.1} ms, GPU counters {:.1} ms, window scan {:.1} ms).",
+                fmt::cpu_pct(f.self_cpu, f.logical_cpus),
+                fmt::bytes(f.self_mem),
+                f.sample_cost.as_secs_f32() * 1000.,
+                f.snap_cost.as_secs_f32() * 1000.,
+                f.gpu_cost.as_secs_f32() * 1000.,
+                f.hung_cost.as_secs_f32() * 1000.
+            );
+            let interval = bar.button(Clock, &format!("{}s", self.interval), false, &details);
+            egui::Popup::menu(&interval).show(|ui| {
+                ui.set_min_width(98.);
+                for (secs, text) in INTERVALS {
+                    if ui
+                        .selectable_label((self.interval - secs).abs() < 1e-3, text)
+                        .clicked()
+                    {
+                        self.interval = secs;
+                        self.send_cmd(Command::SetInterval(Duration::from_secs_f32(secs)));
+                        ui.close();
+                    }
+                }
+            });
+            let (icon, text) = if self.paused {
+                (Play, "Resume")
+            } else {
+                (Pause, "Pause")
+            };
+            if bar
+                .button(
+                    icon,
+                    if w >= 930. { text } else { "" },
+                    self.paused,
+                    "Pause or resume live updates (Space)",
+                )
+                .clicked()
+            {
+                self.toggle_pause();
+            }
+            bar.activity(self.paused, None);
+            if self.paused {
+                if let Some(at) = &self.paused_at {
+                    bar.status(at, theme::text2(), false);
+                }
+            } else if !self.sensors.open {
+                let m = &f.mem;
+                bar.status(
+                    &format!("{} processes", fmt::thousands(m.processes as u64)),
+                    theme::text2(),
+                    false,
+                );
+                bar.status(
+                    &format!("{} threads", fmt::thousands(m.threads as u64)),
+                    theme::text3(),
+                    false,
+                );
+                bar.status(
+                    &format!("{} {}", fmt::thousands(m.handles as u64), fmt::HANDLE_UNIT),
+                    theme::text3(),
+                    false,
+                );
+            }
+            if w >= 1230. {
+                let own = format!(
+                    "Self  {} · {} · {:.1} ms",
+                    fmt::cpu_pct(f.self_cpu, f.logical_cpus),
+                    fmt::bytes(f.self_mem),
+                    f.sample_cost.as_secs_f32() * 1000.
+                );
+                bar.status(&own, theme::text3(), false);
+            }
+        });
         if let Some(id) = picked_theme {
             self.select_theme(ctx, &id);
         }
@@ -2971,24 +3029,6 @@ fn card(ui: &mut Ui, size: Vec2, c: &CardSpec<'_>) -> egui::Response {
         }
     }
     response
-}
-
-fn draw_logo(p: &egui::Painter, r: Rect) {
-    p.rect_filled(r, CornerRadius::same(6), theme::card_hi());
-    let bars = [
-        (0.22, 0.45, theme::cpu()),
-        (0.44, 0.7, theme::ram()),
-        (0.66, 0.32, theme::gpu()),
-    ];
-    for (x, h, c) in bars {
-        let bx = r.left() + r.width() * x;
-        let bot = r.bottom() - 4.0;
-        p.rect_filled(
-            Rect::from_min_max(pos2(bx, bot - (r.height() - 8.0) * h), pos2(bx + 4.0, bot)),
-            CornerRadius::same(1),
-            c,
-        );
-    }
 }
 
 fn tool_color(t: ToolKind, role: Role) -> Color32 {

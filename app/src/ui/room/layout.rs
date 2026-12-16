@@ -50,7 +50,7 @@ impl Grid {
             format,
             scale,
             gap: (14. * scale).round(),
-            head: (68. * scale).round(),
+            head: (52. * scale.min(1.55)).round(),
         }
     }
 

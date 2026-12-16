@@ -5,6 +5,7 @@ All notable changes to `hogwatch` are documented in this file.
 ## [0.3.0] - Unreleased
 
 ### Dashboards and automation
+- Integrated window controls into the desktop toolbar, including Hardware and Situation Room. Use `--native-frame` for system decorations.
 - Added the **Hog** palette inspired by Louisiana wild hogs. New profiles start with it and saved preferences take precedence.
 - Added `copy-agent-prompt` to both clients. Preview the prompt with `--print` or omit the executable path with `--portable`.
 - Added a portable [worker guide](agents/AGENTS.md) and `--agent-guide` to both binaries. Workers can pass `--queue claim TASK --id N` to reject stale task assignments after edits, release, expiry or name reuse.

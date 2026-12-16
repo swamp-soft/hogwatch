@@ -52,6 +52,8 @@ hogwatch/
 │           ├── displays.rs # F3 display map and launch preferences
 │           ├── room/      # Situation Room geometry, monitoring panels and confirmed actions
 │           ├── theme.rs   # Dynamic GuiPalette bridge + egui Visuals + system font loader
+│           ├── title.rs   # Dashboard, hardware and Situation Room toolbars
+│           ├── chrome.rs  # Window controls and hit testing (also used by Pirogue)
 │           ├── widgets.rs # Custom sparklines, per-core bars, meters, chips, app icon
 │           └── qa.rs      # Native window PNG screenshot harness (--qa-shot)
 ├── tui/                   # `hogwatch-tui` — Console TrueColor TUI & synchronous CLI
@@ -126,6 +128,8 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 
 # 2. Full workspace tests (core + engine + tui + app)
 cargo test --locked --workspace
+# Windows desktop, also check native drag, resize and Snap hit targets
+cargo test --locked --bin hogwatch hidden_frame_routes_native_hits -- --ignored
 
 # 3. Release build + quick performance sanity check
 cargo build --locked --release --workspace

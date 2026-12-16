@@ -189,253 +189,166 @@ impl Board<'_, '_> {
         }
     }
 
-    fn header(&mut self, r: Rect) {
-        let k = self.k;
-        let p = self.ui.painter_at(r);
-        p.rect_filled(r, 0., theme::panel());
-        p.hline(
-            r.x_range(),
-            r.bottom() - 1.,
-            Stroke::new(1.0f32, theme::border()),
-        );
-        let cy = r.center().y;
-        let x = r.left() + 22. * k;
-        for (i, (height, color)) in [
-            (12., theme::cpu()),
-            (24., theme::ram()),
-            (17., theme::gpu()),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            p.rect_filled(
-                Rect::from_min_size(
-                    pos2(x + i as f32 * 9. * k, cy + (12. - height) * k),
-                    vec2(6. * k, height * k),
-                ),
-                2.,
-                color,
-            );
-        }
-        let roomy = r.width() > 1085. * k;
-        let title = if roomy {
-            "hogwatch   /   Situation Room"
-        } else {
-            "Situation Room"
-        };
-        let label = p.text(
-            pos2(x + 37. * k, cy),
-            Align2::LEFT_CENTER,
-            title,
-            theme::semibold(20. * k),
-            theme::text(),
-        );
-        let mut right = r.right() - 18. * k;
-        let mut control = |id: &str, text: &str, col: Color32, tip: &str| {
-            let font = theme::semibold(13. * k);
-            let size = p.layout_no_wrap(text.into(), font.clone(), col).size();
-            let toggle = if id == "lock" { 32. * k } else { 0. };
-            let width = size.x + 24. * k + toggle;
-            let rect = Rect::from_center_size(pos2(right - width / 2., cy), vec2(width, 33. * k));
-            right = rect.left() - 7. * k;
-            let hit = self
-                .ui
-                .interact(rect, Id::new(("room-ctrl", id)), Sense::click());
-            p.rect(
-                rect,
-                6.,
-                if hit.hovered() {
-                    theme::card_hi()
-                } else {
-                    theme::card()
-                },
-                Stroke::new(1.0f32, theme::border()),
-                StrokeKind::Inside,
-            );
-            if toggle > 0. {
-                let center = pos2(rect.left() + 23. * k, cy);
-                let track = Rect::from_center_size(center, vec2(25. * k, 14. * k));
-                let on = self.room.unlocked;
-                p.rect_filled(
-                    track,
-                    (7. * k).round() as u8,
-                    if on { col } else { theme::text3() },
-                );
-                p.circle_filled(
-                    center + vec2(if on { 5.5 * k } else { -5.5 * k }, 0.),
-                    5. * k,
-                    theme::card(),
-                );
+    fn header(&mut self, rect: Rect) {
+        use super::title::{self, Symbol::*};
+        let k = self.k.min(1.55);
+        let view = self.view;
+        let room = &mut *self.room;
+        let action = &mut *self.action;
+        title::row(self.ui, rect, k, "Situation Room", |bar| {
+            let w = bar.width();
+            if bar
+                .button(
+                    Dashboard,
+                    if w >= 790. { "Dashboard" } else { "" },
+                    false,
+                    "Return to the dashboard (R)",
+                )
+                .clicked()
+            {
+                *action = Action::Dashboard;
             }
-            p.text(
-                rect.center() + vec2(toggle / 2., 0.),
-                Align2::CENTER_CENTER,
-                text,
-                font,
-                col,
-            );
-            hit.on_hover_text(tip).clicked()
-        };
-        if control(
-            "back",
-            "Dashboard",
-            theme::text(),
-            "Return to the process dashboard (R)",
-        ) {
-            *self.action = Action::Dashboard;
-        }
-        if control(
-            "full",
-            if self.view.fullscreen {
-                "Windowed"
+            let (full_icon, label) = if view.fullscreen {
+                (Windowed, "Windowed")
             } else {
-                "Full screen"
-            },
-            theme::text2(),
-            "Toggle full screen (F11)",
-        ) {
-            *self.action = Action::Fullscreen;
-        }
-        if control(
-            "settings",
-            "Configure",
-            theme::text2(),
-            "Configure panels (F2) or open the display map (F3)",
-        ) {
-            *self.action = Action::Configure;
-        }
-        if r.width() >= 970. * k
-            && control(
-                "specs",
-                "Specs",
-                theme::text2(),
-                "CPU, GPU, board, memory and storage (F6)",
-            )
-        {
-            *self.action = Action::Specs;
-        }
-        if r.width() >= 1260. * k
-            && control(
-                "displays",
-                "Displays",
-                theme::text2(),
-                "View monitors and place this window (F3)",
-            )
-        {
-            *self.action = Action::Displays;
-        }
-        if roomy
-            && control(
-                "theme",
-                self.view.theme_name,
-                theme::text2(),
-                "Cycle theme (Ctrl+T)",
-            )
-        {
-            *self.action = Action::Theme;
-        }
-        if control(
-            "pause",
-            if self.view.paused { "Resume" } else { "Pause" },
-            theme::text(),
-            "Freeze or resume all readings (Space)",
-        ) {
-            *self.action = Action::Pause;
-        }
-        let unlocked = self.room.unlocked;
-        if control(
-            "lock",
-            if unlocked { "Unlocked" } else { "Locked" },
-            if unlocked {
+                (Fullscreen, "Full screen")
+            };
+            if bar
+                .button(
+                    full_icon,
+                    if w >= 1155. { label } else { "" },
+                    false,
+                    "Toggle full screen (F11)",
+                )
+                .clicked()
+            {
+                *action = Action::Fullscreen;
+            }
+            bar.divider();
+            if bar
+                .button(
+                    Configure,
+                    if w >= 890. { "Configure" } else { "" },
+                    false,
+                    "Configure panels (F2)",
+                )
+                .clicked()
+            {
+                *action = Action::Configure;
+            }
+            if bar
+                .button(
+                    Displays,
+                    if w >= 1080. { "Displays" } else { "" },
+                    false,
+                    "View monitors and place this window (F3)",
+                )
+                .clicked()
+            {
+                *action = Action::Displays;
+            }
+            if bar
+                .button(
+                    Specs,
+                    if w >= 980. { "Specs" } else { "" },
+                    false,
+                    "CPU, GPU, board, memory and storage (F6)",
+                )
+                .clicked()
+            {
+                *action = Action::Specs;
+            }
+            if bar
+                .button(
+                    Theme,
+                    if w >= 1275. { view.theme_name } else { "" },
+                    false,
+                    "Cycle theme (Ctrl+T)",
+                )
+                .clicked()
+            {
+                *action = Action::Theme;
+            }
+            bar.divider();
+            let (icon, label) = if view.paused {
+                (Play, "Resume")
+            } else {
+                (Pause, "Pause")
+            };
+            if bar
+                .button(
+                    icon,
+                    if w >= 930. { label } else { "" },
+                    view.paused,
+                    "Freeze or resume readings (Space)",
+                )
+                .clicked()
+            {
+                *action = Action::Pause;
+            }
+            let (lock_label, tip) = if room.unlocked {
+                ("Unlocked", "Lock management (Esc)")
+            } else {
+                (
+                    "Locked",
+                    "Unlock management in this room. Actions still require confirmation.",
+                )
+            };
+            if bar
+                .button(Lock(room.unlocked), lock_label, room.unlocked, tip)
+                .clicked()
+            {
+                if room.unlocked {
+                    room.lock();
+                } else {
+                    room.unlocked = true;
+                }
+            }
+            let f = view.frame;
+            let warnings = f
+                .alerts
+                .iter()
+                .filter(|a| a.severity >= Severity::Warn)
+                .count()
+                + view
+                    .monitor
+                    .dashboard
+                    .rows()
+                    .filter(|c| view.layout.warning(c))
+                    .count();
+            let critical = f.alerts.iter().any(|a| a.severity == Severity::Critical);
+            bar.activity(view.paused, Some(view.interval));
+            let signal = if critical {
+                theme::crit()
+            } else if warnings > 0 {
                 theme::warn()
             } else {
-                theme::gpu()
-            },
-            if unlocked {
-                "Lock management (Esc)"
-            } else {
-                "Unlock management in this room. Actions still require confirmation."
-            },
-        ) {
-            if unlocked {
-                self.room.lock();
-            } else {
-                self.room.unlocked = true;
-            }
-        }
-        let mut x = label.right() + 26. * k;
-        let f = self.view.frame;
-        let warnings = f
-            .alerts
-            .iter()
-            .filter(|a| a.severity >= Severity::Warn)
-            .count()
-            + self
-                .view
-                .monitor
-                .dashboard
-                .rows()
-                .filter(|c| self.view.layout.warning(c))
-                .count();
-        let critical = f.alerts.iter().any(|a| a.severity == Severity::Critical);
-        let state = if self.view.paused {
-            "PAUSED".to_owned()
-        } else {
-            format!("LIVE   {}s", self.view.interval)
-        };
-        let alert = if warnings == 0 {
-            "No warnings".to_owned()
-        } else {
-            format!("{warnings} alert{}", if warnings == 1 { "" } else { "s" })
-        };
-        let signal = if critical {
-            theme::crit()
-        } else if warnings > 0 {
-            theme::warn()
-        } else {
-            theme::text2()
-        };
-        let now = fmt::local_hms();
-        let status = if self.view.paused {
-            theme::warn()
-        } else {
-            theme::gpu()
-        };
-        let channels = self.view.monitor.dashboard.count(None);
-        let counts = format!(
-            "{} processes    {} agents    {} sensors",
-            f.procs.len(),
-            f.groups
+                theme::text2()
+            };
+            let alert = match warnings {
+                0 => "No warnings".to_owned(),
+                1 => "1 alert".to_owned(),
+                _ => format!("{warnings} alerts"),
+            };
+            bar.status(&alert, signal, true);
+            bar.status(&fmt::local_hms(), theme::text(), false);
+            bar.status(
+                &format!("{} processes", f.procs.len()),
+                theme::text2(),
+                false,
+            );
+            let agents = f
+                .groups
                 .iter()
                 .filter(|g| g.kind == OwnerKind::Agent)
-                .count(),
-            channels
-        );
-        for (i, (text, color)) in [
-            (&alert, signal),
-            (&state, status),
-            (&now, theme::text()),
-            (&counts, theme::text2()),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let font = if i == 2 {
-                theme::mono(15. * k)
-            } else {
-                theme::semibold(13. * k)
-            };
-            let size = p.layout_no_wrap(text.clone(), font.clone(), color).size();
-            if x + size.x + 16. * k > right {
-                continue;
-            }
-            if i < 2 {
-                p.circle_filled(pos2(x, cy), 3.5 * k, color);
-                x += 11. * k;
-            }
-            let rect = p.text(pos2(x, cy), Align2::LEFT_CENTER, text, font, color);
-            x = rect.right() + 24. * k;
-        }
+                .count();
+            bar.status(&format!("{agents} agents"), theme::text2(), false);
+            bar.status(
+                &format!("{} sensors", view.monitor.dashboard.count(None)),
+                theme::text2(),
+                false,
+            );
+        });
     }
 
     fn focus_bar(&mut self, r: Rect, focus: Option<usize>) {

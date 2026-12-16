@@ -44,41 +44,40 @@ pub(super) fn show(
     paused: bool,
 ) {
     let Some(mut page) = reader.page else { return };
+    super::title::panel(ctx, "Hardware", |bar| {
+        use super::title::Symbol::{Back, Refresh};
+        if bar.button(Back, "Back", false, "Back (Esc)").clicked() {
+            reader.page = None;
+        }
+        let busy = reader.busy();
+        if bar
+            .button(
+                Refresh,
+                if busy { "Reading…" } else { "Refresh" },
+                false,
+                "Refresh hardware inventory (R)",
+            )
+            .clicked()
+            && !busy
+        {
+            reader.refresh();
+        }
+        if !busy {
+            if let Some(at) = reader.updated {
+                bar.status(
+                    &format!("Snapshot · {}s ago", at.elapsed().as_secs()),
+                    theme::text2(),
+                    false,
+                );
+            } else {
+                bar.status("Unavailable", theme::warn(), false);
+            }
+        }
+    });
     let shell = egui::Frame::new()
         .fill(theme::bg())
         .inner_margin(Margin::symmetric(16, 12));
     egui::CentralPanel::default().frame(shell).show(ctx, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("Hardware")
-                    .font(theme::semibold(21.))
-                    .color(theme::text()),
-            );
-            let state = if reader.busy() {
-                "Reading…".into()
-            } else if let Some(at) = reader.updated {
-                format!("Snapshot · {}s ago", at.elapsed().as_secs())
-            } else {
-                "Unavailable".into()
-            };
-            ui.label(
-                RichText::new(state)
-                    .font(theme::body(12.))
-                    .color(theme::text2()),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Back   Esc").clicked() {
-                    reader.page = None;
-                }
-                if ui
-                    .add_enabled(!reader.busy(), egui::Button::new("Refresh   R"))
-                    .clicked()
-                {
-                    reader.refresh();
-                }
-            });
-        });
-        ui.add_space(7.);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(6., 4.);
             for (i, p) in Page::ALL.into_iter().enumerate() {
