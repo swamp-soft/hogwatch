@@ -2593,18 +2593,23 @@ fn rule_stem<'a>(f: &ProcFacts<'a>) -> &'a str {
     }
 }
 
-/// True when the executable is `…/claude/versions/<stem>` and the stem is a version number.
+/// Linux reports at most 15 bytes of a process name (`TASK_COMM_LEN` less its terminator).
+const LINUX_COMM_MAX: usize = 15;
+
+/// True when the executable is `…/claude/versions/<release>` and the image names that file.
 fn is_claude_release_binary(stem: &str, exe_path: Option<&str>) -> bool {
-    if !is_version_like(stem) {
+    if !stem.starts_with(|c: char| c.is_ascii_digit()) {
         return false;
     }
     let Some(path) = exe_path else {
         return false;
     };
     let mut segments = strip_nt_prefix(path.trim()).rsplit(['\\', '/']);
-    segments
-        .next()
-        .is_some_and(|file| strip_exe_suffix(file).eq_ignore_ascii_case(stem))
+    let Some(file) = segments.next().map(strip_exe_suffix) else {
+        return false;
+    };
+    is_release_version(file)
+        && image_names_file(stem, file)
         && segments
             .next()
             .is_some_and(|dir| dir.eq_ignore_ascii_case("versions"))
@@ -2613,11 +2618,29 @@ fn is_claude_release_binary(stem: &str, exe_path: Option<&str>) -> bool {
             .is_some_and(|dir| dir.eq_ignore_ascii_case("claude"))
 }
 
-/// `2.1.334` or `2.2.0-beta.1`: a leading digit, at least one dot, and only version characters.
-fn is_version_like(s: &str) -> bool {
-    s.starts_with(|c: char| c.is_ascii_digit())
-        && s.contains('.')
-        && s.bytes()
+/// The image is the file name, or the first 15 bytes of a longer one as Linux reports it.
+fn image_names_file(stem: &str, file: &str) -> bool {
+    stem.eq_ignore_ascii_case(file)
+        || (stem.len() == LINUX_COMM_MAX
+            && file.len() > LINUX_COMM_MAX
+            && starts_with_icase(file, stem))
+}
+
+/// `2.1.334`, `2.2.0-beta.1` or `2.2.0+build.5`: two or more dot-separated numbers, then an
+/// optional `-` or `+` suffix of letters, digits, dots, hyphens and plus signs.
+fn is_release_version(s: &str) -> bool {
+    let (numbers, suffix) = s.split_at(s.find(['-', '+']).unwrap_or(s.len()));
+    let mut count = 0;
+    for part in numbers.split('.') {
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        count += 1;
+    }
+    count >= 2
+        && suffix.len() != 1
+        && suffix
+            .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
 }
 
@@ -2937,6 +2960,53 @@ mod tests {
             let class = classify(&proc_facts(image, exe_path, None));
             assert_eq!(class.role, Role::Plain, "{image} at {exe_path:?}");
         }
+    }
+
+    #[test]
+    fn claude_release_names_must_be_dotted_numbers_with_an_optional_suffix() {
+        for name in ["2.2.0-beta.1", "2.2.0+build.5", "10.0"] {
+            let exe = format!("/home/user/.local/share/claude/versions/{name}");
+            let class = classify(&proc_facts(name, Some(&exe), None));
+            assert_eq!(class.role, Role::Agent(AgentKind::ClaudeCode), "{name}");
+        }
+        for name in [
+            "1.sh", "1.foo", "2..", "2.", ".2.1", "2", "2.1.x", "2.1.334-",
+        ] {
+            let exe = format!("/home/user/.local/share/claude/versions/{name}");
+            let class = classify(&proc_facts(name, Some(&exe), None));
+            assert_eq!(class.role, Role::Plain, "{name}");
+        }
+    }
+
+    #[test]
+    fn claude_release_with_a_symlink_argv0_keeps_its_detail() {
+        // Started through the `~/.local/bin/claude` link, so argv[0] differs from the image.
+        let class = classify(&proc_facts(
+            "2.1.334",
+            Some("/home/user/.local/share/claude/versions/2.1.334"),
+            Some("claude --resume"),
+        ));
+        assert_eq!(class.role, Role::Agent(AgentKind::ClaudeCode));
+        assert_eq!(class.agent_detail.as_deref(), Some("resume"));
+    }
+
+    #[test]
+    fn linux_truncated_claude_release_names_match_their_full_file_name() {
+        // Linux reports at most 15 bytes of a process name.
+        let exe = "/home/user/.local/share/claude/versions/2.1.334-beta.123";
+        let truncated = classify(&proc_facts(
+            "2.1.334-beta.12",
+            Some(exe),
+            Some("claude --resume"),
+        ));
+        assert_eq!(truncated.role, Role::Agent(AgentKind::ClaudeCode));
+        assert_eq!(truncated.agent_detail.as_deref(), Some("resume"));
+
+        // Only a full 15-byte prefix counts as truncation.
+        let short = classify(&proc_facts("2.1.334-beta.1", Some(exe), None));
+        assert_eq!(short.role, Role::Plain);
+        let other = classify(&proc_facts("2.1.335-beta.12", Some(exe), None));
+        assert_eq!(other.role, Role::Plain);
     }
 
     #[test]
