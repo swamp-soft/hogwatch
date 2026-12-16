@@ -3,6 +3,8 @@
 mod cpu;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 mod storage;
 mod view;
 #[cfg(windows)]
@@ -80,6 +82,7 @@ pub struct Graphics {
     pub max_link: Option<String>,
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 fn vendor(id: u32) -> Option<&'static str> {
     Some(match id {
         0x1002 => "AMD",
@@ -192,14 +195,18 @@ pub(crate) fn clean(raw: &str) -> Option<String> {
 
 impl Inventory {
     fn capture() -> Self {
-        let mut cpu = Cpu {
+        let cpu = Cpu {
             name: brand().into(),
             threads: crate::sys::logical_cpus(),
             architecture: std::env::consts::ARCH,
             ..Cpu::default()
         };
         #[cfg(target_arch = "x86_64")]
-        cpu::identify(&mut cpu);
+        let cpu = {
+            let mut cpu = cpu;
+            cpu::identify(&mut cpu);
+            cpu
+        };
         let mut out = Self {
             schema: "hogwatch.hardware.v1",
             platform: crate::sys::SYSTEM_NAME,
@@ -213,6 +220,8 @@ impl Inventory {
         windows::collect(&mut out);
         #[cfg(target_os = "linux")]
         linux::collect(&mut out);
+        #[cfg(target_os = "macos")]
+        macos::collect(&mut out);
         out.memory.dimms.sort_by(|a, b| a.locator.cmp(&b.locator));
         out
     }
@@ -333,6 +342,7 @@ fn omits_missing_data_control_sequences_and_firmware_fillers() {
     assert_eq!(clean("A\u{202e} \u{1b}  B\0hidden").as_deref(), Some("A B"));
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 fn memory_type(id: u32) -> Option<&'static str> {
     Some(match id {
         18 => "DDR",

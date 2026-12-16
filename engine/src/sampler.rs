@@ -332,7 +332,7 @@ impl Sampler {
                                 !ntproc::is_kernel_image_label(p.ppid, p.session_id, &image, path)
                             });
                     }
-                    #[cfg(target_os = "linux")]
+                    #[cfg(unix)]
                     let (image, d) = (self.interner.intern(&p.name), details::query(p));
                     let facts = ProcFacts {
                         pid: p.pid,
@@ -344,8 +344,8 @@ impl Sampler {
                         system_root: self.system_root.as_deref(),
                     };
                     let class = classify(&facts);
-                    #[cfg(target_os = "linux")]
-                    let class = crate::sys::linux_role(p, class);
+                    #[cfg(unix)]
+                    let class = crate::sys::platform_role(p, class);
                     let mut static_flags = Vec::new();
                     static_process_flags(&facts, &mut static_flags);
                     // A process born during the last interval did all its work inside it.
@@ -432,7 +432,7 @@ impl Sampler {
             return None; // rates need two samples
         }
 
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         let mem = crate::sys::with_process_counts(
             mem,
             self.raws.len(),
@@ -1770,7 +1770,11 @@ mod tests {
             .find(|p| p.pid == std::process::id())
             .expect("self");
         assert!(me.mem > 0);
-        assert!(f.groups.iter().any(|g| &*g.title == SYSTEM_NAME));
+        // A sandboxed macOS session can omit launchd from libproc entirely.
+        // When it is readable it must always appear under the system group.
+        if !cfg!(target_os = "macos") || f.procs.iter().any(|p| p.pid == 1) {
+            assert!(f.groups.iter().any(|g| &*g.title == SYSTEM_NAME));
+        }
         assert!((0.0..=1.0).contains(&f.cpu));
     }
 }

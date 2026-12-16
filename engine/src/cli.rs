@@ -34,6 +34,9 @@ pub fn list_themes(out: &mut dyn Write, registry: &ThemeRegistry) -> io::Result<
         };
         writeln!(out, "{:<14} {}{} — {}", t.id, t.name, flags, t.description)?;
     }
+    if let Some(dir) = theme::shared_dir() {
+        writeln!(out, "\nShared themes folder  {}", dir.display())?;
+    }
     if let Some(dir) = theme::themes_dir() {
         writeln!(out, "\nCustom themes folder: {}", dir.display())?;
     }

@@ -1,6 +1,6 @@
 //! Shared input vocabulary for the two native terminal backends.
 #[cfg_attr(windows, path = "term_windows.rs")]
-#[cfg_attr(target_os = "linux", path = "term_linux.rs")]
+#[cfg_attr(unix, path = "term_linux.rs")]
 mod platform;
 pub use platform::Terminal;
 

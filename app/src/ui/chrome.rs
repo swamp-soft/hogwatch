@@ -16,15 +16,42 @@ pub fn install(cc: &eframe::CreationContext<'_>, system: bool) {
     let native_hits = !system && windows_frame::attach(cc);
     #[cfg(not(windows))]
     let native_hits = false;
-    cc.egui_ctx.data_mut(|data| {
-        data.insert_temp(
-            Id::new("window-frame"),
-            Mode {
-                system,
-                native_hits,
-            },
-        );
+    configure(
+        &cc.egui_ctx,
+        egui::ViewportId::ROOT,
+        system,
+        Some(native_hits),
+    );
+}
+
+fn frame_id(id: egui::ViewportId) -> Id {
+    if id == egui::ViewportId::ROOT {
+        Id::new("window-frame")
+    } else {
+        Id::new(("window-frame", id))
+    }
+}
+
+/// Each viewport supplies its own decorations. The native Windows subclass
+/// belongs to the root HWND for its full lifetime, including role changes.
+/// Retain that capability when promoting a child to the original window.
+pub(super) fn configure(
+    ctx: &egui::Context,
+    id: egui::ViewportId,
+    system: bool,
+    native_hits: Option<bool>,
+) {
+    ctx.data_mut(|data| {
+        let mode = data.get_temp_mut_or_default::<Mode>(frame_id(id));
+        mode.system = system;
+        if let Some(attached) = native_hits {
+            mode.native_hits = attached;
+        }
     });
+    #[cfg(windows)]
+    if id == egui::ViewportId::ROOT {
+        windows_frame::publish(None);
+    }
 }
 
 pub struct Ink {
@@ -103,9 +130,10 @@ pub fn title_bar(
     can_close: bool,
     content: impl FnOnce(&mut Ui, Rect) -> [Rect; 2],
 ) {
+    let id = frame_id(ui.ctx().viewport_id());
     let mode = ui
         .ctx()
-        .data(|d| d.get_temp::<Mode>(Id::new("window-frame")))
+        .data(|d| d.get_temp::<Mode>(id))
         .unwrap_or_default();
     let (fullscreen, maximized) = ui.input(|i| {
         (

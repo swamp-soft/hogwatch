@@ -9,7 +9,12 @@ use serde::Serialize;
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) mod nvml;
+#[cfg(target_os = "macos")]
+use macos::Provider;
 pub mod setup;
 #[cfg(target_os = "linux")]
 use linux::Provider;
@@ -18,6 +23,7 @@ pub(crate) mod windows;
 #[cfg(windows)]
 use windows::Provider;
 
+#[cfg(any(target_os = "linux", windows, test))]
 const LIMIT: usize = 256;
 const HISTORY: usize = 120;
 const TIMEOUT: Duration = Duration::from_secs(8);
@@ -100,6 +106,7 @@ pub struct Reading {
 }
 
 impl Reading {
+    #[cfg(any(target_os = "linux", windows, test))]
     fn new(source: &'static str, id: String, name: String, group: Group, value: f32) -> Self {
         Self {
             id: format!("{source}/{}", id.trim_start_matches('/')),
@@ -134,10 +141,35 @@ impl Reading {
     }
 }
 
-#[derive(Default)]
+/// System-wide pressure is categorical. It cannot satisfy a Celsius gate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThermalState {
+    Nominal,
+    Fair,
+    Serious,
+    Critical,
+}
+
+impl ThermalState {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Nominal => "Thermal pressure · nominal",
+            Self::Fair => "Thermal pressure · fair",
+            Self::Serious => "Thermal pressure · serious",
+            Self::Critical => "Thermal pressure · critical",
+        }
+    }
+}
+
+#[derive(Default, Serialize)]
 struct Batch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thermal_state: Option<ThermalState>,
+    #[serde(rename = "sensors")]
     readings: Vec<Reading>,
     helper: HelperStatus,
+    #[serde(rename = "helper_board")]
     board_probe: BoardProbe,
 }
 
@@ -216,6 +248,7 @@ impl From<Vec<Reading>> for Batch {
     }
 }
 
+#[cfg(any(target_os = "linux", windows, test))]
 impl Batch {
     fn add(&mut self, mut reading: Reading) {
         let range = if reading.group.is_power() {
@@ -272,6 +305,7 @@ impl Channel {
 pub struct Dashboard {
     channels: BTreeMap<(Group, String), Channel>,
     pub samples: u64,
+    pub thermal_state: Option<ThermalState>,
     pub helper: HelperStatus,
     pub board_probe: BoardProbe,
     pub filter: Option<Group>,
@@ -313,6 +347,13 @@ impl Dashboard {
                 "Open a supported hardware provider or start the optional sensor helper.",
             ]
         }
+        #[cfg(target_os = "macos")]
+        {
+            [
+                "System thermal pressure",
+                "The macOS provider has no component temperatures, power meters or fan RPM.",
+            ]
+        }
         #[cfg(target_os = "linux")]
         {
             [
@@ -326,16 +367,21 @@ impl Dashboard {
         if self.samples == 0 {
             return None;
         }
+        if let Some(state) = self.thermal_state {
+            return Some(state.label());
+        }
         if let Some(msg) = self.board_probe.message() {
             return Some(msg);
         }
         let missing = Group::OVERVIEW.iter().any(|g| self.peak(*g).is_none());
         match self.helper {
-            #[cfg(not(windows))]
+            #[cfg(target_os = "macos")]
+            HelperStatus::NotApplicable => Some("macOS did not return a thermal state."),
+            #[cfg(target_os = "linux")]
             HelperStatus::NotApplicable if self.channels.is_empty() => {
                 Some("A virtual machine or container may hide the host’s sensors.")
             }
-            #[cfg(not(windows))]
+            #[cfg(target_os = "linux")]
             HelperStatus::NotApplicable if missing => {
                 Some("Sensor coverage depends on the available Linux hardware drivers.")
             }
@@ -409,6 +455,7 @@ impl Dashboard {
     fn update(&mut self, batch: Batch) {
         // A missing channel is a gap. Forget it immediately so a reconnected device
         // never inherits a previous device's trend or displays a stale last reading.
+        self.thermal_state = batch.thermal_state;
         self.helper = batch.helper;
         self.board_probe = batch.board_probe;
         let mut old = std::mem::take(&mut self.channels);
@@ -569,6 +616,8 @@ impl Monitor {
             "Sensor provider unavailable"
         } else if self.dashboard.samples == 0 {
             "Reading sensors…"
+        } else if let Some(state) = self.dashboard.thermal_state {
+            state.label()
         } else if self.dashboard.channels.is_empty() {
             "No sensors reported"
         } else {
@@ -621,6 +670,14 @@ fn sample(worker: &Worker) -> io::Result<Batch> {
         .map_err(io::Error::other)
 }
 
+#[derive(Serialize)]
+struct SensorFrame<'a> {
+    seq: usize,
+    ts_unix_ms: u64,
+    #[serde(flatten)]
+    batch: &'a Batch,
+}
+
 /// Separate hardware stream. No process records or process command lines.
 pub fn stream_jsonl(n: usize, interval: Duration, mut output: impl Write) -> io::Result<()> {
     let worker = Worker::start()?;
@@ -633,13 +690,11 @@ pub fn stream_jsonl(n: usize, interval: Duration, mut output: impl Write) -> io:
             .as_millis() as u64;
         serde_json::to_writer(
             &mut output,
-            &serde_json::json!({
-                "seq": i+1,
-                "ts_unix_ms": ts,
-                "sensors": batch.readings,
-                "helper": batch.helper,
-                "helper_board": batch.board_probe,
-            }),
+            &SensorFrame {
+                seq: i + 1,
+                ts_unix_ms: ts,
+                batch: &batch,
+            },
         )?;
         writeln!(output)?;
         output.flush()?;

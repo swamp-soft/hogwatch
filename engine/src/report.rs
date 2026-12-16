@@ -13,6 +13,8 @@ use crate::sampler::{Sampler, agent_name};
 use crate::sensors::{Group as Sensor, Monitor};
 use crate::settings::is_valid_interval;
 
+mod roots;
+
 pub const HELP: &str = "\
   copy-agent-prompt         Copy a worker onboarding message. Use --print to preview it
   --agent-guide             Print the agent operating guide (AGENTS.md)
@@ -20,6 +22,7 @@ pub const HELP: &str = "\
     --top <N>               Up to N agents, other groups and alerts each (1..100, default 5)
     --sort <KEY>            cpu, memory, gpu or vram (default cpu)
     --no-sensors            Skip all hardware sensor probes
+    --roots <PIDS>          Read totals for up to 64 comma-separated process trees
     --with-queue            Include local queue counts and estimated standard slots, no IDs
     --min-idle-cores <N>    Require at least N idle logical cores (fractional OK)
     --min-free-mib <N>      Require N MiB available physical RAM
@@ -55,6 +58,7 @@ struct Options {
     rank: Rank,
     sensors: bool,
     with_queue: bool,
+    roots: Vec<u32>,
     cores: Option<f32>,
     ram: Option<u64>,
     vram: Option<u64>,
@@ -73,6 +77,7 @@ impl Default for Options {
             rank: Rank::Cpu,
             sensors: true,
             with_queue: false,
+            roots: Vec::new(),
             cores: None,
             ram: None,
             vram: None,
@@ -105,6 +110,9 @@ fn parse(args: &[String]) -> Result<Options, String> {
         }
         let invalid = || format!("invalid value for {key}. See --agents --help");
         match key {
+            "--roots" => {
+                o.roots = roots::parse(it.next().ok_or_else(invalid)?).ok_or_else(invalid)?
+            }
             "--until-ready" => {
                 o.samples = it
                     .next()
@@ -282,13 +290,18 @@ fn hardware(monitor: &Monitor, enabled: bool, fresh: bool) -> Value {
             );
         }
     }
-    json!({"status": if metrics.is_empty() {"empty"} else {"live"}, "helper":d.helper, "board":d.board_probe,
-        "channels":d.count(None),"warnings":d.rows().filter(|c|c.reading.warning()).count(),"metrics":metrics})
+    let mut result = json!({"status": if metrics.is_empty() && d.thermal_state.is_none() {"empty"} else {"live"}, "helper":d.helper, "board":d.board_probe,
+        "channels":d.count(None),"warnings":d.rows().filter(|c|c.reading.warning()).count(),"metrics":metrics});
+    if let Some(state) = d.thermal_state {
+        result["thermal_state"] = json!(state);
+    }
+    result
 }
 
 #[derive(Default)]
 struct Changes {
     previous: Option<BTreeSet<u64>>,
+    roots: roots::Tracker,
     ready_streak: usize,
 }
 
@@ -422,7 +435,7 @@ fn report(
             })
         })
         .collect::<Vec<_>>();
-    let row = json!({
+    let mut row = json!({
         "schema":SCHEMA, "seq":seq, "ts_unix_ms":f.ts_unix_ms,
         "machine":{"logical_cpus":f.logical_cpus,"cpu_pct":rounded(f.cpu*100.),"idle_cores":capacity.idle.map(rounded),
             "memory_bytes":f.mem.phys_total,"available_bytes":capacity.free,
@@ -434,6 +447,9 @@ fn report(
         "changes":changes,"agents":top(&mut agents), "other_count":others.len(), "other":top(&mut others),
         "alert_count":f.alerts.len(), "alerts":alerts,
     });
+    if !o.roots.is_empty() {
+        row["roots"] = previous.roots.report(&o.roots, f);
+    }
     (row, code)
 }
 
@@ -599,6 +615,7 @@ mod tests {
         let row: Value = serde_json::from_slice(&output).unwrap();
         assert_eq!(row["schema"], SCHEMA);
         assert!(row.get("queue").is_none());
+        assert!(row.get("roots").is_none());
         assert!(row["machine"]["processes"].as_u64().unwrap() > 0);
         for key in ["agents", "other", "alerts"] {
             assert!(row[key].as_array().unwrap().len() <= 1);

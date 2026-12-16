@@ -16,7 +16,7 @@ pub fn logical_cpus() -> u32 {
     count.max(1) as u32
 }
 
-pub fn linux_role(p: &ntproc::RawProc, mut class: Class) -> Class {
+pub fn platform_role(p: &ntproc::RawProc, mut class: Class) -> Class {
     // Break the ownership chain at init, kernel threads and the user service manager.
     if p.pid == 1 || p.kernel_thread || p.name == "systemd" {
         class.role = Role::System;

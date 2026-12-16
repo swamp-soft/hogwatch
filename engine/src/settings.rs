@@ -74,7 +74,7 @@ pub fn is_valid_interval(v: f32) -> bool {
 pub fn config_dir() -> Option<PathBuf> {
     #[cfg(windows)]
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())

@@ -59,7 +59,7 @@ pub fn run(n: usize, dump: bool, out: &mut dyn Write) -> io::Result<()> {
     )?;
     writeln!(
         out,
-        "self: cpu {:.3} cores  private ws {:.1} MB",
+        "self: cpu {:.3} cores  memory {:.1} MB",
         f.self_cpu,
         f.self_mem as f64 / MIB
     )?;

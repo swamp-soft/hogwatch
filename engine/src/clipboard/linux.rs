@@ -4,6 +4,12 @@ use std::os::unix::net::UnixStream;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "macos")]
+pub(super) fn copy(text: &str) -> io::Result<()> {
+    send("/usr/bin/pbcopy", &[], text)
+}
+
+#[cfg(target_os = "linux")]
 // A selection on X11 or Wayland needs an owner after the CLI exits.
 // The system clipboard tools take ownership and detach on success.
 pub(super) fn copy(text: &str) -> io::Result<()> {

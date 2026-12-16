@@ -85,7 +85,7 @@ fn write_proc_line(
         finite_or_zero(p.cpu),
         finite_or_zero(p.cpu_avg_10m),
         p.mem,
-        p.commit,
+        Nullable((!cfg!(target_os = "macos")).then_some(p.commit)),
         p.working_set,
         Nullable(p.gpu.filter(|v| v.is_finite())),
     )?;
@@ -313,6 +313,10 @@ mod tests {
         let row: serde_json::Value = serde_json::from_str(&line).unwrap();
         assert_eq!(row["label"], "pwsh · line\n1");
         assert_eq!(row["hung_secs"].as_u64(), cfg!(windows).then_some(15));
+        assert_eq!(
+            row["commit"].as_u64(),
+            (!cfg!(target_os = "macos")).then_some(2048)
+        );
         assert!(line.contains(r#""flags":["Hung"]"#));
     }
 }

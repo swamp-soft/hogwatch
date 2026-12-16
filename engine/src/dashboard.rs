@@ -69,6 +69,12 @@ impl Tile {
         Some(match self {
             Self::Cpu => "The OS has not reported a processor count.",
             Self::Memory => "The OS did not return physical memory totals.",
+            Self::Gpu if cfg!(target_os = "macos") => {
+                "Live GPU utilization is unavailable in the macOS collector."
+            }
+            Self::Vram if cfg!(target_os = "macos") => {
+                "Dedicated VRAM counters are unavailable on macOS. Unified memory is part of system RAM."
+            }
             Self::Gpu if cfg!(target_os = "linux") => {
                 "No usable AMDGPU sysfs or NVIDIA NVML utilization reading. Check device access."
             }
@@ -121,6 +127,18 @@ fn missing_reason(g: Group, d: &Dashboard) -> &'static str {
         Group::GpuPower => "The display driver and WMI providers report no GPU watts.",
         Group::Psu => "No PSU telemetry. Requires a metered supply exposed via WMI or IPMI.",
         Group::Power => "No other watt readings from firmware or monitoring providers.",
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn missing_reason(g: Group, d: &Dashboard) -> &'static str {
+    if g.is_power() {
+        "No power meter is exposed by the macOS provider."
+    } else if g == Group::Fan {
+        "Fan RPM is unavailable in the macOS provider."
+    } else {
+        d.hint()
+            .unwrap_or("macOS reports thermal pressure without component temperatures.")
     }
 }
 

@@ -3,7 +3,7 @@
 use std::io;
 
 #[cfg_attr(windows, path = "clipboard/windows.rs")]
-#[cfg_attr(target_os = "linux", path = "clipboard/linux.rs")]
+#[cfg_attr(unix, path = "clipboard/linux.rs")]
 mod platform;
 
 pub fn copy(text: &str) -> io::Result<()> {

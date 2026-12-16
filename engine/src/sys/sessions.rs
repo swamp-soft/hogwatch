@@ -89,7 +89,7 @@ fn load_session(
     previous: Option<SessionData>,
 ) -> Option<SessionData> {
     let mut options = std::fs::File::options();
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);

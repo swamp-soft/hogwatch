@@ -1,4 +1,4 @@
-//! Shared Windows and Linux sampling engine, termination planner, formatting, settings, and benchmark runner
+//! Shared Windows, Linux and macOS sampling engine, termination planner, formatting, settings, and benchmark runner
 //! used by both the desktop GUI (`hogwatch`) and the terminal UI (`hogwatch-tui`).
 
 pub mod bench;
@@ -21,6 +21,9 @@ pub mod settings;
 pub mod sys;
 #[cfg(target_os = "linux")]
 #[path = "linux/mod.rs"]
+pub mod sys;
+#[cfg(target_os = "macos")]
+#[path = "macos/mod.rs"]
 pub mod sys;
 pub mod theme;
 

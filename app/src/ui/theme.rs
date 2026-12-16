@@ -243,6 +243,8 @@ pub fn install_fonts(ctx: &egui::Context) {
     let dir = std::path::PathBuf::from(hogwatch_engine::sys::system_root()).join("Fonts");
     #[cfg(target_os = "linux")]
     let dir = std::path::PathBuf::from("/usr/share/fonts/truetype/dejavu");
+    #[cfg(target_os = "macos")]
+    let dir = std::path::PathBuf::from("/System/Library/Fonts/Supplemental");
     let mut load = |key: &str, file: &str| -> bool {
         match std::fs::read(dir.join(file)) {
             Ok(bytes) => {
@@ -259,6 +261,12 @@ pub fn install_fonts(ctx: &egui::Context) {
         load("segoe", "DejaVuSans.ttf"),
         load("segoe-sb", "DejaVuSans-Bold.ttf"),
         load("cascadia", "DejaVuSansMono.ttf"),
+    );
+    #[cfg(target_os = "macos")]
+    let (ui, sb, mono_ok) = (
+        load("segoe", "Arial.ttf"),
+        load("segoe-sb", "Arial Bold.ttf"),
+        load("cascadia", "Andale Mono.ttf"),
     );
     #[cfg(windows)]
     let ui = load("segoe", "segoeui.ttf");

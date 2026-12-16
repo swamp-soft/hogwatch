@@ -4,7 +4,7 @@ use std::cmp::Ordering;
 
 use hogwatch_core::{FlagCode, OwnerKind, Role, ToolKind};
 
-use crate::model::Proc;
+use crate::model::{MemStats, Proc};
 use crate::sampler::agent_name;
 
 pub const HANDLE_UNIT: &str = if cfg!(windows) {
@@ -12,11 +12,37 @@ pub const HANDLE_UNIT: &str = if cfg!(windows) {
 } else {
     "visible FDs"
 };
-pub const MEMORY_UNIT: &str = if cfg!(windows) {
-    "commit"
-} else {
-    "anon + swap"
-};
+/// Describe the counters actually sampled on this platform. In particular
+/// macOS has no process or system commit reading in this provider.
+pub fn memory_detail(mem: u64, commit: u64) -> String {
+    if cfg!(target_os = "macos") {
+        format!("{} footprint/RSS", bytes(mem))
+    } else if cfg!(windows) {
+        format!("{} private · {} commit", bytes(mem), bytes(commit))
+    } else {
+        format!("{} anon · {} anon + swap", bytes(mem), bytes(commit))
+    }
+}
+
+pub fn memory_capacity(m: &MemStats) -> String {
+    if m.commit_limit > 0 {
+        format!(
+            "of {} · commit {}/{}",
+            bytes(m.phys_total),
+            bytes(m.commit_total),
+            bytes(m.commit_limit)
+        )
+    } else if m.phys_total > 0 {
+        format!(
+            "of {} · {} available",
+            bytes(m.phys_total),
+            bytes(m.phys_avail)
+        )
+    } else {
+        "Capacity unavailable".into()
+    }
+}
+
 pub const UNATTRIBUTED: &str = if cfg!(windows) {
     "Interrupts, DPCs and sampling skew (not charged to a process)"
 } else {
@@ -232,13 +258,17 @@ pub fn local_hms() -> String {
     format!("{:02}:{:02}:{:02}", st.wHour, st.wMinute, st.wSecond)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub fn open_location(exe: &str) -> std::io::Result<()> {
     let parent = std::path::Path::new(exe)
         .parent()
         .filter(|p| p.is_absolute())
         .ok_or(std::io::ErrorKind::InvalidInput)?;
-    let mut child = std::process::Command::new("xdg-open")
+    #[cfg(target_os = "linux")]
+    let program = "/usr/bin/xdg-open";
+    #[cfg(target_os = "macos")]
+    let program = "/usr/bin/open";
+    let mut child = std::process::Command::new(program)
         .arg(parent)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -247,7 +277,7 @@ pub fn open_location(exe: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub fn local_hms() -> String {
     let mut tm = std::mem::MaybeUninit::uninit();
     // SAFETY: time accepts a null output and localtime_r writes a tm on success.
@@ -272,7 +302,7 @@ pub(crate) fn sanitize_meta(s: &str, max_chars: usize) -> String {
             let cp = c as u32;
             !matches!(
                 cp,
-                0x200B..=0x200F | 0x2028..=0x202E | 0x2060..=0x206F | 0xFEFF
+                0x061C | 0x200B..=0x200F | 0x2028..=0x202E | 0x2060..=0x206F | 0xFEFF
             )
         })
         .take(max_chars)
@@ -284,6 +314,21 @@ pub(crate) fn sanitize_meta(s: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn absent_commit_limit_never_renders_as_zero_capacity() {
+        let m = MemStats {
+            phys_total: 4 << 30,
+            phys_avail: 1 << 30,
+            ..MemStats::default()
+        };
+        let text = memory_capacity(&m);
+        assert!(text.contains("available") && !text.contains("commit"));
+        assert!(memory_capacity(&MemStats::default()).contains("unavailable"));
+        if cfg!(target_os = "macos") {
+            assert!(!memory_detail(4 << 20, 0).contains("0 MB"));
+        }
+    }
 
     #[test]
     fn bytes_use_three_significant_digits_including_tb() {

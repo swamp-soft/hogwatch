@@ -134,7 +134,11 @@ impl Setup {
             return msg;
         }
         match d.helper {
-            #[cfg(not(windows))]
+            #[cfg(target_os = "macos")]
+            HelperStatus::NotApplicable => {
+                d.hint().unwrap_or("Waiting for the macOS thermal state.")
+            }
+            #[cfg(target_os = "linux")]
             HelperStatus::NotApplicable => {
                 "Linux reads hwmon, thermal zones, powercap and supported NVIDIA drivers. A VM may hide host sensors."
             }

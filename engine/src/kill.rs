@@ -96,7 +96,7 @@ pub fn can_kill(p: &Proc) -> bool {
 
 pub fn cannot_kill_reason(p: &Proc) -> &'static str {
     if !cfg!(windows) {
-        "Linux preview is read-only"
+        "Process management is read-only on this platform"
     } else if p.pid == std::process::id() {
         "Protected: cannot end hogwatch itself"
     } else if p.pid <= 4 || p.role == Role::System {
@@ -369,7 +369,7 @@ pub fn spawn_kill_worker(
         requested: 0,
         already_exited: 0,
         reused: 0,
-        failed: vec!["Linux preview is read-only".into()],
+        failed: vec!["Process management is read-only on this platform".into()],
     });
     notify();
 }
@@ -379,7 +379,7 @@ pub fn spawn_kill_worker(
 fn linux_preview_has_no_termination_targets() {
     let mut sampler = crate::sampler::Sampler::new();
     sampler.sample();
-    let frame = sampler.sample().expect("live Linux frame");
+    let frame = sampler.sample().expect("live process frame");
     assert!(!frame.procs.is_empty());
     assert!(frame.procs.iter().all(|p| !can_kill(p)));
     for i in 0..frame.groups.len() {

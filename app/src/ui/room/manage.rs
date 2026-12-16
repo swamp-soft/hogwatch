@@ -120,7 +120,7 @@ fn processes(ui: &mut Ui, f: &Frame, group: usize, members: &[usize], height: f3
     ui.label(if cfg!(windows) {
         "Frozen snapshot. Choose an exact PID to review. Ending a process requires a second confirmation."
     } else {
-        "Frozen snapshot. Process management is read-only on Linux."
+        "Frozen snapshot. Process management is read-only on this platform."
     });
     ui.separator();
     let spacing = ui.spacing().item_spacing.y;

@@ -31,6 +31,7 @@ pub struct Attribute {
 
 impl Smart {
     /// A 128-bit counter that does not fit is unknown, never truncated.
+    #[cfg(any(windows, target_os = "linux", test))]
     pub(super) fn nvme(log: &[u8]) -> Option<Self> {
         let log = log.get(..512)?;
         if log.iter().all(|b| *b == 0) || log[..32].iter().all(|b| *b == 255) {

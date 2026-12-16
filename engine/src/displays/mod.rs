@@ -1,6 +1,8 @@
 //! A snapshot of attached displays. This is an on-demand capability, separate
 //! from process and temperature sampling. It never changes a display mode.
 mod edid;
+#[cfg(target_os = "macos")]
+mod macos;
 mod placement;
 mod report;
 pub use report::run;
@@ -15,7 +17,7 @@ use std::collections::BTreeMap;
 pub use placement::{Area, Destination, Plan, Position, Rule};
 pub const SCHEMA: &str = "hogwatch.displays.v1";
 
-/// All coordinates are signed physical desktop pixels. Left and upper screens
+/// Layout uses signed desktop pixels on Windows and Linux, Quartz points on macOS. Left and upper screens
 /// can have negative origins. Absent properties are different from zero.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -88,6 +90,7 @@ impl Panel {
 }
 
 impl Display {
+    #[cfg(any(windows, target_os = "linux"))]
     fn identify(&mut self, id: edid::Identity) {
         self.manufacturer_id = Some(id.manufacturer);
         self.product_code = Some(id.product);
@@ -220,6 +223,8 @@ impl Inventory {
         let mut inventory = windows::probe();
         #[cfg(target_os = "linux")]
         let mut inventory = linux::probe();
+        #[cfg(target_os = "macos")]
+        let mut inventory = macos::probe();
         inventory.displays.sort_by_key(|d| d.number);
         for d in &mut inventory.displays {
             d.normalize();

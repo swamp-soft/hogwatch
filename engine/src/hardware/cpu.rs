@@ -1,6 +1,9 @@
 //! CPUID describes the executing logical CPU. Never multiply a per-instance
 //! cache by core count. Hybrid parts and shared caches make that misleading.
-use super::{Cache, Cpu, clean};
+#[cfg(any(target_arch = "x86_64", test))]
+use super::Cache;
+#[cfg(target_arch = "x86_64")]
+use super::{Cpu, clean};
 use std::sync::OnceLock;
 
 pub fn brand() -> &'static str {
@@ -20,6 +23,10 @@ pub fn brand() -> &'static str {
             if let Some(name) = clean(&String::from_utf8_lossy(&bytes)) {
                 return name;
             }
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(name) = crate::sys::text(c"machdep.cpu.brand_string") {
+            return name;
         }
         std::env::consts::ARCH.to_string()
     })
@@ -45,6 +52,7 @@ fn leaf(function: u32, sub: u32) -> [u32; 4] {
     [r.eax, r.ebx, r.ecx, r.edx]
 }
 
+#[cfg(any(target_arch = "x86_64", test))]
 fn family_model(sig: u32) -> (u32, u32) {
     let base = (sig >> 8) & 15;
     let mut model = (sig >> 4) & 15;
@@ -61,6 +69,7 @@ fn family_model(sig: u32) -> (u32, u32) {
     )
 }
 
+#[cfg(any(target_arch = "x86_64", test))]
 fn cache([a, b, c, _]: [u32; 4]) -> Option<Cache> {
     let kind = match a & 31 {
         1 => "Data",
@@ -152,6 +161,7 @@ pub(super) fn identify(out: &mut Cpu) {
     );
 }
 
+#[cfg(any(target_arch = "x86_64", target_os = "linux", windows))]
 pub(super) fn mhz(n: u32) -> Option<u32> {
     (1..=20_000).contains(&n).then_some(n)
 }

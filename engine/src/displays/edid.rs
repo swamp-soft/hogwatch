@@ -1,5 +1,6 @@
 //! The first EDID block carries a vendor code, a product code, optional
 //! physical dimensions and a display name. Never export a serial descriptor.
+#[cfg(any(windows, target_os = "linux", test))]
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct Identity {
     pub manufacturer: String,
@@ -21,6 +22,7 @@ pub(super) fn manufacturer(code: u16) -> Option<String> {
     )
 }
 
+#[cfg(any(windows, target_os = "linux", test))]
 pub(super) fn parse(bytes: &[u8]) -> Option<Identity> {
     let b = bytes.get(..128)?;
     if b[..8] != [0, 255, 255, 255, 255, 255, 255, 0]

@@ -1192,11 +1192,13 @@ impl HogApp {
                     theme::text3(),
                     false,
                 );
-                bar.status(
-                    &format!("{} {}", fmt::thousands(m.handles as u64), fmt::HANDLE_UNIT),
-                    theme::text3(),
-                    false,
-                );
+                if !cfg!(target_os = "macos") {
+                    bar.status(
+                        &format!("{} {}", fmt::thousands(m.handles as u64), fmt::HANDLE_UNIT),
+                        theme::text3(),
+                        false,
+                    );
+                }
             }
             if w >= 1230. {
                 let own = format!(
@@ -1261,12 +1263,7 @@ impl HogApp {
                             fmt::bytes(used),
                             used as f32 / m.phys_total.max(1) as f32,
                             theme::ram(),
-                            format!(
-                                "of {} · commit {} / {}",
-                                fmt::bytes(m.phys_total),
-                                fmt::bytes(m.commit_total),
-                                fmt::bytes(m.commit_limit)
-                            ),
+                            fmt::memory_capacity(m),
                         ),
                         (
                             "GPU",
@@ -1374,12 +1371,7 @@ impl HogApp {
                     CardSpec {
                         label: "MEMORY",
                         value: fmt::bytes(used),
-                        sub: format!(
-                            "of {} · commit {} / {}",
-                            fmt::bytes(m.phys_total),
-                            fmt::bytes(m.commit_total),
-                            fmt::bytes(m.commit_limit)
-                        ),
+                        sub: fmt::memory_capacity(m),
                         color: theme::ram(),
                         hist: &f.history.ram,
                         cores: None,
@@ -3073,12 +3065,10 @@ fn proc_tooltip(ui: &mut Ui, f: &Frame, p: &Proc) {
     }
     ui.label(
         RichText::new(format!(
-            "CPU {} now · {} 10-min avg  ·  RAM {} private · {} {}",
+            "CPU {} now · {} 10-min avg  ·  RAM {}",
             fmt::cpu_pct(p.cpu, f.logical_cpus),
             fmt::cpu_pct(p.cpu_avg_10m, f.logical_cpus),
-            fmt::bytes(p.mem),
-            fmt::bytes(p.commit),
-            fmt::MEMORY_UNIT
+            fmt::memory_detail(p.mem, p.commit)
         ))
         .color(theme::text2())
         .size(12.0),
@@ -3106,11 +3096,9 @@ fn group_tooltip(ui: &mut Ui, f: &Frame, g: &Group, interval: f32) {
     let win = fmt::spark_window(HISTORY, interval);
     ui.label(
         RichText::new(format!(
-            "10-min avg CPU {} · peak {peak:.2} cores ({win}) · RAM {} priv / {} {}",
+            "10-min avg CPU {} · peak {peak:.2} cores ({win}) · RAM {}",
             fmt::cpu_pct(g.cpu_avg_10m, f.logical_cpus),
-            fmt::bytes(g.mem),
-            fmt::bytes(g.commit),
-            fmt::MEMORY_UNIT
+            fmt::memory_detail(g.mem, g.commit)
         ))
         .color(theme::text2())
         .size(12.0),
@@ -3375,21 +3363,27 @@ fn proc_detail(ui: &mut Ui, f: &Frame, i: usize, close: &mut bool) -> Option<Det
         (
             if cfg!(windows) {
                 "RAM private"
+            } else if cfg!(target_os = "macos") {
+                "Footprint / RSS"
             } else {
                 "Anonymous RSS"
             },
             fmt::bytes(p.mem),
             None,
         ),
-        (
-            if cfg!(windows) {
-                "Commit · working set"
-            } else {
-                "Anon + swap · RSS"
-            },
-            format!("{} · {}", fmt::bytes(p.commit), fmt::bytes(p.working_set)),
-            None,
-        ),
+        if cfg!(target_os = "macos") {
+            ("Resident size", fmt::bytes(p.working_set), None)
+        } else {
+            (
+                if cfg!(windows) {
+                    "Commit · working set"
+                } else {
+                    "Anon + swap · RSS"
+                },
+                format!("{} · {}", fmt::bytes(p.commit), fmt::bytes(p.working_set)),
+                None,
+            )
+        },
         (
             "GPU",
             if p.gpu.is_some_and(|u| u >= 0.5) {
@@ -3534,12 +3528,11 @@ fn group_detail(
             ScrollArea::vertical().id_salt("group-detail-scroll").max_height(body_h).show(ui, |ui| {
                 ui.label(
                     RichText::new(format!(
-                        "{} processes · CPU {} now, {} 10-min avg · RAM {} private, {} {} · GPU {} · VRAM {}",
+                        "{} processes · CPU {} now, {} 10-min avg · RAM {} · GPU {} · VRAM {}",
                         g.members.len(),
                         fmt::cpu_pct(g.cpu, f.logical_cpus),
                         fmt::cpu_pct(g.cpu_avg_10m, f.logical_cpus),
-                        fmt::bytes(g.mem),
-                        fmt::bytes(g.commit),fmt::MEMORY_UNIT,
+                        fmt::memory_detail(g.mem, g.commit),
                         fmt::pct(g.gpu),
                         if !cfg!(windows) {"—".into()} else if g.vram_unknown { format!("{} + unknown", fmt::bytes(g.vram)) } else { fmt::bytes(g.vram) }
                     ))

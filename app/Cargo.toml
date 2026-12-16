@@ -1,7 +1,7 @@
 [package]
 name = "hogwatch"
 build = "../packaging/windows/build.rs"
-description = "Native Windows and Linux desktop monitor showing which AI agents, tools, games, and stray processes are hogging your PC"
+description = "Native Windows, Linux and macOS desktop monitor showing which AI agents, tools, games, and stray processes are hogging your PC"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -23,6 +23,8 @@ eframe = { version = "=0.33.3", default-features = false, features = ["glow", "d
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6.2"
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 eframe = { version = "=0.33.3", default-features = false, features = ["glow", "default_fonts"] }
 
 [target.'cfg(windows)'.dependencies.windows]

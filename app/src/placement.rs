@@ -5,7 +5,11 @@ use hogwatch_engine::displays::{Plan, Position};
 
 pub fn initial(mut viewport: egui::ViewportBuilder, plan: Plan) -> egui::ViewportBuilder {
     let a = plan.outer;
-    let factor = 100. / plan.scale_percent as f32;
+    let factor = if cfg!(target_os = "macos") {
+        1.
+    } else {
+        100. / plan.scale_percent as f32
+    };
     // winit builds the first (hidden) window in logical coordinates. Correct
     // to physical pixels on Windows before the first frame becomes visible.
     viewport = viewport.with_position([a.x as f32 * factor, a.y as f32 * factor]);
@@ -65,10 +69,14 @@ impl Pending {
         let p = self.plan;
         #[cfg(windows)]
         native::place(frame, p)?;
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         {
             let _ = frame;
-            let scale = ctx.pixels_per_point();
+            let scale = if cfg!(target_os = "macos") {
+                1.
+            } else {
+                ctx.pixels_per_point()
+            };
             let a = p.outer;
             let decorations = ctx
                 .input(|i| {

@@ -1500,13 +1500,20 @@ impl TuiApp {
             let logo_w = c.draw_logo_banner(r.x + 1, r.y, self.theme.panel, &self.theme);
             let left_info_x = r.x + 1 + logo_w + 2;
             let m = &f.mem;
-            let counts = format!(
-                "{} procs · {} threads · {} {}",
+            let mut counts = format!(
+                "{} procs · {} threads",
                 fmt::thousands(m.processes as u64),
                 fmt::thousands(m.threads as u64),
-                fmt::thousands(m.handles as u64),
-                fmt::HANDLE_UNIT
             );
+            if !cfg!(target_os = "macos") {
+                use std::fmt::Write as _;
+                let _ = write!(
+                    counts,
+                    " · {} {}",
+                    fmt::thousands(m.handles as u64),
+                    fmt::HANDLE_UNIT
+                );
+            }
             let avail0 = right_x.saturating_sub(left_info_x + 1);
             c.text_elided(
                 left_info_x,
@@ -1728,12 +1735,7 @@ impl TuiApp {
             TuiCard {
                 title: "● MEMORY",
                 val: fmt::bytes(used),
-                sub: format!(
-                    "of {} · commit {}/{}",
-                    fmt::bytes(m.phys_total),
-                    fmt::bytes(m.commit_total),
-                    fmt::bytes(m.commit_limit)
-                ),
+                sub: fmt::memory_capacity(m),
                 col: self.theme.ram,
                 hist: &f.history.ram,
                 cores: None,
@@ -2714,13 +2716,11 @@ impl TuiApp {
                         _ => "—".into(),
                     };
                     let line2 = format!(
-                        "CPU: {} now ({:.2}c) / {} 10m   RAM: {} priv · {} {} · {} ws   GPU: {} · VRAM: {}   I/O total: {} R · {} W",
+                        "CPU: {} now ({:.2}c) / {} 10m   RAM: {} · {} ws   GPU: {} · VRAM: {}   I/O total: {} R · {} W",
                         fmt::cpu_pct(p.cpu, f.logical_cpus),
                         p.cpu,
                         fmt::cpu_pct(p.cpu_avg_10m, f.logical_cpus),
-                        fmt::bytes(p.mem),
-                        fmt::bytes(p.commit),
-                        fmt::MEMORY_UNIT,
+                        fmt::memory_detail(p.mem, p.commit),
                         fmt::bytes(p.working_set),
                         if p.gpu.is_some_and(|u| u >= 0.5) {
                             format!("{} {}", fmt::pct(p.gpu), p.gpu_engine.label())
@@ -2809,13 +2809,11 @@ impl TuiApp {
                 }
                 if inner.h >= 2 {
                     let summary = format!(
-                        "{} procs · CPU {} now / {} 10m · RAM {} priv ({} {}) · GPU {} · VRAM {}",
+                        "{} procs · CPU {} now / {} 10m · RAM {} · GPU {} · VRAM {}",
                         g.members.len(),
                         fmt::cpu_pct(g.cpu, f.logical_cpus),
                         fmt::cpu_pct(g.cpu_avg_10m, f.logical_cpus),
-                        fmt::bytes(g.mem),
-                        fmt::bytes(g.commit),
-                        fmt::MEMORY_UNIT,
+                        fmt::memory_detail(g.mem, g.commit),
                         fmt::pct(g.gpu),
                         if !cfg!(windows) {
                             "—".into()
@@ -2881,7 +2879,7 @@ impl TuiApp {
                 }
                 let (kill_all, kill_flag) = group_killable_counts(f, gi);
                 let act = if !cfg!(windows) {
-                    "Linux preview is read-only".into()
+                    "Process view is read-only".into()
                 } else if kill_all == 0 {
                     "Protected group (no killable processes)".into()
                 } else if kill_flag > 0 && kill_flag < kill_all {
