@@ -26,7 +26,6 @@ pub(crate) mod windows;
 #[cfg(windows)]
 use windows::Provider;
 
-#[cfg(any(target_os = "linux", windows, test))]
 const LIMIT: usize = 256;
 const HISTORY: usize = 120;
 const TIMEOUT: Duration = Duration::from_secs(8);
@@ -115,7 +114,6 @@ pub struct Reading {
 }
 
 impl Reading {
-    #[cfg(any(target_os = "linux", windows, test))]
     fn new(source: &'static str, id: String, name: String, group: Group, value: f32) -> Self {
         Self {
             id: format!("{source}/{}", id.trim_start_matches('/')),
@@ -259,7 +257,6 @@ impl From<Vec<Reading>> for Batch {
     }
 }
 
-#[cfg(any(target_os = "linux", windows, test))]
 impl Batch {
     fn add(&mut self, mut reading: Reading) {
         let range = if reading.group.is_power() {
@@ -370,8 +367,9 @@ impl Dashboard {
         #[cfg(target_os = "macos")]
         {
             [
-                "System thermal pressure".into(),
-                "The macOS provider has no component temperatures, power meters or fan RPM.".into(),
+                "No Mac sensor readings".into(),
+                "This Mac returned no SMC or temperature sensor data. Thermal pressure still applies."
+                    .into(),
             ]
         }
         #[cfg(target_os = "linux")]

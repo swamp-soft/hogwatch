@@ -10,6 +10,7 @@ All notable changes to `hogwatch` are documented in this file.
 - Shared seven palettes, the template format, OLED movement and title-bar controls with Pirogue. Hog remains the default for new profiles.
 - Added platform setup guides, a queue walkthrough, offline user documentation and archive verification.
 - Sensor views and `--sensors --jsonl` now say when the system is a virtual machine, with the vendor and model the firmware reports, instead of suggesting driver or permission checks. Linux uses the kernel's `hypervisor` CPU flag. macOS uses `kern.hv_vmm_present`. Windows uses the CPUID hypervisor bit and excludes the Hyper-V root partition, so virtualization-based security on a physical PC does not count. A root partition counts only when the firmware names a virtual platform, as on a cloud VM that runs virtualization-based security.
+- Added Mac temperatures, fan speeds and total system power without elevated rights or prompts. Apple silicon die, board, storage and battery temperatures come from the IOKit HID event system. Fan speeds and system power come from the SMC, and so do CPU, GPU and enclosure temperatures on Intel. These interfaces are undocumented and read-only. A missing service or key leaves its channel absent.
 - Fixed Claude Code detection for the native installer, which runs each release from `…/claude/versions/<version>`. On macOS and Linux those sessions appeared as plain processes named after the version. They now form Claude Code agent groups with their child processes.
 
 ### Dashboards and automation

@@ -41,7 +41,7 @@ With the commands on your path, pick the view you need.
 | **F6** | Hardware | CPU identity, memory, graphics and storage details |
 | **F7** in the terminal | Situation Room | Resource pressure and busy owners on one screen |
 
-**Sensor coverage varies.** Windows can use a separate read-only helper. Linux reads exposed kernel and driver counters. The Mac preview reports thermal pressure and leaves unsupported temperatures, live GPU counters and fan speeds unavailable. [Check your hardware coverage](docs/MONITORING.md).
+**Sensor coverage varies.** Windows can use a separate read-only helper. Linux reads exposed kernel and driver counters. Macs report thermal pressure, temperatures, fan speeds and total system power without elevated rights. Live GPU counters stay unavailable. [Check your hardware coverage](docs/MONITORING.md).
 
 ## Work with agents
 
