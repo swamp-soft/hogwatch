@@ -628,7 +628,7 @@ pub(super) fn show(
         ui.add_space(6.);
         if d.count(None) == 0 {
             if d.samples > 0 {
-                let [title, help] = Dashboard::empty_guidance();
+                let [title, help] = d.empty_guidance();
                 ui.add_space(10.);
                 egui::Frame::new()
                     .fill(theme::card())

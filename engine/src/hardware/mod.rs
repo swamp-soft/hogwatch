@@ -10,6 +10,8 @@ mod view;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) use cpu::leaf as cpuid;
 pub use cpu::{brand, short_brand};
 use serde::{Deserialize, Serialize};
 use std::io;

@@ -31,12 +31,12 @@ Layouts adapt to available space. A small display can expand a requested split t
 
 ## Check sensor coverage
 
-Open **Sources** with **F4**. A missing sensor can mean there is no driver, the device exposes no data, or access is restricted. Use **S** to see current readings and history, **F6** for specifications, and **Configure** to show or hide modules.
+Open **Sources** with **F4**. A missing sensor can mean there is no driver, the device exposes no data, or access is restricted. On a virtual machine, Hogwatch says so and names the vendor and model when the firmware reports them. A guest sees only the devices its hypervisor passes through. Cloud instances usually expose no temperature, fan or power sensors. Use **S** to see current readings and history, **F6** for specifications, and **Configure** to show or hide modules.
 
 | Platform | Available sources | What to check |
 | --- | --- | --- |
 | Windows | Supported graphics, storage and firmware interfaces. An optional helper adds supported CPU, board and fan channels. | Inspect the provider for each group separately. **Connect helper** requires a paired build. |
-| Linux | Readable hwmon, thermal zone, powercap and supported GPU driver files | Check permissions and whether the OS can see the physical device. A VM can expose no channels. |
+| Linux | Readable hwmon, thermal zone, powercap and supported GPU driver files | Check permissions and whether the OS can see the physical device. A VM can expose no channels. Hogwatch detects a VM from the kernel's `hypervisor` CPU flag. |
 | macOS preview | System thermal pressure, CPU identity, RAM, Metal device names and active display information | Component temperatures, RPM, power meters, live GPU utilization and dedicated VRAM are unavailable. |
 
 Apple's [thermal state](https://developer.apple.com/documentation/foundation/processinfo/thermalstate-swift.enum) describes system pressure. The Mac provider reports `nominal`, `fair`, `serious` or `critical`. Use `hogwatch-tui --sensors --jsonl 1` to see `thermal_state`. The `sensors` list can be empty. A pressure state cannot satisfy a Celsius threshold.

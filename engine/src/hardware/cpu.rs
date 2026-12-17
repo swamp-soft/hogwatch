@@ -45,7 +45,7 @@ pub fn short_brand() -> &'static str {
 }
 
 #[cfg(target_arch = "x86_64")]
-fn leaf(function: u32, sub: u32) -> [u32; 4] {
+pub(crate) fn leaf(function: u32, sub: u32) -> [u32; 4] {
     // SAFETY: CPUID is mandatory on x86-64. The intrinsic was unsafe on the MSRV.
     #[allow(unused_unsafe)]
     let r = unsafe { std::arch::x86_64::__cpuid_count(function, sub) };

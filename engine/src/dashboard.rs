@@ -90,7 +90,10 @@ impl Tile {
                 "Waiting for the first sensor sample."
             }
             Self::Sensor(g) if monitor.dashboard.count(Some(g)) > 0 => return None,
-            Self::Sensor(g) => missing_reason(g, &monitor.dashboard),
+            Self::Sensor(g) => monitor
+                .dashboard
+                .guest_hint()
+                .unwrap_or_else(|| missing_reason(g, &monitor.dashboard)),
         })
     }
 }
@@ -236,7 +239,8 @@ impl Layout {
         if d.helper == HelperStatus::NotApplicable {
             return None;
         }
-        if d.samples == 0 {
+        // A helper cannot read sensors that the hypervisor hides from a guest.
+        if d.samples == 0 || d.virtual_machine.is_some() {
             return None;
         }
         let missing = |g| (detail || self.enabled(Tile::Sensor(g))) && d.count(Some(g)) == 0;
@@ -607,5 +611,28 @@ mod tests {
         assert!(layout.enabled(Tile::Sensor(Group::CpuPower)));
         assert_eq!(layout.resources(&f).count(), 0);
         assert!(Layout::parse("{").is_none());
+    }
+
+    #[test]
+    fn a_virtual_machine_explains_every_missing_sensor_tile_without_a_setup_prompt() {
+        use crate::sensors::{GUEST_WITHOUT_SENSORS, HelperStatus, VirtualMachine};
+        let f = Frame::default();
+        let mut m = Monitor::default();
+        m.dashboard.samples = 1;
+        m.dashboard.helper = HelperStatus::default();
+        m.dashboard.virtual_machine = Some(VirtualMachine {
+            vendor: Some("Amazon EC2".into()),
+            product: Some("m8a.4xlarge".into()),
+        });
+        for g in Group::ALL {
+            assert_eq!(Tile::Sensor(g).reason(&f, &m), Some(GUEST_WITHOUT_SENSORS));
+        }
+        let layout = Layout::default();
+        assert_eq!(layout.sensor_gap(&m.dashboard, true), None);
+        m.dashboard.virtual_machine = None;
+        assert_ne!(
+            Tile::Sensor(Group::Fan).reason(&f, &m),
+            Some(GUEST_WITHOUT_SENSORS)
+        );
     }
 }

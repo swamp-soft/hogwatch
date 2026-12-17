@@ -1,5 +1,6 @@
 //! Read-only hardware telemetry. Providers are opened lazily on a dedicated thread.
 //! Process sampling, rendering, and shutdown never wait for sensor I/O.
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::sync::mpsc::{self, Receiver, SyncSender};
@@ -9,10 +10,12 @@ use serde::Serialize;
 
 #[cfg(target_os = "linux")]
 mod linux;
+mod machine;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) mod nvml;
+pub use machine::VirtualMachine;
 #[cfg(target_os = "macos")]
 use macos::Provider;
 pub mod setup;
@@ -27,6 +30,12 @@ use windows::Provider;
 const LIMIT: usize = 256;
 const HISTORY: usize = 120;
 const TIMEOUT: Duration = Duration::from_secs(8);
+/// The hint for a virtual machine that reports no sensors at all.
+pub const GUEST_WITHOUT_SENSORS: &str =
+    "Virtual machine: the hypervisor exposes no hardware sensors.";
+/// The hint for a virtual machine that reports some sensors but not every overview group.
+pub const GUEST_WITH_SOME_SENSORS: &str =
+    "Virtual machine: only devices the hypervisor passes through report sensors.";
 
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, serde::Deserialize,
@@ -166,6 +175,8 @@ impl ThermalState {
 struct Batch {
     #[serde(skip_serializing_if = "Option::is_none")]
     thermal_state: Option<ThermalState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    virtual_machine: Option<VirtualMachine>,
     #[serde(rename = "sensors")]
     readings: Vec<Reading>,
     helper: HelperStatus,
@@ -306,6 +317,8 @@ pub struct Dashboard {
     channels: BTreeMap<(Group, String), Channel>,
     pub samples: u64,
     pub thermal_state: Option<ThermalState>,
+    /// Set when deterministic signals show this system is a virtual machine.
+    pub virtual_machine: Option<VirtualMachine>,
     pub helper: HelperStatus,
     pub board_probe: BoardProbe,
     pub filter: Option<Group>,
@@ -339,27 +352,49 @@ impl Dashboard {
         self.filter = next;
     }
 
-    pub fn empty_guidance() -> [&'static str; 2] {
+    pub fn empty_guidance(&self) -> [Cow<'static, str>; 2] {
+        if let Some(vm) = &self.virtual_machine {
+            return [
+                vm.title().into(),
+                "Readings appear only for devices the hypervisor passes through, such as a GPU."
+                    .into(),
+            ];
+        }
         #[cfg(windows)]
         {
             [
-                "Windows has no usable sensor data yet.",
-                "Open a supported hardware provider or start the optional sensor helper.",
+                "Windows has no usable sensor data yet.".into(),
+                "Open a supported hardware provider or start the optional sensor helper.".into(),
             ]
         }
         #[cfg(target_os = "macos")]
         {
             [
-                "System thermal pressure",
-                "The macOS provider has no component temperatures, power meters or fan RPM.",
+                "System thermal pressure".into(),
+                "The macOS provider has no component temperatures, power meters or fan RPM.".into(),
             ]
         }
         #[cfg(target_os = "linux")]
         {
             [
-                "No readings from Linux hardware drivers",
-                "Check access to /sys/class/hwmon and /sys/class/thermal on the host.",
+                "No readings from Linux hardware drivers".into(),
+                "Check access to /sys/class/hwmon and /sys/class/thermal on the host.".into(),
             ]
+        }
+    }
+
+    /// Why sensors are missing on a virtual machine. None when this is no guest, before the
+    /// first sample, or when every overview group has a reading.
+    pub fn guest_hint(&self) -> Option<&'static str> {
+        self.virtual_machine.as_ref()?;
+        if self.samples == 0 {
+            None
+        } else if self.channels.is_empty() {
+            Some(GUEST_WITHOUT_SENSORS)
+        } else if Group::OVERVIEW.iter().any(|g| self.peak(*g).is_none()) {
+            Some(GUEST_WITH_SOME_SENSORS)
+        } else {
+            None
         }
     }
 
@@ -367,13 +402,16 @@ impl Dashboard {
         if self.samples == 0 {
             return None;
         }
+        if let Some(msg) = self.guest_hint() {
+            return Some(msg);
+        }
+        let missing = Group::OVERVIEW.iter().any(|g| self.peak(*g).is_none());
         if let Some(state) = self.thermal_state {
             return Some(state.label());
         }
         if let Some(msg) = self.board_probe.message() {
             return Some(msg);
         }
-        let missing = Group::OVERVIEW.iter().any(|g| self.peak(*g).is_none());
         match self.helper {
             #[cfg(target_os = "macos")]
             HelperStatus::NotApplicable => Some("macOS did not return a thermal state."),
@@ -456,6 +494,7 @@ impl Dashboard {
         // A missing channel is a gap. Forget it immediately so a reconnected device
         // never inherits a previous device's trend or displays a stale last reading.
         self.thermal_state = batch.thermal_state;
+        self.virtual_machine = batch.virtual_machine;
         self.helper = batch.helper;
         self.board_probe = batch.board_probe;
         let mut old = std::mem::take(&mut self.channels);
@@ -495,8 +534,13 @@ impl Worker {
             .name("hardware-sensors".into())
             .spawn(move || {
                 let mut provider = Provider::default();
+                // The machine cannot change while the process runs.
+                let machine = machine::detect();
                 while let Ok(start) = rx.recv() {
-                    let mut batch = Batch::default();
+                    let mut batch = Batch {
+                        virtual_machine: machine.clone(),
+                        ..Batch::default()
+                    };
                     provider.collect(&mut batch);
                     if tx.send((start, batch)).is_err() {
                         break;
@@ -769,6 +813,51 @@ mod tests {
         sample(&mut d, &rows[..3], HelperStatus::Offline);
         assert_eq!(gap(&layout, &d), Some("CPU and board temperatures"));
         assert_eq!(d.count(Some(Group::Cpu)), 0);
+    }
+
+    #[test]
+    fn a_virtual_machine_explains_missing_sensors_and_is_exported() {
+        let vm = VirtualMachine {
+            vendor: Some("Amazon EC2".into()),
+            product: Some("m8a.4xlarge".into()),
+        };
+        let guest = |readings: Vec<Reading>| Batch {
+            virtual_machine: Some(vm.clone()),
+            readings,
+            ..Batch::default()
+        };
+        let mut d = Dashboard {
+            virtual_machine: Some(vm.clone()),
+            ..Dashboard::default()
+        };
+        assert_eq!(d.guest_hint(), None, "no sample yet");
+        d.update(guest(vec![]));
+        assert_eq!(d.hint(), Some(GUEST_WITHOUT_SENSORS));
+        let [title, help] = d.empty_guidance();
+        assert_eq!(title, "Virtual machine · Amazon EC2 m8a.4xlarge");
+        assert!(help.contains("passes through"));
+        // A passed-through GPU reports. The hypervisor still hides the rest.
+        let gpu = Reading::new("nvml", "0".into(), "GPU".into(), Group::Gpu, 41.);
+        d.update(guest(vec![gpu]));
+        assert_eq!(d.hint(), Some(GUEST_WITH_SOME_SENSORS));
+        let every = Group::OVERVIEW
+            .iter()
+            .map(|g| Reading::new("fixture", g.label().into(), g.label().into(), *g, 40.))
+            .collect();
+        d.update(guest(every));
+        assert_eq!(d.guest_hint(), None);
+        // Bare metal keeps the platform guidance.
+        d.update(Batch::default());
+        assert_eq!(d.virtual_machine, None);
+        assert_eq!(d.guest_hint(), None);
+        assert!(!d.empty_guidance()[0].starts_with("Virtual machine"));
+        let json = serde_json::to_value(guest(vec![])).unwrap();
+        assert_eq!(
+            json["virtual_machine"],
+            serde_json::json!({"vendor": "Amazon EC2", "product": "m8a.4xlarge"})
+        );
+        let bare = serde_json::to_value(Batch::default()).unwrap();
+        assert!(bare.get("virtual_machine").is_none());
     }
 
     #[test]

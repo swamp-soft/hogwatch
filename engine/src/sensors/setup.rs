@@ -130,6 +130,9 @@ impl Setup {
             Phase::Failed(msg) if d.helper == HelperStatus::Offline => return msg,
             _ => {}
         }
+        if let Some(msg) = d.guest_hint() {
+            return msg;
+        }
         if let Some(msg) = d.board_probe.message() {
             return msg;
         }
@@ -192,6 +195,24 @@ pub fn sources(d: &Dashboard) -> BTreeMap<&'static str, usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_virtual_machine_points_at_the_hypervisor_rather_than_drivers_or_the_helper() {
+        // Offline is the Windows default and would otherwise ask for the helper.
+        let mut d = Dashboard {
+            samples: 1,
+            helper: HelperStatus::Offline,
+            virtual_machine: Some(crate::sensors::VirtualMachine {
+                vendor: Some("Amazon EC2".into()),
+                product: None,
+            }),
+            ..Default::default()
+        };
+        let s = Setup::default();
+        assert_eq!(s.message(&d, false), crate::sensors::GUEST_WITHOUT_SENSORS);
+        d.virtual_machine = None;
+        assert_ne!(s.message(&d, false), crate::sensors::GUEST_WITHOUT_SENSORS);
+    }
 
     #[test]
     fn launch_requires_review_and_a_current_offline_sample() {

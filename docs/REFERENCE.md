@@ -131,7 +131,7 @@ Log hardware during a workload with one JSON object per sample, independent of t
 hogwatch-tui --sensors --interval 1 --jsonl 60 > sensors.jsonl
 ```
 
-Each object has `seq`, completion time `ts_unix_ms`, `helper`, `helper_board` and a `sensors` array. The array can be empty. The helper status is `not_applicable` on Linux and macOS. On a Mac, `thermal_state` can be populated even with an empty `sensors` array. Each channel has a source-specific `id`, `source`, `name`, `group`, `unit` (`celsius`, `rpm` or `watts`), `value`, nullable provider limits `high` and `critical`, and a provider `alarm` flag. Device names can identify hardware. Local aliases and RPM alert preferences stay out of the raw export.
+Each object has `seq`, completion time `ts_unix_ms`, `helper`, `helper_board` and a `sensors` array. The array can be empty. The helper status is `not_applicable` on Linux and macOS. On a Mac, `thermal_state` can be populated even with an empty `sensors` array. On a virtual machine, `virtual_machine` holds the nullable `vendor` and `product` the firmware or hypervisor reports, such as `Amazon EC2` and an instance type. The field is absent on physical hardware. Each channel has a source-specific `id`, `source`, `name`, `group`, `unit` (`celsius`, `rpm` or `watts`), `value`, nullable provider limits `high` and `critical`, and a provider `alarm` flag. Device names can identify hardware. Local aliases and RPM alert preferences stay out of the raw export.
 
 ## Process grouping
 
