@@ -4409,8 +4409,10 @@ mod interaction_tests {
             let plan = rig.app.kill.as_ref().expect("plan");
             assert_eq!(plan.title, "End 4 processes in 2 groups?");
             assert_eq!(rig.plan_pids(), vec![pid0, pid1, pid2, pid3]);
+            // The first Esc closes the confirmation. Off Windows no plan opens, so there is
+            // nothing to close and the next Esc below clears the selection.
+            rig.key(Key::Escape, Modifiers::NONE);
         }
-        rig.key(Key::Escape, Modifiers::NONE);
         assert!(rig.app.kill.is_none());
         assert_eq!(rig.app.multi.len(), 6);
         rig.key(Key::Escape, Modifiers::NONE);
