@@ -373,16 +373,18 @@ duckdb -c "COPY (SELECT * FROM read_json_auto('trace.jsonl')) TO 'trace.parquet'
 | Hardware sensors | `S` | `s` |
 | Filter (name, cmdline, path, group subtitle, flag, PID) | `Ctrl+F` | `/` or `Ctrl+F` |
 | Navigate rows | `↑` / `↓` | `↑` / `↓`, `j` / `k`, `PgUp` / `PgDn`, `Home` / `End` |
-| Expand / collapse group | `→` / `←` / `Enter` | `→` / `l`, `←` / `h`, `Enter` |
-| Switch category tab | Click tabs | `1`–`7`, `Tab` / `Shift+Tab` |
+| Select / expand / collapse group | Click selects; chevron, double-click, `→` / `←` / `Enter` expand and collapse | Click selects; chevron, double-click, `→` / `l`, `←` / `h`, `Enter` |
+| Switch category tab | Click tabs, `Tab` / `Shift+Tab` | `1`–`7`, `Tab` / `Shift+Tab` |
 | Sort & reverse | Click column headers | `c` CPU, `m` Mem, `g` GPU, `v` VRAM, `n` Name, `r` reverse |
 | Toggle `Now` / `10-min avg` | Toolbar button | `t` |
 | Pause / Resume | `Space` | `Space` |
 | Cycle theme (incl. OLED shift) | `Ctrl+T` or header dropdown | `p`, `Ctrl+T`, or header pill |
 | Compact telemetry bar / Inspect / Alerts | Header buttons | `z` compact, `d` inspect, `a` / `A` alerts |
-| End process / End tree / End group / Flagged | `Del`, `Shift+Del`, right-click, Detail/Alert buttons | `x` / `Del`, `X` / `Shift+Del`, `K`, `F`, right-click |
+| End process / End tree / End group / Flagged | `Del`, `Shift+Del`, right-click menu, Detail/Alert buttons | `x` / `Del`, `X` / `Shift+Del`, `K`, `F` |
+| Confirm or cancel an End | `Y` or **End now**, `N` / `Esc` or **Cancel**, `T` includes children | `Y`, `N` / `Esc`, `T` includes children |
+| Right-click a row | Selects it and opens its menu | Selects it and opens Inspect |
 | Copy command line / Open location | Detail buttons / right-click | `y` copy, `o` Explorer |
-| Help / Close / Quit | `Esc` | `?` help, `Esc` clear/close, `q` / `Ctrl+C` quit |
+| Help / Close / Quit | `Esc` clears or closes (no help screen) | `?` help, `Esc` clear/close, `q` / `Ctrl+C` quit |
 
 ## Further reading
 
