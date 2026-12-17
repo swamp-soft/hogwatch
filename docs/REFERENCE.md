@@ -381,10 +381,11 @@ duckdb -c "COPY (SELECT * FROM read_json_auto('trace.jsonl')) TO 'trace.parquet'
 | Cycle theme (incl. OLED shift) | `Ctrl+T` or header dropdown | `p`, `Ctrl+T`, or header pill |
 | Compact telemetry bar / Inspect / Alerts | Header buttons | `z` compact, `d` inspect, `a` / `A` alerts |
 | End process / End tree / End group / Flagged | `Del`, `Shift+Del`, right-click menu, Detail/Alert buttons | `x` / `Del`, `X` / `Shift+Del`, `K`, `F` |
+| Select several rows and end them together | `Ctrl`+click, `Shift`+click, `Shift`+`↑`/`↓`, `Ctrl+A`; `Del` or the right-click menu ends them in one confirmation listed by group; `Esc` clears | `Insert` marks a row and moves down; `Del` / `x` ends all marked, `X` with children; `Esc` clears |
 | Confirm or cancel an End | `Y` or **End now**, `N` / `Esc` or **Cancel**, `T` includes children | `Y`, `N` / `Esc`, `T` includes children |
 | Right-click a row | Selects it and opens its menu | Selects it and opens Inspect |
 | Copy command line / Open location | Detail buttons / right-click | `y` copy, `o` Explorer |
-| Help / Close / Quit | `Esc` clears or closes (no help screen) | `?` help, `Esc` clear/close, `q` / `Ctrl+C` quit |
+| Help / Close / Quit | `Esc` closes a menu, then clears the selection, the filter or a panel (no help screen) | `?` help, `Esc` clears marks, then the filter or a panel; `q` / `Ctrl+C` quit |
 
 ## Further reading
 

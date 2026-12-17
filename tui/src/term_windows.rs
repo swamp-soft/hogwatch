@@ -219,6 +219,7 @@ impl Terminal {
                     0x24 => Key::Home,
                     0x23 => Key::End,
                     0x2E => Key::Delete,
+                    0x2D => Key::Insert,
                     0x70..=0x7B => Key::F((vk - 0x70 + 1) as u8),
                     _ if ctrl && (0x41..=0x5A).contains(&vk) => {
                         let ch = (b'a' + (vk - 0x41) as u8) as char;
