@@ -5,7 +5,11 @@
 //!   the answer, because bare-metal cloud instances report the same vendor as their guests.
 //! - macOS: `kern.hv_vmm_present`.
 //! - Windows: the CPUID hypervisor bit, excluding the Hyper-V root partition. Virtualization-based
-//!   security and WSL run the physical machine's own Windows under Hyper-V.
+//!   security and WSL run the physical machine's own Windows under Hyper-V. A root partition is a
+//!   guest only when the firmware names a virtual platform, as on a cloud VM that runs
+//!   virtualization-based security.
+#[cfg(all(windows, target_arch = "x86_64"))]
+use ::windows::core::{PCWSTR, w};
 use serde::Serialize;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -56,7 +60,43 @@ pub(super) fn detect() -> Option<VirtualMachine> {
     } else {
         [0; 4]
     };
-    from_cpuid(ecx, vendor, || cpuid(0x4000_0003, 0)[1])
+    match from_cpuid(ecx, vendor, || cpuid(0x4000_0003, 0)[1]) {
+        Cpuid::Physical => None,
+        Cpuid::Guest(hypervisor) => Some(VirtualMachine {
+            vendor: hypervisor.map(Into::into),
+            product: None,
+        }),
+        Cpuid::HyperVRoot => nested_root(
+            firmware(w!("SystemManufacturer")).as_deref(),
+            firmware(w!("SystemProductName")).as_deref(),
+        ),
+    }
+}
+
+/// A system string from the firmware's SMBIOS table, as Windows records it at boot.
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn firmware(name: PCWSTR) -> Option<String> {
+    use ::windows::Win32::Foundation::ERROR_SUCCESS;
+    use ::windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+    let mut data = [0u16; 256];
+    let mut size = size_of_val(&data) as u32;
+    // SAFETY: the key and value names are NUL-terminated constants and the byte count matches the
+    // writable buffer. A value that does not fit fails instead of being truncated.
+    if unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            w!(r"HARDWARE\DESCRIPTION\System\BIOS"),
+            name,
+            RRF_RT_REG_SZ,
+            None,
+            Some(data.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    } != ERROR_SUCCESS
+    {
+        return None;
+    }
+    crate::hardware::clean(&String::from_utf16_lossy(data.get(..size as usize / 2)?))
 }
 
 /// CPUID leaf 1 ECX bit 31: a hypervisor is present.
@@ -109,19 +149,27 @@ fn cpu_flag(cpuinfo: &std::path::Path, flag: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// A Windows guest from CPUID: leaf 1 ECX and the hypervisor vendor leaf 0x40000000.
+/// What CPUID says about a Windows system.
+#[cfg(any(all(windows, target_arch = "x86_64"), test))]
+#[derive(Debug, PartialEq, Eq)]
+enum Cpuid {
+    Physical,
+    /// A guest, named by its hypervisor when the signature is known.
+    Guest(Option<&'static str>),
+    /// The Hyper-V root partition: the physical machine's own Windows, or a cloud VM's Windows
+    /// that runs its own Hyper-V. Only the firmware tells them apart.
+    HyperVRoot,
+}
+
+/// A Windows system from CPUID: leaf 1 ECX and the hypervisor vendor leaf 0x40000000.
 /// `hyperv_privileges` reads EBX of the Hyper-V privilege leaf 0x40000003. It is called only for
 /// Hyper-V, and only when the vendor leaf's maximum says that leaf exists.
 #[cfg(any(all(windows, target_arch = "x86_64"), test))]
-fn from_cpuid(
-    ecx: u32,
-    vendor: [u32; 4],
-    hyperv_privileges: impl FnOnce() -> u32,
-) -> Option<VirtualMachine> {
+fn from_cpuid(ecx: u32, vendor: [u32; 4], hyperv_privileges: impl FnOnce() -> u32) -> Cpuid {
     // Only the Hyper-V root partition may create partitions.
     const CREATE_PARTITIONS: u32 = 1;
     if ecx & HYPERVISOR_PRESENT == 0 {
-        return None;
+        return Cpuid::Physical;
     }
     let signature = [vendor[1], vendor[2], vendor[3]]
         .into_iter()
@@ -130,7 +178,7 @@ fn from_cpuid(
     let root =
         |max_leaf: u32| max_leaf >= 0x4000_0003 && hyperv_privileges() & CREATE_PARTITIONS != 0;
     let hypervisor = match signature.as_slice() {
-        b"Microsoft Hv" if root(vendor[0]) => return None,
+        b"Microsoft Hv" if root(vendor[0]) => return Cpuid::HyperVRoot,
         b"Microsoft Hv" => Some("Hyper-V"),
         b"KVMKVMKVM\0\0\0" | b"Linux KVM Hv" => Some("KVM"),
         b"VMwareVMware" => Some("VMware"),
@@ -142,10 +190,32 @@ fn from_cpuid(
         b"ACRNACRNACRN" => Some("ACRN"),
         _ => None,
     };
-    Some(VirtualMachine {
-        vendor: hypervisor.map(Into::into),
-        product: None,
-    })
+    Cpuid::Guest(hypervisor)
+}
+
+/// A Hyper-V root partition inside a virtual machine, recognised by firmware strings that only a
+/// virtual platform reports. Anything else is a physical machine's own Windows, so a PC that runs
+/// virtualization-based security keeps its sensor setup. An Amazon EC2 instance type is a guest
+/// unless it is bare metal.
+#[cfg(any(all(windows, target_arch = "x86_64"), test))]
+fn nested_root(vendor: Option<&str>, product: Option<&str>) -> Option<VirtualMachine> {
+    let named = |platform: &str, product: Option<&str>| {
+        Some(VirtualMachine {
+            vendor: Some(platform.into()),
+            product: product.map(Into::into),
+        })
+    };
+    match (vendor?, product) {
+        ("Microsoft Corporation", Some("Virtual Machine")) => named("Hyper-V", None),
+        ("Amazon EC2", Some(kind)) if !kind.contains("metal") => named("Amazon EC2", Some(kind)),
+        ("QEMU", _) => named("QEMU", None),
+        (_, Some("KVM")) => named("KVM", None),
+        ("Xen", _) => named("Xen", None),
+        (_, Some("VirtualBox")) => named("VirtualBox", None),
+        (v, _) if v.starts_with("VMware") => named("VMware", None),
+        (v, _) if v.starts_with("Parallels") => named("Parallels", None),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -261,39 +331,73 @@ mod tests {
     }
 
     #[test]
-    fn windows_guests_come_from_cpuid_and_exclude_the_hyper_v_root() {
+    fn windows_guests_come_from_cpuid_and_set_the_hyper_v_root_aside() {
         const PRESENT: u32 = 1 << 31;
-        let named = |vm: Option<VirtualMachine>| vm.map(|v| v.title());
         let unread = || -> u32 { panic!("the privilege leaf must not be read") };
-        assert_eq!(from_cpuid(0, leaf(b"Microsoft Hv"), unread), None);
-        // Virtualization-based security: the physical machine's Windows is the root partition.
+        assert_eq!(
+            from_cpuid(0, leaf(b"Microsoft Hv"), unread),
+            Cpuid::Physical
+        );
+        // Virtualization-based security: Windows runs as the root partition, on a physical PC or
+        // inside a cloud VM.
         assert_eq!(
             from_cpuid(PRESENT, leaf(b"Microsoft Hv"), || 0x2b_b9ff),
-            None
+            Cpuid::HyperVRoot
         );
         assert_eq!(
-            named(from_cpuid(PRESENT, leaf(b"Microsoft Hv"), || 0x3b_8030)).as_deref(),
-            Some("Virtual machine · Hyper-V")
+            from_cpuid(PRESENT, leaf(b"Microsoft Hv"), || 0x3b_8030),
+            Cpuid::Guest(Some("Hyper-V"))
         );
         // A vendor leaf whose maximum is below 0x40000003 leaves the privilege leaf undefined.
         let mut short = leaf(b"Microsoft Hv");
         short[0] = 0x4000_0001;
         assert_eq!(
-            named(from_cpuid(PRESENT, short, unread)).as_deref(),
+            from_cpuid(PRESENT, short, unread),
+            Cpuid::Guest(Some("Hyper-V"))
+        );
+        assert_eq!(
+            from_cpuid(PRESENT, leaf(b"KVMKVMKVM\0\0\0"), unread),
+            Cpuid::Guest(Some("KVM"))
+        );
+        assert_eq!(
+            from_cpuid(PRESENT, leaf(b"VMwareVMware"), unread),
+            Cpuid::Guest(Some("VMware"))
+        );
+        assert_eq!(
+            from_cpuid(PRESENT, leaf(b"\x01unknown\x1b[0m"), unread),
+            Cpuid::Guest(None)
+        );
+    }
+
+    #[test]
+    fn a_root_partition_is_a_guest_only_on_a_virtual_platform() {
+        let title = |vendor, product| nested_root(vendor, product).map(|vm| vm.title());
+        // Azure, where GitHub's Windows runners live.
+        assert_eq!(
+            title(Some("Microsoft Corporation"), Some("Virtual Machine")).as_deref(),
             Some("Virtual machine · Hyper-V")
         );
         assert_eq!(
-            named(from_cpuid(PRESENT, leaf(b"KVMKVMKVM\0\0\0"), unread)).as_deref(),
-            Some("Virtual machine · KVM")
+            title(Some("Amazon EC2"), Some("m8a.4xlarge")).as_deref(),
+            Some("Virtual machine · Amazon EC2 m8a.4xlarge")
         );
         assert_eq!(
-            named(from_cpuid(PRESENT, leaf(b"VMwareVMware"), unread)).as_deref(),
+            title(Some("VMware, Inc."), Some("VMware20,1")).as_deref(),
             Some("Virtual machine · VMware")
         );
         assert_eq!(
-            named(from_cpuid(PRESENT, leaf(b"\x01unknown\x1b[0m"), unread)).as_deref(),
-            Some("Virtual machine")
+            title(Some("QEMU"), Some("Standard PC (Q35 + ICH9, 2009)")).as_deref(),
+            Some("Virtual machine · QEMU")
         );
+        // Physical machines under virtualization-based security, bare-metal cloud included.
+        assert_eq!(
+            title(Some("Microsoft Corporation"), Some("Surface Laptop 7")),
+            None
+        );
+        assert_eq!(title(Some("Amazon EC2"), Some("m7i.metal-24xl")), None);
+        assert_eq!(title(Some("Amazon EC2"), None), None);
+        assert_eq!(title(Some("Dell Inc."), Some("XPS 13 9350")), None);
+        assert_eq!(title(None, Some("Virtual Machine")), None);
     }
 
     #[test]
@@ -302,7 +406,29 @@ mod tests {
         if std::env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("github-hosted") {
             return;
         }
-        let vm = detect();
-        assert!(vm.is_some(), "a GitHub-hosted runner was not detected");
+        assert!(
+            detect().is_some(),
+            "a GitHub-hosted runner was not detected: {}",
+            evidence()
+        );
+    }
+
+    /// What Windows detection saw, so a miss on a runner explains itself.
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fn evidence() -> String {
+        use crate::hardware::cpuid;
+        format!(
+            "leaf 1 ecx {:#x}, 0x40000000 {:x?}, 0x40000003 {:x?}, firmware {:?} {:?}",
+            cpuid(1, 0)[2],
+            cpuid(0x4000_0000, 0),
+            cpuid(0x4000_0003, 0),
+            firmware(w!("SystemManufacturer")),
+            firmware(w!("SystemProductName")),
+        )
+    }
+
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    fn evidence() -> String {
+        String::new()
     }
 }
