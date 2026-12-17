@@ -34,6 +34,34 @@ enum Tab {
     Kind(OwnerKind),
 }
 
+/// The category tabs in on-screen order, which Tab and Shift+Tab step through.
+const TAB_ORDER: [Tab; 7] = [
+    Tab::All,
+    Tab::Flagged,
+    Tab::Kind(OwnerKind::Agent),
+    Tab::Kind(OwnerKind::Game),
+    Tab::Kind(OwnerKind::App),
+    Tab::Kind(OwnerKind::Background),
+    Tab::Kind(OwnerKind::System),
+];
+
+fn step_tab(tab: Tab, step: i32) -> Tab {
+    let n = TAB_ORDER.len() as i32;
+    let i = TAB_ORDER.iter().position(|&t| t == tab).unwrap_or(0) as i32;
+    TAB_ORDER[(i + step).rem_euclid(n) as usize]
+}
+
+/// What an alert click says when it had to widen the view to show the alert's row, naming only
+/// what changed.
+fn reveal_message(switched_tab: bool, cleared_filter: bool) -> Option<&'static str> {
+    match (switched_tab, cleared_filter) {
+        (true, true) => Some("Cleared the filter and switched to All to show the alert"),
+        (true, false) => Some("Switched to All to show the alert"),
+        (false, true) => Some("Cleared the filter to show the alert"),
+        (false, false) => None,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Sel {
     Group(u64),
@@ -90,6 +118,10 @@ pub struct HogApp {
     filter: String,
     filter_gen: u64,
     focus_filter: bool,
+    /// Tab presses taken from the dashboard's input before egui could move focus with them.
+    tab_steps: i32,
+    /// A row an alert asked to show; the table widens the tab and filter only if it is hidden.
+    reveal: Option<Sel>,
     expanded: HashSet<u64>,
     expanded_gen: u64,
     selected: Option<Sel>,
@@ -152,6 +184,8 @@ impl HogApp {
             filter: String::new(),
             filter_gen: 0,
             focus_filter: false,
+            tab_steps: 0,
+            reveal: None,
             expanded: HashSet::new(),
             expanded_gen: 0,
             selected: None,
@@ -399,13 +433,35 @@ impl HogApp {
 }
 
 impl eframe::App for HogApp {
-    fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         // The capture harness cannot operate controls, save settings or move
         // windows based on input received while a capture is in progress.
         if self.qa.is_some() {
             input
                 .events
                 .retain(|e| matches!(e, egui::Event::Screenshot { .. }));
+        }
+        // On the process dashboard Tab steps through the category tabs, as in the terminal UI.
+        // Left to egui it would focus a button, and a focused button takes Space and Enter.
+        let dashboard =
+            !self.overlay_open() && !Self::typing(ctx) && !egui::Popup::is_any_open(ctx);
+        if !dashboard {
+            self.tab_steps = 0;
+        } else {
+            input.events.retain(|e| match e {
+                egui::Event::Key {
+                    key: Key::Tab,
+                    pressed,
+                    modifiers,
+                    ..
+                } if !(modifiers.ctrl || modifiers.alt || modifiers.command) => {
+                    if *pressed {
+                        self.tab_steps += if modifiers.shift { -1 } else { 1 };
+                    }
+                    false
+                }
+                _ => true,
+            });
         }
     }
 
@@ -695,6 +751,24 @@ impl HogApp {
         Id::new("hogwatch-filter-box")
     }
 
+    /// A dialog or full view covers the process dashboard. Its own controls keep keyboard focus.
+    fn overlay_open(&self) -> bool {
+        self.editor.is_some()
+            || self.kill.is_some()
+            || self.management.is_some()
+            || self.room.open
+            || self.sensors.open
+            || self.specs.page.is_some()
+            || self.setup.is_open()
+    }
+
+    /// The user is typing: the filter or another text field has keyboard focus.
+    fn typing(ctx: &egui::Context) -> bool {
+        let filter_id = Self::filter_id();
+        ctx.memory(|m| m.focused())
+            .is_some_and(|id| id == filter_id || egui::TextEdit::load_state(ctx, id).is_some())
+    }
+
     fn show_room(&mut self, ctx: &egui::Context, f: &Frame) {
         use super::room::{Action, Management, Outcome, View};
         let view = View {
@@ -812,7 +886,22 @@ impl HogApp {
         }
         let filter_id = Self::filter_id();
         let filter_focused = ctx.memory(|m| m.has_focus(filter_id));
-        let wants_kb = ctx.wants_keyboard_input();
+        // Shortcuts switch off only while the user is typing. Any other focus (a button reached
+        // with the keyboard) is dropped, so it can neither swallow the arrows nor take Space or
+        // Enter as a click.
+        // Dialogs and full views (the End confirmation, sensors, the Room) keep their focus.
+        let wants_kb = Self::typing(ctx);
+        let dashboard = !self.overlay_open();
+        if dashboard
+            && !wants_kb
+            && let Some(id) = ctx.memory(|m| m.focused())
+        {
+            ctx.memory_mut(|m| m.surrender_focus(id));
+        }
+        let tab_steps = std::mem::take(&mut self.tab_steps);
+        if tab_steps != 0 && dashboard {
+            self.tab = step_tab(self.tab, tab_steps);
+        }
 
         let mut cmd_f = false;
         let mut cmd_t = false;
@@ -1732,13 +1821,10 @@ impl HogApp {
                             if self.expanded.insert(g.key) {
                                 self.expanded_gen += 1;
                             }
-                            self.tab = Tab::All;
-                            if !self.filter.is_empty() {
-                                self.filter.clear();
-                                self.filter_gen += 1;
-                            }
                             self.selected = Some(sel);
                             self.scroll_to = Some(sel);
+                            // The table keeps the user's tab and filter if the row is in view.
+                            self.reveal = Some(sel);
                         }
                     });
             });
@@ -1765,6 +1851,21 @@ impl HogApp {
                 );
                 self.table_header(ui, &cols);
                 self.ensure_rows(f);
+                if let Some(sel) = self.reveal.take()
+                    && !self.rows.iter().any(|&r| is_sel(f, r, sel))
+                {
+                    let switched = self.tab != Tab::All;
+                    let had_filter = !self.filter.is_empty();
+                    self.tab = Tab::All;
+                    if had_filter {
+                        self.filter.clear();
+                        self.filter_gen += 1;
+                    }
+                    self.ensure_rows(f);
+                    if let Some(msg) = reveal_message(switched, had_filter) {
+                        self.set_toast(msg, true);
+                    }
+                }
 
                 if self.rows.is_empty() {
                     ui.centered_and_justified(|ui| {
@@ -1834,8 +1935,20 @@ impl HogApp {
                                     self.avg_mode,
                                     self.expanded.contains(&group_key_of(f, row)),
                                 );
-                                if resp.clicked() {
+                                // A click selects. A group opens or closes from its chevron, a
+                                // double-click, Enter or the arrow keys. A right-click selects
+                                // the row its menu acts on.
+                                if resp.clicked() || resp.secondary_clicked() {
                                     clicked = Some(row);
+                                }
+                                if let Row::Group(g) = row {
+                                    let on_chevron =
+                                        resp.interact_pointer_pos().is_some_and(|pos| {
+                                            pos.x <= rect.left() + GROUP_CHEVRON_RIGHT
+                                        });
+                                    if resp.double_clicked() != (resp.clicked() && on_chevron) {
+                                        menu_toggle = Some(f.groups[g].key);
+                                    }
                                 }
                                 // Only trigger row tooltips when pointer is over the name/badge area to keep metric columns unobstructed.
                                 let pointer_on_name = resp
@@ -1911,14 +2024,7 @@ impl HogApp {
                 }
                 if let Some(row) = clicked {
                     match row {
-                        Row::Group(g) => {
-                            let k = f.groups[g].key;
-                            if !self.expanded.remove(&k) {
-                                self.expanded.insert(k);
-                            }
-                            self.expanded_gen += 1;
-                            self.selected = Some(Sel::Group(k));
-                        }
+                        Row::Group(g) => self.selected = Some(Sel::Group(f.groups[g].key)),
                         Row::Proc { idx, .. } => {
                             self.selected =
                                 Some(Sel::Proc(f.procs[idx].pid, f.procs[idx].create_time))
@@ -2442,13 +2548,39 @@ impl HogApp {
                     );
                 }
                 ui.add_space(14.0);
+                // The same keys as the terminal UI: Y ends, N or Esc cancels, T includes children.
+                let (key_yes, key_no, key_tree) = ui.input(|i| {
+                    let bare = !(i.modifiers.ctrl || i.modifiers.alt || i.modifiers.command);
+                    // A held Y repeating from before the dialog opened must not end anything.
+                    let fresh_y = i.events.iter().any(|e| {
+                        matches!(e, egui::Event::Key { key: Key::Y, pressed: true, repeat: false, .. })
+                    });
+                    (
+                        bare && fresh_y,
+                        bare && i.key_pressed(Key::N),
+                        bare && i.key_pressed(Key::T),
+                    )
+                });
+                if key_no {
+                    close = true;
+                }
+                if key_tree && plan.orphan_children > 0 && let Some(anchor) = plan.single_anchor {
+                    switch_to_tree = Some(anchor);
+                }
                 ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
+                    if ui.button("Cancel").on_hover_text("N or Esc").clicked() {
                         close = true;
                     }
+                    let hint = if plan.orphan_children > 0 && plan.single_anchor.is_some() {
+                        "Y ends · T includes children · N cancels"
+                    } else {
+                        "Y ends · N cancels"
+                    };
+                    ui.label(RichText::new(hint).size(11.5).color(theme::text3()));
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         let b = egui::Button::new(RichText::new("End now").color(Color32::WHITE)).fill(theme::crit());
-                        if ui.add_enabled(n > 0, b).clicked() {
+                        let end = ui.add_enabled(n > 0, b).on_hover_text("Y");
+                        if end.clicked() || (key_yes && n > 0 && !close) {
                             confirm = true;
                         }
                     });
@@ -2465,6 +2597,9 @@ impl HogApp {
             {
                 self.kill = Some(kill_plan_proc(f, idx, true));
             }
+        } else if close {
+            // Cancel wins when it arrives in the same frame as a confirmation.
+            self.kill = None;
         } else if confirm {
             let plan = self.kill.take().expect("plan");
             // Advance selection to the next surviving row instead of closing the inspector.
@@ -2500,8 +2635,6 @@ impl HogApp {
                 move || ctx2.request_repaint(),
             );
             self.set_toast("Ending processes…", true);
-        } else if close {
-            self.kill = None;
         }
     }
 
@@ -2619,6 +2752,10 @@ fn group_key_of(f: &Frame, r: Row) -> u64 {
     }
 }
 
+/// A group row's chevron occupies its first 26 points, up to where the owner chip starts.
+/// A click there opens or closes the group; a click anywhere else only selects it.
+const GROUP_CHEVRON_RIGHT: f32 = 26.0;
+
 #[allow(clippy::too_many_arguments)]
 fn paint_row(
     ui: &Ui,
@@ -2663,7 +2800,15 @@ fn paint_row(
                 kc,
             );
             let cy = inner.center().y;
-            widgets::chevron(&p, pos2(inner.left() + 16.0, cy), open, theme::text3());
+            let on_chevron = resp
+                .hover_pos()
+                .is_some_and(|pos| pos.x <= rect.left() + GROUP_CHEVRON_RIGHT);
+            let chevron_color = if on_chevron {
+                theme::text()
+            } else {
+                theme::text3()
+            };
+            widgets::chevron(&p, pos2(inner.left() + 16.0, cy), open, chevron_color);
             let chip_text = g.agent.map_or_else(
                 || fmt::kind_name(g.kind).to_string(),
                 |a| agent_name(a).to_uppercase(),
@@ -3151,14 +3296,20 @@ fn proc_menu(ui: &mut Ui, f: &Frame, idx: usize) -> Option<MenuRes> {
     let killable = can_kill(p);
     let reason = cannot_kill_reason(p);
     let b1 = ui
-        .add_enabled(killable, egui::Button::new("End process…"))
+        .add_enabled(
+            killable,
+            egui::Button::new("End process…").shortcut_text("Del"),
+        )
         .on_disabled_hover_text(reason);
     if b1.clicked() {
         res = Some(MenuRes::Kill(kill_plan_proc(f, idx, false)));
         ui.close();
     }
     let b2 = ui
-        .add_enabled(killable, egui::Button::new("End process tree…"))
+        .add_enabled(
+            killable,
+            egui::Button::new("End process tree…").shortcut_text("Shift+Del"),
+        )
         .on_disabled_hover_text(reason);
     if b2.clicked() {
         res = Some(MenuRes::Kill(kill_plan_proc(f, idx, true)));
@@ -3211,7 +3362,7 @@ fn group_menu(ui: &mut Ui, f: &Frame, gi: usize, open: bool) -> Option<GroupMenu
         if total_k == 1 { "" } else { "es" }
     );
     let btn = ui
-        .add_enabled(total_k > 0, egui::Button::new(all_lbl))
+        .add_enabled(total_k > 0, egui::Button::new(all_lbl).shortcut_text("Del"))
         .on_disabled_hover_text("No processes in this group can be ended");
     if btn.clicked() {
         res = Some(GroupMenuRes::Kill(kill_plan_group(f, gi, false)));
@@ -3596,5 +3747,322 @@ mod tests {
         let cpu_only = Columns::new(1400., false, false);
         assert!(cpu_only.gpu.is_none() && cpu_only.vram.is_none());
         assert!(cpu_only.name_right > wide.name_right);
+    }
+}
+
+#[cfg(test)]
+mod interaction_tests {
+    use super::*;
+    use eframe::App as _;
+    use egui::{Event, Modifiers, PointerButton, Pos2, RawInput};
+    use hogwatch_core::{Role, ToolKind};
+    use hogwatch_engine::model::{Group, Proc};
+
+    // Odd PIDs never exist on Windows; no test here confirms an End either way.
+    fn frame() -> Frame {
+        let mut f = Frame {
+            seq: 1,
+            logical_cpus: 4,
+            ..Frame::default()
+        };
+        for (gi, key) in [(0usize, 0xa1_u64), (1, 0xb2)] {
+            f.groups.push(Group {
+                key,
+                kind: OwnerKind::App,
+                agent: None,
+                title: format!("Group {gi}").into(),
+                subtitle: "".into(),
+                members: vec![gi * 2, gi * 2 + 1],
+                cpu: 2.0 - gi as f32,
+                cpu_avg_10m: 1.,
+                mem: 1 << 20,
+                commit: 0,
+                gpu: None,
+                vram: 0,
+                vram_unknown: true,
+                spark: vec![1.].into(),
+                flags: vec![],
+                worst: None,
+            });
+            for j in 0..2 {
+                f.procs.push(Proc {
+                    pid: 900_001 + (gi * 2 + j) as u32 * 2,
+                    // proc 0.1 is a child of proc 0.0, so ending proc 0.0 alone would orphan it.
+                    ppid: if gi == 0 && j == 1 { 900_001 } else { 0 },
+                    create_time: 7,
+                    group: gi,
+                    tree_parent: None,
+                    image: "tool".into(),
+                    label: format!("proc {gi}.{j}").into(),
+                    exe: None,
+                    cmdline: None,
+                    role: Role::Plain,
+                    tool: ToolKind::Build,
+                    cpu: 1.,
+                    cpu_avg_10m: 1.,
+                    mem: 1234,
+                    commit: 0,
+                    working_set: 0,
+                    gpu: None,
+                    gpu_engine: Default::default(),
+                    vram: None,
+                    vram_raw: 0,
+                    age_secs: 1,
+                    threads: 1,
+                    handles: 1,
+                    handle_delta_10m: 0,
+                    thread_delta_10m: 0,
+                    io_available: false,
+                    handles_available: false,
+                    io_read: 0,
+                    io_write: 0,
+                    orphaned: false,
+                    hung_secs: 0,
+                    flags: vec![],
+                    worst: None,
+                });
+            }
+        }
+        f
+    }
+
+    struct Rig {
+        ctx: egui::Context,
+        app: HogApp,
+        host: eframe::Frame,
+        f: Arc<Frame>,
+        time: f64,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let f = Arc::new(frame());
+            let (tx, _rx) = mpsc::channel();
+            let settings = Settings {
+                interval: 60.0,
+                ..Settings::default()
+            };
+            let mut app = HogApp::new(
+                Arc::new(Mutex::new(Some(f.clone()))),
+                tx,
+                std::thread::spawn(|| {}),
+                settings,
+                ThemeRegistry::load(),
+                Layout::default(),
+                None,
+            );
+            app.sensors.open = false;
+            let ctx = egui::Context::default();
+            theme::install_fonts(&ctx);
+            let mut rig = Self {
+                ctx,
+                app,
+                host: eframe::Frame::_new_kittest(),
+                f,
+                time: 0.0,
+            };
+            for _ in 0..3 {
+                rig.step(vec![]);
+            }
+            rig
+        }
+
+        fn step(&mut self, events: Vec<Event>) {
+            self.time += 0.05;
+            let mut raw = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1360., 850.))),
+                time: Some(self.time),
+                events,
+                ..Default::default()
+            };
+            self.app.raw_input_hook(&self.ctx, &mut raw);
+            let (app, host) = (&mut self.app, &mut self.host);
+            let _ = self.ctx.run(raw, |ctx| app.update(ctx, host));
+        }
+
+        fn row_rect(&self, row: Row) -> Rect {
+            self.ctx
+                .read_response(Id::new(("row", row_id(&self.f, row))))
+                .expect("row drawn")
+                .rect
+        }
+
+        fn press(&mut self, pos: Pos2, button: PointerButton) {
+            self.step(vec![Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                self.step(vec![Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                }]);
+            }
+        }
+
+        fn click(&mut self, pos: Pos2) {
+            self.press(pos, PointerButton::Primary);
+            self.time += 1.0;
+        }
+
+        fn double_click(&mut self, pos: Pos2) {
+            self.press(pos, PointerButton::Primary);
+            self.press(pos, PointerButton::Primary);
+            self.time += 1.0;
+        }
+
+        fn key(&mut self, key: Key, modifiers: Modifiers) {
+            for pressed in [true, false] {
+                self.step(vec![Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers,
+                }]);
+            }
+        }
+
+        fn open(&self, gi: usize) -> bool {
+            self.app.expanded.contains(&self.f.groups[gi].key)
+        }
+    }
+
+    #[test]
+    fn a_click_selects_a_group_and_the_chevron_or_a_double_click_opens_it() {
+        let mut rig = Rig::new();
+        let r = rig.row_rect(Row::Group(1));
+        let name = pos2(r.left() + 200.0, r.center().y);
+        let open = rig.open(1);
+
+        rig.click(name);
+        assert_eq!(rig.app.selected, Some(Sel::Group(0xb2)));
+        assert_eq!(rig.open(1), open, "a click only selects");
+
+        rig.double_click(name);
+        assert_eq!(rig.open(1), !open, "a double-click toggles");
+
+        let r = rig.row_rect(Row::Group(1));
+        rig.click(pos2(r.left() + 14.0, r.center().y));
+        assert_eq!(rig.open(1), open, "the chevron toggles");
+        rig.double_click(pos2(r.left() + 14.0, r.center().y));
+        assert_eq!(
+            rig.open(1),
+            !open,
+            "a double-click on the chevron toggles once"
+        );
+    }
+
+    #[test]
+    fn a_right_click_selects_its_row_and_tab_switches_categories() {
+        let mut rig = Rig::new();
+        let r = rig.row_rect(Row::Group(0));
+        rig.press(
+            pos2(r.left() + 200.0, r.center().y),
+            PointerButton::Secondary,
+        );
+        assert_eq!(rig.app.selected, Some(Sel::Group(0xa1)));
+        assert!(rig.app.kill.is_none());
+        rig.key(Key::Escape, Modifiers::NONE);
+
+        let before = rig.app.tab;
+        rig.key(Key::Tab, Modifiers::NONE);
+        assert_eq!(rig.app.tab, step_tab(before, 1));
+        rig.key(Key::Tab, Modifiers::SHIFT);
+        assert_eq!(rig.app.tab, before);
+        // Tab never leaves a widget focused, so the arrows still move the selection.
+        assert!(rig.ctx.memory(|m| m.focused()).is_none());
+        rig.app.selected = None;
+        rig.key(Key::ArrowDown, Modifiers::NONE);
+        assert!(rig.app.selected.is_some());
+    }
+
+    fn ending(rig: &Rig) -> bool {
+        rig.app
+            .toast
+            .as_ref()
+            .is_some_and(|(msg, ..)| msg.starts_with("Ending"))
+    }
+
+    #[test]
+    fn the_end_confirmation_takes_n_and_t_from_the_keyboard() {
+        let mut rig = Rig::new();
+        let p = &rig.f.procs[0];
+        rig.app.selected = Some(Sel::Proc(p.pid, p.create_time));
+        rig.key(Key::Delete, Modifiers::NONE);
+        // Process management is read-only off Windows, where Delete only explains why.
+        assert_eq!(rig.app.kill.is_some(), cfg!(windows));
+        if !cfg!(windows) {
+            return;
+        }
+        assert_eq!(rig.app.kill.as_ref().unwrap().orphan_children, 1);
+        rig.key(Key::T, Modifiers::NONE);
+        let plan = rig
+            .app
+            .kill
+            .as_ref()
+            .expect("T re-plans and keeps the dialog open");
+        assert_eq!(plan.targets.len(), 2, "T includes the child");
+        rig.key(Key::N, Modifiers::NONE);
+        assert!(rig.app.kill.is_none(), "N cancels");
+        assert!(!ending(&rig));
+    }
+
+    #[test]
+    fn cancel_wins_over_y_and_a_repeated_y_ends_nothing() {
+        if !cfg!(windows) {
+            return;
+        }
+        let mut rig = Rig::new();
+        let p = &rig.f.procs[2];
+        rig.app.selected = Some(Sel::Proc(p.pid, p.create_time));
+        let key = |key, repeat| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat,
+            modifiers: Modifiers::NONE,
+        };
+        // Y held down from before the dialog opened keeps repeating into it.
+        rig.step(vec![key(Key::Y, false)]);
+        rig.key(Key::Delete, Modifiers::NONE);
+        rig.step(vec![key(Key::Y, true)]);
+        assert!(
+            rig.app.kill.is_some() && !ending(&rig),
+            "a repeated Y ends nothing"
+        );
+        rig.step(vec![Event::Key {
+            key: Key::Y,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]);
+        // N and Y in the same frame: cancel wins.
+        rig.step(vec![key(Key::N, false), key(Key::Y, false)]);
+        assert!(rig.app.kill.is_none());
+        assert!(!ending(&rig), "cancel wins over Y");
+    }
+
+    #[test]
+    fn dialogs_keep_keyboard_focus_on_their_buttons() {
+        if !cfg!(windows) {
+            return;
+        }
+        let mut rig = Rig::new();
+        let p = &rig.f.procs[2];
+        rig.app.selected = Some(Sel::Proc(p.pid, p.create_time));
+        rig.key(Key::Delete, Modifiers::NONE);
+        assert!(rig.app.kill.is_some());
+        rig.key(Key::Tab, Modifiers::NONE);
+        let focused = rig.ctx.memory(|m| m.focused());
+        assert!(focused.is_some(), "Tab reaches a button in the dialog");
+        rig.step(vec![]);
+        assert_eq!(
+            rig.ctx.memory(|m| m.focused()),
+            focused,
+            "and it keeps focus"
+        );
+        rig.key(Key::Escape, Modifiers::NONE);
+        assert!(rig.app.kill.is_none());
     }
 }

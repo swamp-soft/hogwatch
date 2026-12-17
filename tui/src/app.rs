@@ -658,8 +658,15 @@ impl TuiApp {
             .iter()
             .rev()
             .find(|h| h.rect.contains(x, y))
-            .map(|h| h.action);
-        let Some(action) = hit else { return };
+            .map(|h| (h.action, h.rect));
+        let Some((action, hit_rect)) = hit else {
+            return;
+        };
+        // A right-click only ever selects a row; on pills, tabs and headers it does nothing,
+        // so it never behaves like a left-click the user did not make.
+        if kind == MouseKind::RightClick && !matches!(action, HitAction::Row(_)) {
+            return;
+        }
         match action {
             HitAction::Tab(t) => {
                 self.tab = t;
@@ -705,23 +712,31 @@ impl TuiApp {
                     match row {
                         Row::Group(g) => {
                             let k = f.groups[g].key;
-                            if kind == MouseKind::RightClick {
-                                self.selected = Some(Sel::Group(k));
-                                self.trigger_group_kill(false);
-                            } else {
+                            self.selected = Some(Sel::Group(k));
+                            // A click selects. The chevron or a double-click opens and closes
+                            // the group; a right-click selects and shows the Inspect pane, whose
+                            // footer lists the actions and their keys.
+                            let on_chevron = x <= hit_rect.x + 2;
+                            // The first click of a double-click on the chevron already toggled.
+                            let toggle = match kind {
+                                MouseKind::DoubleClick => !on_chevron,
+                                MouseKind::LeftClick => on_chevron,
+                                _ => false,
+                            };
+                            if toggle {
                                 if !self.expanded.remove(&k) {
                                     self.expanded.insert(k);
                                 }
                                 self.expanded_gen += 1;
-                                self.selected = Some(Sel::Group(k));
+                            }
+                            if kind == MouseKind::RightClick {
+                                self.detail_open = true;
                             }
                         }
                         Row::Proc { idx, .. } => {
                             let p = &f.procs[idx];
                             self.selected = Some(Sel::Proc(p.pid, p.create_time));
-                            if kind == MouseKind::RightClick {
-                                self.trigger_kill(false, false);
-                            } else if kind == MouseKind::DoubleClick {
+                            if matches!(kind, MouseKind::RightClick | MouseKind::DoubleClick) {
                                 self.detail_open = true;
                             }
                         }
@@ -914,14 +929,24 @@ impl TuiApp {
         if self.expanded.insert(g.key) {
             self.expanded_gen += 1;
         }
-        self.tab = Tab::All;
-        if !self.filter.is_empty() {
-            self.filter.clear();
-            self.filter_gen += 1;
-        }
         self.selected = Some(sel);
         self.detail_open = true;
         self.ensure_rows(&f);
+        // Keep the user's tab and filter when the alert's row is already in view; otherwise
+        // widen the view and say so.
+        if self.selected_row_index(&f).is_none() {
+            let switched = self.tab != Tab::All;
+            let had_filter = !self.filter.is_empty();
+            self.tab = Tab::All;
+            if had_filter {
+                self.filter.clear();
+                self.filter_gen += 1;
+            }
+            self.ensure_rows(&f);
+            if let Some(msg) = reveal_message(switched, had_filter) {
+                self.set_toast(msg, true);
+            }
+        }
         if let Some(ri) = self.selected_row_index(&f) {
             self.ensure_visible(ri);
         }
@@ -3220,6 +3245,16 @@ fn is_row_selected(f: &Frame, row: Row, sel: Sel) -> bool {
     }
 }
 
+/// What an alert jump says when it had to widen the view to show the alert's row.
+fn reveal_message(switched_tab: bool, cleared_filter: bool) -> Option<&'static str> {
+    match (switched_tab, cleared_filter) {
+        (true, true) => Some("Cleared the filter and switched to All to show the alert"),
+        (true, false) => Some("Switched to All to show the alert"),
+        (false, true) => Some("Cleared the filter to show the alert"),
+        (false, false) => None,
+    }
+}
+
 fn short_kind(k: OwnerKind) -> &'static str {
     match k {
         OwnerKind::Agent => "AGENT",
@@ -3278,4 +3313,111 @@ fn draw_wrapped(c: &mut Canvas, r: Rect, text: &str, style: Style) {
 #[allow(dead_code)]
 fn _agent_label(k: hogwatch_core::AgentKind) -> &'static str {
     agent_name(k)
+}
+
+#[cfg(test)]
+mod click_tests {
+    use super::*;
+
+    fn group(key: u64) -> Group {
+        Group {
+            key,
+            kind: OwnerKind::App,
+            agent: None,
+            title: format!("Group {key}").into(),
+            subtitle: "".into(),
+            members: vec![],
+            cpu: 1.0 / key as f32,
+            cpu_avg_10m: 0.0,
+            mem: key << 20,
+            commit: 0,
+            gpu: None,
+            vram: 0,
+            vram_unknown: true,
+            spark: Arc::from([0.0_f32]),
+            flags: vec![],
+            worst: None,
+        }
+    }
+
+    fn row_rect(app: &TuiApp, ri: usize) -> Rect {
+        app.hits
+            .iter()
+            .find(|h| matches!(h.action, HitAction::Row(i) if i == ri))
+            .map(|h| h.rect)
+            .expect("row on screen")
+    }
+
+    fn click(app: &mut TuiApp, x: u16, y: u16, kind: MouseKind) {
+        app.handle_event(Event::Mouse { x, y, kind });
+        let mut c = Canvas::new(140, 40);
+        app.render(&mut c);
+    }
+
+    #[test]
+    fn a_click_selects_a_group_and_only_the_chevron_or_a_double_click_opens_it() {
+        let (tx, _) = mpsc::channel();
+        let mut app = TuiApp::new(
+            Arc::new(Mutex::new(None)),
+            tx,
+            &Settings::default(),
+            ThemeRegistry::load(),
+        );
+        // Start from the default layout, not the profile of whoever runs the tests.
+        app.layout = Layout::default();
+        app.hide_room();
+        app.sensors.open = false;
+        app.load_qa_frame(Arc::new(Frame {
+            logical_cpus: 4,
+            groups: vec![group(1), group(2)],
+            ..Frame::default()
+        }));
+        let mut c = Canvas::new(140, 40);
+        app.render(&mut c);
+        let r = row_rect(&app, 0);
+        let Row::Group(g) = app.rows[0] else {
+            panic!("first row is a group")
+        };
+        let key = app.frame.as_ref().unwrap().groups[g].key;
+
+        // The top group may start open; every check is relative to where it started.
+        let open = app.expanded.contains(&key);
+        click(&mut app, r.x + 12, r.y, MouseKind::LeftClick);
+        assert_eq!(app.selected, Some(Sel::Group(key)));
+        assert_eq!(app.expanded.contains(&key), open, "a click only selects");
+
+        click(&mut app, r.x + 12, r.y, MouseKind::DoubleClick);
+        assert_eq!(app.expanded.contains(&key), !open, "a double-click toggles");
+
+        let r = row_rect(&app, 0);
+        click(&mut app, r.x + 1, r.y, MouseKind::LeftClick);
+        assert_eq!(app.expanded.contains(&key), open, "the chevron toggles");
+        // A console double-click arrives as a click followed by a double-click.
+        click(&mut app, r.x + 1, r.y, MouseKind::LeftClick);
+        click(&mut app, r.x + 1, r.y, MouseKind::DoubleClick);
+        assert_eq!(
+            app.expanded.contains(&key),
+            !open,
+            "a double-click on the chevron toggles once"
+        );
+
+        let r = row_rect(&app, 1);
+        click(&mut app, r.x + 12, r.y, MouseKind::RightClick);
+        assert!(
+            app.kill.is_none(),
+            "a right-click never opens an End confirmation"
+        );
+        assert!(app.detail_open);
+        assert!(matches!(app.selected, Some(Sel::Group(k)) if k != key));
+
+        let tab = app.tab;
+        let other = app
+            .hits
+            .iter()
+            .find(|h| matches!(h.action, HitAction::Tab(t) if t != tab))
+            .map(|h| h.rect)
+            .expect("a category tab on screen");
+        click(&mut app, other.x, other.y, MouseKind::RightClick);
+        assert_eq!(app.tab, tab, "a right-click on a tab does nothing");
+    }
 }

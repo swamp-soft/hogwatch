@@ -4,6 +4,13 @@ All notable changes to `hogwatch` are documented in this file.
 
 ## [0.3.0] - Unreleased
 
+### Clicks and keys
+- A click on a group selects it. Its chevron, a double-click, **Enter** or **→** opens it, in the window and the terminal UI.
+- A right-click selects the row before acting on it. In the terminal UI it opens Inspect instead of an End confirmation, and it does nothing on pills, tabs and headers.
+- In the window **Tab** and **Shift+Tab** step through the category tabs, and the keyboard no longer stops working after **Tab**. Shortcuts pause only while you type in the filter.
+- The End confirmation accepts **Y**, **N** and **T** in the window, as it does in the terminal UI. The right-click menu shows **Del** and **Shift+Del**.
+- Clicking an alert keeps your tab and filter when its row is already in view, and says so when it has to widen the view.
+
 ### Cross-platform preview
 - Added native read-only macOS CPU, process, memory, hardware, display and thermal-pressure collectors, plus Apple Silicon and Intel test bundles. Unsupported counters stay unavailable.
 - Added optional `--agents --roots` tree totals for terminal sessions. Each process belongs to at most one requested root. PID lifetime changes invalidate a root for the stream.
