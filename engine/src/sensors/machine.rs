@@ -49,12 +49,19 @@ pub(super) fn detect() -> Option<VirtualMachine> {
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub(super) fn detect() -> Option<VirtualMachine> {
     use crate::hardware::cpuid;
-    from_cpuid(
-        cpuid(1, 0)[2],
-        cpuid(0x4000_0000, 0),
-        cpuid(0x4000_0003, 0)[1],
-    )
+    let ecx = cpuid(1, 0)[2];
+    // The hypervisor leaves are defined only when leaf 1 reports a hypervisor.
+    let vendor = if ecx & HYPERVISOR_PRESENT != 0 {
+        cpuid(0x4000_0000, 0)
+    } else {
+        [0; 4]
+    };
+    from_cpuid(ecx, vendor, || cpuid(0x4000_0003, 0)[1])
 }
+
+/// CPUID leaf 1 ECX bit 31: a hypervisor is present.
+#[cfg(any(all(windows, target_arch = "x86_64"), test))]
+const HYPERVISOR_PRESENT: u32 = 1 << 31;
 
 #[cfg(not(any(
     target_os = "linux",
@@ -102,11 +109,15 @@ fn cpu_flag(cpuinfo: &std::path::Path, flag: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// A Windows guest from CPUID: leaf 1 ECX, the hypervisor vendor leaf 0x40000000, and EBX of the
-/// Hyper-V privilege leaf 0x40000003.
+/// A Windows guest from CPUID: leaf 1 ECX and the hypervisor vendor leaf 0x40000000.
+/// `hyperv_privileges` reads EBX of the Hyper-V privilege leaf 0x40000003. It is called only for
+/// Hyper-V, and only when the vendor leaf's maximum says that leaf exists.
 #[cfg(any(all(windows, target_arch = "x86_64"), test))]
-fn from_cpuid(ecx: u32, vendor: [u32; 4], hyperv_privileges: u32) -> Option<VirtualMachine> {
-    const HYPERVISOR_PRESENT: u32 = 1 << 31;
+fn from_cpuid(
+    ecx: u32,
+    vendor: [u32; 4],
+    hyperv_privileges: impl FnOnce() -> u32,
+) -> Option<VirtualMachine> {
     // Only the Hyper-V root partition may create partitions.
     const CREATE_PARTITIONS: u32 = 1;
     if ecx & HYPERVISOR_PRESENT == 0 {
@@ -116,8 +127,10 @@ fn from_cpuid(ecx: u32, vendor: [u32; 4], hyperv_privileges: u32) -> Option<Virt
         .into_iter()
         .flat_map(u32::to_le_bytes)
         .collect::<Vec<_>>();
+    let root =
+        |max_leaf: u32| max_leaf >= 0x4000_0003 && hyperv_privileges() & CREATE_PARTITIONS != 0;
     let hypervisor = match signature.as_slice() {
-        b"Microsoft Hv" if hyperv_privileges & CREATE_PARTITIONS != 0 => return None,
+        b"Microsoft Hv" if root(vendor[0]) => return None,
         b"Microsoft Hv" => Some("Hyper-V"),
         b"KVMKVMKVM\0\0\0" | b"Linux KVM Hv" => Some("KVM"),
         b"VMwareVMware" => Some("VMware"),
@@ -251,23 +264,34 @@ mod tests {
     fn windows_guests_come_from_cpuid_and_exclude_the_hyper_v_root() {
         const PRESENT: u32 = 1 << 31;
         let named = |vm: Option<VirtualMachine>| vm.map(|v| v.title());
-        assert_eq!(from_cpuid(0, leaf(b"Microsoft Hv"), 0), None);
+        let unread = || -> u32 { panic!("the privilege leaf must not be read") };
+        assert_eq!(from_cpuid(0, leaf(b"Microsoft Hv"), unread), None);
         // Virtualization-based security: the physical machine's Windows is the root partition.
-        assert_eq!(from_cpuid(PRESENT, leaf(b"Microsoft Hv"), 0x2b_b9ff), None);
         assert_eq!(
-            named(from_cpuid(PRESENT, leaf(b"Microsoft Hv"), 0x3b_8030)).as_deref(),
+            from_cpuid(PRESENT, leaf(b"Microsoft Hv"), || 0x2b_b9ff),
+            None
+        );
+        assert_eq!(
+            named(from_cpuid(PRESENT, leaf(b"Microsoft Hv"), || 0x3b_8030)).as_deref(),
+            Some("Virtual machine · Hyper-V")
+        );
+        // A vendor leaf whose maximum is below 0x40000003 leaves the privilege leaf undefined.
+        let mut short = leaf(b"Microsoft Hv");
+        short[0] = 0x4000_0001;
+        assert_eq!(
+            named(from_cpuid(PRESENT, short, unread)).as_deref(),
             Some("Virtual machine · Hyper-V")
         );
         assert_eq!(
-            named(from_cpuid(PRESENT, leaf(b"KVMKVMKVM\0\0\0"), 0)).as_deref(),
+            named(from_cpuid(PRESENT, leaf(b"KVMKVMKVM\0\0\0"), unread)).as_deref(),
             Some("Virtual machine · KVM")
         );
         assert_eq!(
-            named(from_cpuid(PRESENT, leaf(b"VMwareVMware"), 1)).as_deref(),
+            named(from_cpuid(PRESENT, leaf(b"VMwareVMware"), unread)).as_deref(),
             Some("Virtual machine · VMware")
         );
         assert_eq!(
-            named(from_cpuid(PRESENT, leaf(b"\x01unknown\x1b[0m"), 0)).as_deref(),
+            named(from_cpuid(PRESENT, leaf(b"\x01unknown\x1b[0m"), unread)).as_deref(),
             Some("Virtual machine")
         );
     }

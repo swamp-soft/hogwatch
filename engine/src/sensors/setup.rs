@@ -176,9 +176,10 @@ pub fn notes(d: &Dashboard) -> impl Iterator<Item = &'static str> {
             .then_some("PSU power needs a metered supply. Device watts can overlap."),
         (d.count(Some(Group::Fan)) > 0)
             .then_some("Numbered fans follow the controller. Verify their physical headers."),
-        (cfg!(windows) && d.helper == HelperStatus::Offline).then_some(
-            "LibreHardwareMonitor and Open Hardware Monitor can also share readings via WMI.",
-        ),
+        (cfg!(windows) && d.helper == HelperStatus::Offline && d.virtual_machine.is_none())
+            .then_some(
+                "LibreHardwareMonitor and Open Hardware Monitor can also share readings via WMI.",
+            ),
     ]
     .into_iter()
     .flatten()

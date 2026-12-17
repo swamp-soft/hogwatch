@@ -663,7 +663,11 @@ impl Monitor {
         } else if let Some(state) = self.dashboard.thermal_state {
             state.label()
         } else if self.dashboard.channels.is_empty() {
-            "No sensors reported"
+            if self.dashboard.virtual_machine.is_some() {
+                "Virtual machine · no sensors exposed"
+            } else {
+                "No sensors reported"
+            }
         } else {
             "Live"
         }
@@ -833,6 +837,15 @@ mod tests {
         assert_eq!(d.guest_hint(), None, "no sample yet");
         d.update(guest(vec![]));
         assert_eq!(d.hint(), Some(GUEST_WITHOUT_SENSORS));
+        let monitor = Monitor {
+            dashboard: Dashboard {
+                samples: 1,
+                virtual_machine: Some(vm.clone()),
+                ..Dashboard::default()
+            },
+            ..Monitor::default()
+        };
+        assert_eq!(monitor.status(), "Virtual machine · no sensors exposed");
         let [title, help] = d.empty_guidance();
         assert_eq!(title, "Virtual machine · Amazon EC2 m8a.4xlarge");
         assert!(help.contains("passes through"));
