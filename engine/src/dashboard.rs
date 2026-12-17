@@ -134,14 +134,17 @@ fn missing_reason(g: Group, d: &Dashboard) -> &'static str {
 }
 
 #[cfg(target_os = "macos")]
-fn missing_reason(g: Group, d: &Dashboard) -> &'static str {
-    if g.is_power() {
-        "No power meter is exposed by the macOS provider."
-    } else if g == Group::Fan {
-        "Fan RPM is unavailable in the macOS provider."
-    } else {
-        d.hint()
-            .unwrap_or("macOS reports thermal pressure without component temperatures.")
+fn missing_reason(g: Group, _: &Dashboard) -> &'static str {
+    match g {
+        Group::Fan => "No fan speed from the SMC. Fanless Macs have none.",
+        Group::Power => "No total system power from the SMC.",
+        Group::CpuPower | Group::GpuPower | Group::Psu => {
+            "The Mac provider reads total system power only."
+        }
+        Group::Gpu if cfg!(target_arch = "aarch64") => {
+            "Apple silicon die sensors appear under CPU. No separate GPU sensor is exposed."
+        }
+        _ => "No matching temperature sensor on this Mac.",
     }
 }
 
