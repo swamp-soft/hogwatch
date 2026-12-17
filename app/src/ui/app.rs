@@ -16,8 +16,8 @@ use hogwatch_engine::dashboard::{Layout, Panel, Start, Tile};
 use hogwatch_engine::displays::{Inventory, Plan, Position};
 use hogwatch_engine::fmt;
 use hogwatch_engine::kill::{
-    KillPlan, KillReport, can_kill, cannot_kill_reason, group_killable_counts, kill_plan_alert,
-    kill_plan_group, kill_plan_proc, spawn_kill_worker,
+    KillPlan, KillReport, Pick, can_kill, cannot_kill_reason, group_killable_counts,
+    kill_plan_alert, kill_plan_group, kill_plan_many, kill_plan_proc, spawn_kill_worker,
 };
 use hogwatch_engine::model::{Frame, Group, HISTORY, Proc};
 use hogwatch_engine::sampler::{Command, agent_name};
@@ -62,7 +62,7 @@ fn reveal_message(switched_tab: bool, cleared_filter: bool) -> Option<&'static s
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Sel {
     Group(u64),
     Proc(u32, i64),
@@ -125,6 +125,12 @@ pub struct HogApp {
     expanded: HashSet<u64>,
     expanded_gen: u64,
     selected: Option<Sel>,
+    /// Rows picked with Ctrl+click, Shift+click or Ctrl+A. Empty means `selected` alone is selected.
+    multi: Vec<Sel>,
+    /// Where a Shift+click or Shift+arrow range starts.
+    anchor: Option<Sel>,
+    /// The multi-selection a combined End plan came from, so it can be re-planned with children.
+    kill_multi: Option<Vec<Sel>>,
     scroll_to: Option<Sel>,
     kill: Option<KillPlan>,
     toast: Option<(String, Instant, bool)>,
@@ -189,6 +195,9 @@ impl HogApp {
             expanded: HashSet::new(),
             expanded_gen: 0,
             selected: None,
+            multi: Vec::new(),
+            anchor: None,
+            kill_multi: None,
             scroll_to: None,
             kill: None,
             toast: None,
@@ -386,6 +395,65 @@ impl HogApp {
 
     fn set_toast(&mut self, msg: impl Into<String>, ok: bool) {
         self.toast = Some((msg.into(), Instant::now(), ok));
+    }
+
+    /// Apply a click to the table's selection: a plain click selects one row, Ctrl toggles a row in
+    /// the multi-selection, Shift selects the range from the anchor. A right-click keeps a
+    /// multi-selection its row belongs to, so the menu can act on all of it.
+    fn click_row(&mut self, f: &Frame, row: Row, mods: egui::Modifiers, secondary: bool) {
+        let Some(sel) = row_to_sel(f, row) else {
+            return;
+        };
+        if secondary {
+            if !self.multi.contains(&sel) {
+                self.multi.clear();
+                self.anchor = Some(sel);
+            }
+        } else if mods.shift {
+            let from = self.anchor.or(self.selected).unwrap_or(sel);
+            self.anchor = Some(from);
+            self.multi = range_sels(f, &self.rows, from, sel);
+        } else if mods.command {
+            if self.multi.is_empty()
+                && let Some(cur) = self.selected
+                && cur != sel
+            {
+                self.multi.push(cur);
+            }
+            match self.multi.iter().position(|&s| s == sel) {
+                Some(i) => {
+                    self.multi.remove(i);
+                }
+                None => self.multi.push(sel),
+            }
+            self.anchor = Some(sel);
+        } else {
+            self.multi.clear();
+            self.anchor = Some(sel);
+        }
+        self.selected = Some(sel);
+    }
+
+    /// Drop picks whose rows are gone: exited, filtered out, in another tab or in a closed group.
+    /// An End never reaches a row the user cannot see.
+    fn prune_multi(&mut self, f: &Frame) {
+        if self.multi.is_empty() {
+            return;
+        }
+        let visible: HashSet<Sel> = self.rows.iter().filter_map(|&r| row_to_sel(f, r)).collect();
+        self.multi.retain(|s| visible.contains(s));
+    }
+
+    /// One End confirmation for the whole multi-selection.
+    fn plan_selected(&mut self, f: &Frame, tree: bool) {
+        let sels = self.multi.clone();
+        let plan = kill_plan_many(f, &picks_of(f, &sels), tree);
+        if plan.targets.is_empty() {
+            self.set_toast("Nothing selected can be ended (protected or exited)", false);
+        } else {
+            self.kill = Some(plan);
+            self.kill_multi = Some(sels);
+        }
     }
 
     fn send_cmd(&self, c: Command) {
@@ -988,6 +1056,10 @@ impl HogApp {
         if esc {
             if self.kill.is_some() {
                 self.kill = None;
+            } else if egui::Popup::is_any_open(ctx) {
+                // Esc closes an open row menu and nothing else.
+            } else if !self.multi.is_empty() && !filter_focused {
+                self.multi.clear();
             } else if filter_focused || !self.filter.is_empty() {
                 if !self.filter.is_empty() {
                     self.filter.clear();
@@ -1012,6 +1084,13 @@ impl HogApp {
         if self.sensors.open {
             return;
         }
+        if !wants_kb
+            && self.kill.is_none()
+            && ctx.input(|i| i.modifiers.command && i.key_pressed(Key::A))
+        {
+            self.multi = self.rows.iter().filter_map(|&r| row_to_sel(f, r)).collect();
+            return;
+        }
         if (down || up) && !self.rows.is_empty() {
             let cur = self
                 .selected
@@ -1023,6 +1102,15 @@ impl HogApp {
                 (None, false) => self.rows.len() - 1,
             };
             if let Some(sel) = row_to_sel(f, self.rows[next]) {
+                // Shift+arrow extends a range from the anchor; a plain arrow selects one row.
+                if shift {
+                    let from = self.anchor.or(self.selected).unwrap_or(sel);
+                    self.anchor = Some(from);
+                    self.multi = range_sels(f, &self.rows, from, sel);
+                } else {
+                    self.multi.clear();
+                    self.anchor = Some(sel);
+                }
                 self.selected = Some(sel);
                 self.scroll_to = Some(sel);
             }
@@ -1059,7 +1147,9 @@ impl HogApp {
                     Row::Unattributed => {}
                 }
             }
-        } else if delete && let Some(sel) = self.selected {
+        } else if delete && self.multi.len() >= 2 {
+            self.plan_selected(f, shift);
+        } else if delete && let Some(sel) = self.multi.first().copied().or(self.selected) {
             match sel {
                 Sel::Proc(pid, ct) => {
                     if let Some(idx) = f
@@ -1851,6 +1941,7 @@ impl HogApp {
                 );
                 self.table_header(ui, &cols);
                 self.ensure_rows(f);
+                self.prune_multi(f);
                 if let Some(sel) = self.reveal.take()
                     && !self.rows.iter().any(|&r| is_sel(f, r, sel))
                 {
@@ -1894,7 +1985,11 @@ impl HogApp {
 
                 let total_h: f32 = self.rows.iter().map(row_h).sum();
                 let mut scroll_target: Option<Rect> = None;
-                let mut clicked: Option<Row> = None;
+                let mut clicked: Option<(Row, bool)> = None;
+                let mut menu_multi: Option<bool> = None;
+                let mods = ui.input(|i| i.modifiers);
+                let extending = mods.command || mods.shift;
+                let multi_n = self.multi.len();
                 let mut menu_kill: Option<KillPlan> = None;
                 let mut menu_toggle: Option<u64> = None;
                 let mut menu_toast: Option<(String, bool)> = None;
@@ -1922,7 +2017,12 @@ impl HogApp {
                                     Id::new(("row", row_id(f, row))),
                                     Sense::click(),
                                 );
-                                let selected = self.selected.is_some_and(|s| is_sel(f, row, s));
+                                let in_multi = self.multi.iter().any(|&s| is_sel(f, row, s));
+                                let selected = if self.multi.is_empty() {
+                                    self.selected.is_some_and(|s| is_sel(f, row, s))
+                                } else {
+                                    in_multi
+                                };
                                 paint_row(
                                     ui,
                                     rect,
@@ -1938,10 +2038,13 @@ impl HogApp {
                                 // A click selects. A group opens or closes from its chevron, a
                                 // double-click, Enter or the arrow keys. A right-click selects
                                 // the row its menu acts on.
+                                // Ctrl+click and Shift+click build a multi-selection.
                                 if resp.clicked() || resp.secondary_clicked() {
-                                    clicked = Some(row);
+                                    clicked = Some((row, resp.secondary_clicked()));
                                 }
-                                if let Row::Group(g) = row {
+                                if let Row::Group(g) = row
+                                    && !extending
+                                {
                                     let on_chevron =
                                         resp.interact_pointer_pos().is_some_and(|pos| {
                                             pos.x <= rect.left() + GROUP_CHEVRON_RIGHT
@@ -1949,6 +2052,15 @@ impl HogApp {
                                     if resp.double_clicked() != (resp.clicked() && on_chevron) {
                                         menu_toggle = Some(f.groups[g].key);
                                     }
+                                }
+                                // A right-click inside a multi-selection acts on all of it.
+                                if in_multi && multi_n >= 2 {
+                                    resp.context_menu(|ui| {
+                                        any_menu_open = true;
+                                        menu_multi = multi_menu(ui, multi_n);
+                                    });
+                                    y += h;
+                                    continue;
                                 }
                                 // Only trigger row tooltips when pointer is over the name/badge area to keep metric columns unobstructed.
                                 let pointer_on_name = resp
@@ -2022,15 +2134,11 @@ impl HogApp {
                 if let Some(plan) = menu_kill {
                     self.kill = Some(plan);
                 }
-                if let Some(row) = clicked {
-                    match row {
-                        Row::Group(g) => self.selected = Some(Sel::Group(f.groups[g].key)),
-                        Row::Proc { idx, .. } => {
-                            self.selected =
-                                Some(Sel::Proc(f.procs[idx].pid, f.procs[idx].create_time))
-                        }
-                        Row::Unattributed => {}
-                    }
+                if let Some(tree) = menu_multi {
+                    self.plan_selected(f, tree);
+                }
+                if let Some((row, secondary)) = clicked {
+                    self.click_row(f, row, mods, secondary);
                 }
             });
     }
@@ -2138,6 +2246,17 @@ impl HogApp {
                 }
                 if std::mem::take(&mut self.focus_filter) {
                     te.request_focus();
+                }
+                if self.multi.len() >= 2 {
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "{} selected · Del ends · Esc clears",
+                            self.multi.len()
+                        ))
+                        .color(theme::text2())
+                        .size(11.5),
+                    );
                 }
             });
         });
@@ -2486,6 +2605,9 @@ impl HogApp {
         let mut close = false;
         let mut confirm = false;
         let mut switch_to_tree: Option<(u32, i64)> = None;
+        let mut switch_multi = false;
+        // A combined plan can be re-planned with children; a single one through its anchor.
+        let can_widen = plan.orphan_children > 0 && (plan.single_anchor.is_some() || plan.grouped);
 
         let resp = egui::Modal::new(Id::new("kill-modal"))
             .backdrop_color(Color32::from_black_alpha(150))
@@ -2512,9 +2634,7 @@ impl HogApp {
                     ui.add_space(4.0);
                     ui.label(RichText::new(format!("Includes processes from other groups: {}", foreign.join(", "))).color(theme::warn()));
                 }
-                if plan.orphan_children > 0
-                    && let Some(anchor) = plan.single_anchor
-                {
+                if can_widen {
                     ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
                         ui.label(
@@ -2525,20 +2645,50 @@ impl HogApp {
                             ))
                             .color(theme::warn()),
                         );
-                        if ui.small_button(format!("Include children ({})", plan.orphan_children + 1)).clicked() {
-                            switch_to_tree = Some(anchor);
+                        let label = match plan.single_anchor {
+                            Some(_) => format!("Include children ({})", plan.orphan_children + 1),
+                            None => format!("Include children (+{})", plan.orphan_children),
+                        };
+                        if ui.small_button(label).clicked() {
+                            switch_to_tree = plan.single_anchor;
+                            switch_multi = plan.grouped;
                         }
                     });
                 }
                 ui.add_space(6.0);
-                ScrollArea::vertical().max_height(220.0).auto_shrink([false, true]).show(ui, |ui| {
-                    for t in plan.targets.iter().rev() {
-                        let line = match &t.other_group {
-                            Some(g) => format!("{}  ·  {}   [{g}]", t.label, t.pid),
-                            None => format!("{}  ·  {}", t.label, t.pid),
-                        };
-                        let color = if t.other_group.is_some() { theme::warn() } else { theme::text2() };
-                        ui.label(RichText::new(line).font(theme::mono(12.0)).color(color));
+                let line = |ui: &mut Ui, t: &hogwatch_engine::kill::KillTarget| {
+                    let line = match &t.other_group {
+                        Some(g) if !plan.grouped => format!("{}  ·  {}   [{g}]", t.label, t.pid),
+                        _ => format!("{}  ·  {}", t.label, t.pid),
+                    };
+                    let color = if t.other_group.is_some() { theme::warn() } else { theme::text2() };
+                    ui.label(RichText::new(line).font(theme::mono(12.0)).color(color));
+                };
+                ScrollArea::vertical().max_height(260.0).auto_shrink([false, true]).show(ui, |ui| {
+                    if plan.grouped {
+                        // Every PID under its group, groups in the order the list first meets them.
+                        let mut order: Vec<&str> = Vec::new();
+                        for t in plan.targets.iter().rev() {
+                            if !order.contains(&t.group.as_str()) {
+                                order.push(&t.group);
+                            }
+                        }
+                        for g in order {
+                            let foreign = plan.targets.iter().any(|t| t.group == g && t.other_group.is_some());
+                            let head = if foreign { format!("{g}  (not selected)") } else { g.to_string() };
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(head).font(theme::semibold(12.5)).color(if foreign { theme::warn() } else { theme::text() }));
+                            for t in plan.targets.iter().rev().filter(|t| t.group == g) {
+                                ui.horizontal(|ui| {
+                                    ui.add_space(12.0);
+                                    line(ui, t);
+                                });
+                            }
+                        }
+                    } else {
+                        for t in plan.targets.iter().rev() {
+                            line(ui, t);
+                        }
                     }
                 });
                 if plan.skipped > 0 {
@@ -2564,14 +2714,15 @@ impl HogApp {
                 if key_no {
                     close = true;
                 }
-                if key_tree && plan.orphan_children > 0 && let Some(anchor) = plan.single_anchor {
-                    switch_to_tree = Some(anchor);
+                if key_tree && can_widen {
+                    switch_to_tree = plan.single_anchor;
+                    switch_multi = plan.grouped;
                 }
                 ui.horizontal(|ui| {
                     if ui.button("Cancel").on_hover_text("N or Esc").clicked() {
                         close = true;
                     }
-                    let hint = if plan.orphan_children > 0 && plan.single_anchor.is_some() {
+                    let hint = if can_widen {
                         "Y ends · T includes children · N cancels"
                     } else {
                         "Y ends · N cancels"
@@ -2589,7 +2740,14 @@ impl HogApp {
         if resp.should_close() {
             close = true;
         }
-        if let Some((pid, ct)) = switch_to_tree {
+        if switch_multi {
+            if let Some(sels) = self.kill_multi.clone() {
+                let plan = kill_plan_many(f, &picks_of(f, &sels), true);
+                if !plan.targets.is_empty() {
+                    self.kill = Some(plan);
+                }
+            }
+        } else if let Some((pid, ct)) = switch_to_tree {
             if let Some(idx) = f
                 .procs
                 .iter()
@@ -2600,8 +2758,13 @@ impl HogApp {
         } else if close {
             // Cancel wins when it arrives in the same frame as a confirmation.
             self.kill = None;
+            self.kill_multi = None;
         } else if confirm {
             let plan = self.kill.take().expect("plan");
+            if plan.grouped {
+                self.multi.clear();
+            }
+            self.kill_multi = None;
             // Advance selection to the next surviving row instead of closing the inspector.
             if !self.room.open
                 && let Some(cur_sel) = self.selected
@@ -2735,6 +2898,32 @@ fn is_sel(f: &Frame, r: Row, s: Sel) -> bool {
         }
         _ => false,
     }
+}
+
+/// The rows from `a` to `b` inclusive, in table order; just `b` when `a` is not in the table.
+fn range_sels(f: &Frame, rows: &[Row], a: Sel, b: Sel) -> Vec<Sel> {
+    let at = |s: Sel| rows.iter().position(|&r| is_sel(f, r, s));
+    match (at(a), at(b)) {
+        (Some(i), Some(j)) => rows[i.min(j)..=i.max(j)]
+            .iter()
+            .filter_map(|&r| row_to_sel(f, r))
+            .collect(),
+        _ => vec![b],
+    }
+}
+
+/// Resolve selected rows against the current frame; rows that have gone are dropped.
+fn picks_of(f: &Frame, sels: &[Sel]) -> Vec<Pick> {
+    sels.iter()
+        .filter_map(|&s| match s {
+            Sel::Group(k) => f.groups.iter().position(|g| g.key == k).map(Pick::Group),
+            Sel::Proc(pid, ct) => f
+                .procs
+                .iter()
+                .position(|p| p.pid == pid && p.create_time == ct)
+                .map(Pick::Proc),
+        })
+        .collect()
 }
 
 fn row_to_sel(f: &Frame, r: Row) -> Option<Sel> {
@@ -3324,6 +3513,28 @@ enum GroupMenuRes {
     Toast(String, bool),
 }
 
+/// The menu for a row inside a multi-selection. `Some(tree)` asks for one combined End plan.
+fn multi_menu(ui: &mut Ui, n: usize) -> Option<bool> {
+    let mut res = None;
+    ui.label(RichText::new(format!("{n} rows selected")).color(theme::text3()));
+    ui.separator();
+    if ui
+        .add(egui::Button::new("End selected…").shortcut_text("Del"))
+        .clicked()
+    {
+        res = Some(false);
+        ui.close();
+    }
+    if ui
+        .add(egui::Button::new("End selected and their children…").shortcut_text("Shift+Del"))
+        .clicked()
+    {
+        res = Some(true);
+        ui.close();
+    }
+    res
+}
+
 fn group_menu(ui: &mut Ui, f: &Frame, gi: usize, open: bool) -> Option<GroupMenuRes> {
     let g = &f.groups[gi];
     let mut res = None;
@@ -3832,6 +4043,7 @@ mod interaction_tests {
         host: eframe::Frame,
         f: Arc<Frame>,
         time: f64,
+        mods: Modifiers,
     }
 
     impl Rig {
@@ -3860,6 +4072,7 @@ mod interaction_tests {
                 host: eframe::Frame::_new_kittest(),
                 f,
                 time: 0.0,
+                mods: Modifiers::NONE,
             };
             for _ in 0..3 {
                 rig.step(vec![]);
@@ -3872,6 +4085,7 @@ mod interaction_tests {
             let mut raw = RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1360., 850.))),
                 time: Some(self.time),
+                modifiers: self.mods,
                 events,
                 ..Default::default()
             };
@@ -3894,7 +4108,7 @@ mod interaction_tests {
                     pos,
                     button,
                     pressed,
-                    modifiers: Modifiers::NONE,
+                    modifiers: self.mods,
                 }]);
             }
         }
@@ -3911,6 +4125,7 @@ mod interaction_tests {
         }
 
         fn key(&mut self, key: Key, modifiers: Modifiers) {
+            self.mods = modifiers;
             for pressed in [true, false] {
                 self.step(vec![Event::Key {
                     key,
@@ -3920,6 +4135,35 @@ mod interaction_tests {
                     modifiers,
                 }]);
             }
+            self.mods = Modifiers::NONE;
+        }
+
+        /// Click a row's name with the given modifiers held.
+        fn click_sel(&mut self, sel: Sel, mods: Modifiers) {
+            let row = *self
+                .app
+                .rows
+                .iter()
+                .find(|&&r| is_sel(&self.f, r, sel))
+                .expect("row in table");
+            let r = self.row_rect(row);
+            self.mods = mods;
+            self.click(pos2(r.left() + 200.0, r.center().y));
+            self.mods = Modifiers::NONE;
+        }
+
+        fn proc_sel(&self, i: usize) -> Sel {
+            Sel::Proc(self.f.procs[i].pid, self.f.procs[i].create_time)
+        }
+
+        fn plan_pids(&self) -> Vec<u32> {
+            let mut v: Vec<u32> = self
+                .app
+                .kill
+                .as_ref()
+                .map_or(vec![], |p| p.targets.iter().map(|t| t.pid).collect());
+            v.sort_unstable();
+            v
         }
 
         fn open(&self, gi: usize) -> bool {
@@ -4064,5 +4308,86 @@ mod interaction_tests {
         );
         rig.key(Key::Escape, Modifiers::NONE);
         assert!(rig.app.kill.is_none());
+    }
+
+    #[test]
+    fn ctrl_shift_and_ctrl_a_build_one_combined_end() {
+        let mut rig = Rig::new();
+        rig.app.expanded.extend([0xa1, 0xb2]);
+        rig.app.expanded_gen += 1;
+        rig.step(vec![]);
+        rig.step(vec![]);
+        let (p0, p1, p2) = (rig.proc_sel(0), rig.proc_sel(1), rig.proc_sel(2));
+        let pid = |i: usize| rig.f.procs[i].pid;
+        let (pid0, pid1, pid2, pid3) = (pid(0), pid(1), pid(2), pid(3));
+
+        rig.click_sel(p0, Modifiers::NONE);
+        assert!(rig.app.multi.is_empty());
+        rig.click_sel(p2, Modifiers::COMMAND);
+        assert_eq!(rig.app.multi, vec![p0, p2]);
+        assert_eq!(
+            rig.app.selected,
+            Some(p2),
+            "the details follow the last click"
+        );
+        rig.key(Key::Delete, Modifiers::NONE);
+        if cfg!(windows) {
+            let plan = rig.app.kill.as_ref().expect("one combined plan");
+            assert!(plan.grouped);
+            assert_eq!(plan.title, "End 2 processes in 2 groups?");
+            assert_eq!(rig.plan_pids(), vec![pid0, pid2]);
+        }
+        rig.key(Key::N, Modifiers::NONE);
+        assert!(rig.app.kill.is_none());
+        assert_eq!(rig.app.multi.len(), 2, "cancelling keeps the selection");
+
+        // Ctrl+click again removes a row; a plain click starts over.
+        rig.click_sel(p2, Modifiers::COMMAND);
+        assert_eq!(rig.app.multi, vec![p0]);
+        rig.click_sel(Sel::Group(0xa1), Modifiers::NONE);
+        assert!(rig.app.multi.is_empty());
+        rig.click_sel(p1, Modifiers::SHIFT);
+        assert_eq!(rig.app.multi, vec![Sel::Group(0xa1), p0, p1]);
+        rig.key(Key::Delete, Modifiers::NONE);
+        if cfg!(windows) {
+            let plan = rig.app.kill.as_ref().expect("plan");
+            assert_eq!(plan.title, "End 2 processes in Group 0?");
+            assert_eq!(rig.plan_pids(), vec![pid0, pid1]);
+        }
+        rig.key(Key::Escape, Modifiers::NONE);
+        assert!(rig.app.kill.is_none());
+
+        rig.key(Key::A, Modifiers::COMMAND);
+        assert_eq!(rig.app.multi.len(), rig.app.rows.len());
+        assert_eq!(rig.app.rows.len(), 6);
+        // A right-click inside the selection keeps all of it for the menu.
+        let r = rig.row_rect(Row::Group(1));
+        rig.press(
+            pos2(r.left() + 200.0, r.center().y),
+            PointerButton::Secondary,
+        );
+        assert_eq!(rig.app.multi.len(), 6);
+        assert!(rig.app.menu_open_last_frame, "the selection menu is open");
+        rig.key(Key::Escape, Modifiers::NONE);
+        assert_eq!(rig.app.multi.len(), 6, "Esc only closes the menu");
+        rig.key(Key::Delete, Modifiers::SHIFT);
+        if cfg!(windows) {
+            let plan = rig.app.kill.as_ref().expect("plan");
+            assert_eq!(plan.title, "End 4 processes in 2 groups?");
+            assert_eq!(rig.plan_pids(), vec![pid0, pid1, pid2, pid3]);
+        }
+        rig.key(Key::Escape, Modifiers::NONE);
+        assert!(rig.app.kill.is_none());
+        assert_eq!(rig.app.multi.len(), 6);
+        rig.key(Key::Escape, Modifiers::NONE);
+        assert!(rig.app.multi.is_empty(), "Esc clears the selection");
+
+        // Shift+arrow extends from the anchor; a plain arrow selects one row again.
+        rig.click_sel(p0, Modifiers::NONE);
+        rig.key(Key::ArrowDown, Modifiers::SHIFT);
+        rig.key(Key::ArrowDown, Modifiers::SHIFT);
+        assert_eq!(rig.app.multi.len(), 3);
+        rig.key(Key::ArrowDown, Modifiers::NONE);
+        assert!(rig.app.multi.is_empty());
     }
 }

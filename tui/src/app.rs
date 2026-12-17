@@ -24,8 +24,8 @@ use hogwatch_core::{OwnerKind, Severity};
 use hogwatch_engine::dashboard::{Layout, Start, Tile};
 use hogwatch_engine::fmt;
 use hogwatch_engine::kill::{
-    KillPlan, KillReport, can_kill, cannot_kill_reason, group_killable_counts, kill_plan_alert,
-    kill_plan_group, kill_plan_proc, spawn_kill_worker,
+    KillPlan, KillReport, Pick, can_kill, cannot_kill_reason, group_killable_counts,
+    kill_plan_alert, kill_plan_group, kill_plan_many, kill_plan_proc, spawn_kill_worker,
 };
 use hogwatch_engine::model::{Frame, Group, HISTORY, Proc};
 use hogwatch_engine::sampler::{Command, agent_name};
@@ -56,7 +56,7 @@ const TABS: [(Tab, &str, char); 7] = [
     ),
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Sel {
     Group(u64),
     Proc(u32, i64),
@@ -131,6 +131,10 @@ pub struct TuiApp {
     expanded: HashSet<u64>,
     expanded_gen: u64,
     selected: Option<Sel>,
+    /// Rows marked with Insert; Del or x ends all of them in one confirmation.
+    marks: Vec<Sel>,
+    /// The marks a combined End plan came from, so T can re-plan it with children.
+    kill_marks: Option<Vec<Sel>>,
     scroll: usize,
     table_visible: usize,
     alerts_collapsed: bool,
@@ -199,6 +203,8 @@ impl TuiApp {
             expanded: HashSet::new(),
             expanded_gen: 0,
             selected: None,
+            marks: Vec::new(),
+            kill_marks: None,
             scroll: 0,
             table_visible: 10,
             alerts_collapsed: false,
@@ -363,6 +369,7 @@ impl TuiApp {
             match key {
                 Key::Esc | Key::Char('n') | Key::Char('N') => {
                     self.kill = None;
+                    self.kill_marks = None;
                     self.kill_scroll = 0;
                 }
                 Key::Up | Key::Char('k') => self.kill_scroll = self.kill_scroll.saturating_sub(1),
@@ -370,7 +377,7 @@ impl TuiApp {
                     let max = self
                         .kill
                         .as_ref()
-                        .map_or(0, |p| p.targets.len().saturating_sub(1));
+                        .map_or(0, |p| kill_lines(p).len().saturating_sub(1));
                     self.kill_scroll = (self.kill_scroll + 1).min(max);
                 }
                 Key::PageUp => self.kill_scroll = self.kill_scroll.saturating_sub(8),
@@ -378,8 +385,19 @@ impl TuiApp {
                     let max = self
                         .kill
                         .as_ref()
-                        .map_or(0, |p| p.targets.len().saturating_sub(1));
+                        .map_or(0, |p| kill_lines(p).len().saturating_sub(1));
                     self.kill_scroll = (self.kill_scroll + 8).min(max);
+                }
+                Key::Char('t') | Key::Char('T')
+                    if self.kill.as_ref().is_some_and(|p| p.grouped) =>
+                {
+                    if let (Some(marks), Some(f)) = (self.kill_marks.clone(), self.frame.clone()) {
+                        let plan = kill_plan_many(&f, &picks_of(&f, &marks), true);
+                        if !plan.targets.is_empty() {
+                            self.kill = Some(plan);
+                            self.kill_scroll = 0;
+                        }
+                    }
                 }
                 Key::Char('t') | Key::Char('T') => {
                     if let (Some(plan), Some(f)) = (&self.kill, &self.frame)
@@ -519,7 +537,9 @@ impl TuiApp {
             Key::Char('/') => self.filter_focus = true,
             Key::Char('f') if mods.ctrl => self.filter_focus = true,
             Key::Esc => {
-                if !self.filter.is_empty() {
+                if !self.marks.is_empty() {
+                    self.marks.clear();
+                } else if !self.filter.is_empty() {
                     self.filter.clear();
                     self.filter_gen += 1;
                 } else if self.detail_open {
@@ -573,6 +593,9 @@ impl TuiApp {
             Key::Left | Key::Char('h') => self.collapse_or_parent(),
             Key::Char('y') => self.copy_selected(),
             Key::Char('o') => self.open_selected_location(),
+            Key::Insert => self.toggle_mark(),
+            Key::Delete | Key::Char('x') if !self.marks.is_empty() => self.plan_marked(mods.shift),
+            Key::Char('X') if !self.marks.is_empty() => self.plan_marked(true),
             Key::Delete | Key::Char('x') => self.trigger_kill(mods.shift, false),
             Key::Char('X') => self.trigger_kill(true, false),
             Key::Char('K') => self.trigger_group_kill(false),
@@ -1016,6 +1039,35 @@ impl TuiApp {
         }
     }
 
+    /// Insert: mark or unmark the selected row and move down, as in file managers.
+    fn toggle_mark(&mut self) {
+        let Some(sel) = self.selected else {
+            self.step_selection(1);
+            return;
+        };
+        match self.marks.iter().position(|&s| s == sel) {
+            Some(i) => {
+                self.marks.remove(i);
+            }
+            None => self.marks.push(sel),
+        }
+        self.step_selection(1);
+    }
+
+    /// One End confirmation for every marked row.
+    fn plan_marked(&mut self, tree: bool) {
+        let Some(f) = self.frame.clone() else { return };
+        let marks = self.marks.clone();
+        let plan = kill_plan_many(&f, &picks_of(&f, &marks), tree);
+        if plan.targets.is_empty() {
+            self.set_toast("Nothing marked can be ended (protected or exited)", false);
+        } else {
+            self.kill = Some(plan);
+            self.kill_marks = Some(marks);
+            self.kill_scroll = 0;
+        }
+    }
+
     fn trigger_group_kill(&mut self, flagged_only: bool) {
         let Some(f) = &self.frame else { return };
         let gi = match self.selected {
@@ -1040,6 +1092,10 @@ impl TuiApp {
     fn confirm_kill(&mut self) {
         let Some(plan) = self.kill.take() else { return };
         self.kill_scroll = 0;
+        self.kill_marks = None;
+        if plan.grouped {
+            self.marks.clear();
+        }
         if plan.targets.is_empty() {
             return;
         }
@@ -1249,6 +1305,12 @@ impl TuiApp {
             {
                 self.rows.push(Row::Unattributed);
             }
+        }
+        // Marks on rows that are gone (exited, filtered out, another tab, a closed group) drop
+        // out, so an End never reaches a row the user cannot see.
+        if !self.marks.is_empty() {
+            let visible: HashSet<Sel> = self.rows.iter().filter_map(|&r| row_sel(f, r)).collect();
+            self.marks.retain(|s| visible.contains(s));
         }
     }
 
@@ -2331,7 +2393,8 @@ impl TuiApp {
             let Some(&row) = self.rows.get(ri) else { break };
             let ry = body_y + vy;
             let selected = self.selected.is_some_and(|s| is_row_selected(f, row, s));
-            let bg = if selected {
+            let marked = self.marks.iter().any(|&s| is_row_selected(f, row, s));
+            let bg = if selected || marked {
                 self.theme.row_sel
             } else if matches!(row, Row::Group(_)) {
                 self.theme.card
@@ -2358,7 +2421,11 @@ impl TuiApp {
                         |a| self.theme.agent_color(a),
                     );
                     let open = self.expanded.contains(&g.key);
-                    c.set(r.x, ry, '▌', Style::new(kc, bg));
+                    if marked {
+                        c.set(r.x, ry, MARK, Style::new(self.theme.warn, bg));
+                    } else {
+                        c.set(r.x, ry, '▌', Style::new(kc, bg));
+                    }
                     c.set(
                         r.x + 1,
                         ry,
@@ -2483,7 +2550,9 @@ impl TuiApp {
                     last_sibling,
                 } => {
                     let p = &f.procs[idx];
-                    if selected {
+                    if marked {
+                        c.set(r.x, ry, MARK, Style::new(self.theme.warn, bg));
+                    } else if selected {
                         c.set(r.x, ry, '▌', Style::new(self.theme.cpu, bg));
                     }
                     let indent = 3 + depth as u16 * 2;
@@ -2953,7 +3022,13 @@ impl TuiApp {
 
     fn draw_footer(&self, c: &mut Canvas, r: Rect) {
         c.fill_rect(r, ' ', Style::new(self.theme.text3, self.theme.panel));
-        let keys = if r.w < 56 {
+        let marked = format!(
+            " {} marked  ·  Del/x End marked  ·  X with children  ·  Ins mark  ·  Esc clear",
+            self.marks.len()
+        );
+        let keys = if !self.marks.is_empty() {
+            marked.as_str()
+        } else if r.w < 56 {
             " F5 Agents  F6 Specs  F7 Room  ?  q Quit"
         } else if r.w < 76 {
             " F4 Setup  F5 Agents  F6 Specs  F7 Room  ? Help  q Quit"
@@ -3039,27 +3114,24 @@ impl TuiApp {
 
         let footer_rows = 2 + u16::from(plan.skipped > 0);
         let list_h = inner.bottom().saturating_sub(y + footer_rows) as usize;
-        let ordered: Vec<&_> = plan.targets.iter().rev().collect();
+        let ordered = kill_lines(plan);
         let scroll = self
             .kill_scroll
             .min(ordered.len().saturating_sub(list_h.max(1)));
-        for (i, t) in ordered.iter().skip(scroll).take(list_h).enumerate() {
+        for (i, (line, warn, head)) in ordered.iter().skip(scroll).take(list_h).enumerate() {
             let ly = y + i as u16;
-            let line = match &t.other_group {
-                Some(g) => format!("• {} · PID {}  [{g}]", t.label, t.pid),
-                None => format!("• {} · PID {}", t.label, t.pid),
-            };
-            let col = if t.other_group.is_some() {
+            let col = if *warn {
                 self.theme.warn
             } else {
                 self.theme.text
             };
+            let style = Style::new(col, self.theme.card);
             c.text_elided(
                 inner.x + 1,
                 ly,
                 inner.w.saturating_sub(2),
-                &line,
-                Style::new(col, self.theme.card),
+                line,
+                if *head { style.bold() } else { style },
             );
         }
         if ordered.len() > list_h {
@@ -3089,7 +3161,9 @@ impl TuiApp {
                 Style::new(self.theme.text3, self.theme.card),
             );
         }
-        let btns = if plan.orphan_children > 0 {
+        let btns = if plan.orphan_children > 0 && plan.grouped {
+            "[Y] End now    [T] Include children    [N / Esc] Cancel"
+        } else if plan.orphan_children > 0 {
             "[Y] End now    [T] Switch to tree    [N / Esc] Cancel"
         } else {
             "[Y] End now    [N / Esc] Cancel"
@@ -3161,7 +3235,10 @@ impl TuiApp {
                 "x / Del  ·  X / Shift+Del",
                 "End process  ·  End process tree (confirmed)",
             ),
-            ("K  ·  F", "End all in group  ·  End flagged in group"),
+            (
+                "K  ·  F  ·  Insert",
+                "End group · End flagged · Mark row (x ends marked)",
+            ),
             ("y  ·  o", "Copy command line  ·  Open file location"),
             (
                 "Esc  ·  q / Ctrl+C",
@@ -3243,6 +3320,73 @@ fn is_row_selected(f: &Frame, row: Row, sel: Sel) -> bool {
         }
         _ => false,
     }
+}
+
+/// The marker drawn in the first column of a row marked with Insert.
+const MARK: char = '■';
+
+fn row_sel(f: &Frame, r: Row) -> Option<Sel> {
+    match r {
+        Row::Group(g) => Some(Sel::Group(f.groups[g].key)),
+        Row::Proc { idx, .. } => Some(Sel::Proc(f.procs[idx].pid, f.procs[idx].create_time)),
+        Row::Unattributed => None,
+    }
+}
+
+/// Resolve marked rows against the current frame; rows that have gone are dropped.
+fn picks_of(f: &Frame, sels: &[Sel]) -> Vec<Pick> {
+    sels.iter()
+        .filter_map(|&s| match s {
+            Sel::Group(k) => f.groups.iter().position(|g| g.key == k).map(Pick::Group),
+            Sel::Proc(pid, ct) => f
+                .procs
+                .iter()
+                .position(|p| p.pid == pid && p.create_time == ct)
+                .map(Pick::Proc),
+        })
+        .collect()
+}
+
+/// The confirmation's list lines: `(text, called out, group heading)`. A combined plan lists every
+/// PID under its group; others list targets with any foreign group in brackets.
+fn kill_lines(plan: &KillPlan) -> Vec<(String, bool, bool)> {
+    let mut out = Vec::new();
+    if plan.grouped {
+        let mut order: Vec<&str> = Vec::new();
+        for t in plan.targets.iter().rev() {
+            if !order.contains(&t.group.as_str()) {
+                order.push(&t.group);
+            }
+        }
+        for g in order {
+            let foreign = plan
+                .targets
+                .iter()
+                .any(|t| t.group == g && t.other_group.is_some());
+            let head = if foreign {
+                format!("{g}  (not marked)")
+            } else {
+                g.to_string()
+            };
+            out.push((head, foreign, true));
+            for t in plan.targets.iter().rev().filter(|t| t.group == g) {
+                out.push((
+                    format!("  • {} · PID {}", t.label, t.pid),
+                    t.other_group.is_some(),
+                    false,
+                ));
+            }
+        }
+    } else {
+        for t in plan.targets.iter().rev() {
+            let line = match &t.other_group {
+                Some(g) => format!("• {} · PID {}  [{g}]", t.label, t.pid),
+                None => format!("• {} · PID {}", t.label, t.pid),
+            };
+            out.push((line, t.other_group.is_some(), false));
+        }
+    }
+    out
 }
 
 /// What an alert jump says when it had to widen the view to show the alert's row.
@@ -3419,5 +3563,125 @@ mod click_tests {
             .expect("a category tab on screen");
         click(&mut app, other.x, other.y, MouseKind::RightClick);
         assert_eq!(app.tab, tab, "a right-click on a tab does nothing");
+    }
+
+    // Odd PIDs never exist on Windows; no test here confirms an End either way.
+    fn proc_(pid: u32, group: usize) -> Proc {
+        Proc {
+            pid,
+            ppid: 0,
+            create_time: 7,
+            group,
+            tree_parent: None,
+            image: "tool".into(),
+            label: format!("tool-{pid}").into(),
+            exe: None,
+            cmdline: None,
+            role: hogwatch_core::Role::Plain,
+            tool: hogwatch_core::ToolKind::Build,
+            cpu: 1.0,
+            cpu_avg_10m: 1.0,
+            mem: 1 << 20,
+            commit: 0,
+            working_set: 0,
+            gpu: None,
+            gpu_engine: Default::default(),
+            vram: None,
+            vram_raw: 0,
+            age_secs: 1,
+            threads: 1,
+            handles: 1,
+            handle_delta_10m: 0,
+            thread_delta_10m: 0,
+            io_available: false,
+            handles_available: false,
+            io_read: 0,
+            io_write: 0,
+            orphaned: false,
+            hung_secs: 0,
+            flags: vec![],
+            worst: None,
+        }
+    }
+
+    #[test]
+    fn insert_marks_rows_for_one_combined_end_and_esc_clears_them() {
+        let (tx, _) = mpsc::channel();
+        let mut app = TuiApp::new(
+            Arc::new(Mutex::new(None)),
+            tx,
+            &Settings::default(),
+            ThemeRegistry::load(),
+        );
+        app.layout = Layout::default();
+        app.hide_room();
+        app.sensors.open = false;
+        let mut g1 = group(1);
+        g1.members = vec![0, 1];
+        let mut g2 = group(2);
+        g2.members = vec![2, 3];
+        app.load_qa_frame(Arc::new(Frame {
+            logical_cpus: 4,
+            groups: vec![g1, g2],
+            procs: vec![
+                proc_(900_001, 0),
+                proc_(900_003, 0),
+                proc_(900_005, 1),
+                proc_(900_007, 1),
+            ],
+            ..Frame::default()
+        }));
+        app.expanded.extend([1, 2]);
+        app.expanded_gen += 1;
+        let press = |app: &mut TuiApp, key, shift| {
+            app.handle_event(Event::Key(key, Modifiers { ctrl: false, shift }));
+            let mut c = Canvas::new(140, 40);
+            app.render(&mut c);
+            c.to_plain_text()
+        };
+        press(&mut app, Key::Home, false);
+        assert_eq!(app.rows.len(), 6);
+        // Mark the first process of each group: rows 1 and 4.
+        press(&mut app, Key::Down, false);
+        press(&mut app, Key::Insert, false);
+        press(&mut app, Key::Down, false);
+        press(&mut app, Key::Down, false);
+        let screen = press(&mut app, Key::Insert, false);
+        assert_eq!(app.marks.len(), 2);
+        assert!(
+            screen.contains(MARK) && screen.contains("2 marked"),
+            "{screen}"
+        );
+        assert_eq!(app.selected_row_index(app.frame.as_ref().unwrap()), Some(5));
+
+        press(&mut app, Key::Delete, false);
+        if cfg!(windows) {
+            let plan = app.kill.as_ref().expect("one combined plan");
+            assert!(plan.grouped);
+            assert_eq!(plan.title, "End 2 processes in 2 groups?");
+            let mut pids: Vec<u32> = plan.targets.iter().map(|t| t.pid).collect();
+            pids.sort_unstable();
+            assert_eq!(pids, vec![900_001, 900_005]);
+            let screen = press(&mut app, Key::End, false);
+            assert!(
+                screen.contains("Group 1") && screen.contains("PID 900005"),
+                "{screen}"
+            );
+            press(&mut app, Key::Char('n'), false);
+        }
+        assert!(app.kill.is_none());
+        assert_eq!(app.marks.len(), 2, "cancelling keeps the marks");
+
+        // Insert on a marked row unmarks it; Esc clears the rest before anything else.
+        press(&mut app, Key::Home, false);
+        press(&mut app, Key::Down, false);
+        press(&mut app, Key::Insert, false);
+        assert_eq!(app.marks.len(), 1);
+        press(&mut app, Key::Esc, false);
+        assert!(app.marks.is_empty());
+        assert!(
+            app.selected.is_some(),
+            "Esc cleared the marks, not the selection"
+        );
     }
 }

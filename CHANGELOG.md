@@ -10,6 +10,7 @@ All notable changes to `hogwatch` are documented in this file.
 - In the window **Tab** and **Shift+Tab** step through the category tabs, and the keyboard no longer stops working after **Tab**. Shortcuts pause only while you type in the filter.
 - The End confirmation accepts **Y**, **N** and **T** in the window, as it does in the terminal UI. The right-click menu shows **Del** and **Shift+Del**.
 - Clicking an alert keeps your tab and filter when its row is already in view, and says so when it has to widen the view.
+- Select several rows with **Ctrl**+click, **Shift**+click, **Shift**+arrows or **Ctrl+A**, then end them in one confirmation that lists every PID by group. In the terminal UI **Insert** marks rows and **Del** or **x** ends all marked. The combined plan still ends children before parents, re-checks each PID's start time and never includes Windows or launcher processes.
 
 ### Cross-platform preview
 - Added native read-only macOS CPU, process, memory, hardware, display and thermal-pressure collectors, plus Apple Silicon and Intel test bundles. Unsupported counters stay unavailable.

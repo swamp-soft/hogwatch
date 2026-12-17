@@ -190,6 +190,7 @@ fn decode(bytes: &[u8]) -> Option<(usize, Option<Event>)> {
                 b"5~" => Key::PageUp,
                 b"6~" => Key::PageDown,
                 b"3~" => Key::Delete,
+                b"2~" => Key::Insert,
                 b"P" | b"11~" => Key::F(1),
                 b"Q" | b"12~" => Key::F(2),
                 b"R" | b"13~" => Key::F(3),

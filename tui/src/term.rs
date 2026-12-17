@@ -21,6 +21,7 @@ pub enum Key {
     Home,
     End,
     Delete,
+    Insert,
     F(u8),
 }
 
