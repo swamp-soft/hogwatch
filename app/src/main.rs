@@ -34,8 +34,8 @@ USAGE:
 
 OPTIONS:
   --interval <SECS>     Sample interval: 0.5, 1, 2, or 5 seconds
-  --theme <NAME>        Theme preset or custom theme (hog, midnight, oled, nord, gruvbox,
-                        tokyo-night, catppuccin, daylight)
+  --theme <NAME>        Theme preset or custom theme (hog, airceo, midnight, oled, nord,
+                        gruvbox, tokyo-night, catppuccin, daylight)
   --list-themes         List all built-in and custom themes and exit
   --export-theme <N> <P> Write a commented starter theme .ini based on theme N to path P
   --hardware            CPU, GPUs, board, DIMMs and storage health as JSON
@@ -495,7 +495,9 @@ fn main() -> eframe::Result {
             qa_shot.is_none() && plan.is_none() && rule.position == Position::Fullscreen,
         )
         .with_min_inner_size([720.0, 520.0])
-        .with_icon(ui::widgets::app_icon());
+        .with_icon(ui::widgets::app_icon_for(
+            registry.resolve(&settings.theme).id == hogwatch_engine::theme::AIRCEO_ID,
+        ));
     if let Some(p) = plan {
         viewport = placement::initial(viewport, p);
     }

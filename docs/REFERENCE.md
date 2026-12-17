@@ -155,7 +155,7 @@ Both interfaces share the same classifier, sampling engine, themes, and preferen
 
 ## Themes and display comfort
 
-Hogwatch includes eight palettes. Cycle with **Ctrl+T** on the desktop or **p** in the terminal. For custom files, OLED settings and shared colors see the [theme guide](../themes/README.md).
+Hogwatch includes nine palettes: hog (the default), airceo, then the seven shared with Pirogue. Cycle with **Ctrl+T** on the desktop or **p** in the terminal. For custom files, OLED settings and shared colors see the [theme guide](../themes/README.md).
 
 ## What It Detects
 

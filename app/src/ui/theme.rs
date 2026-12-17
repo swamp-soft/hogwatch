@@ -96,6 +96,12 @@ impl GuiPalette {
 
 thread_local! {
     static ACTIVE: Cell<GuiPalette> = Cell::new(GuiPalette::from_theme(&Theme::hog()));
+    static AIRCEO_LOGO: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the active theme shows the airceo logo. Every other theme shows the default one.
+pub fn airceo_logo() -> bool {
+    AIRCEO_LOGO.with(Cell::get)
 }
 
 #[inline]
@@ -106,6 +112,7 @@ pub fn pal() -> GuiPalette {
 pub fn set_active(t: &Theme) {
     let p = GuiPalette::from_theme(t);
     ACTIVE.with(|cell| cell.set(p));
+    AIRCEO_LOGO.with(|cell| cell.set(t.id == hogwatch_engine::theme::AIRCEO_ID));
 }
 
 #[inline]

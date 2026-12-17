@@ -2,7 +2,7 @@
 
 [Home](../README.md) · [Starter file](template.ini) · [Color keys](#color-keys)
 
-**Hog** gives Hogwatch a dark bristle brown background with ivory text. **Bayou** gives Pirogue deep green surfaces, cypress accents and a warm paddle color. Each app also ships the same seven shared palettes.
+**hog** gives Hogwatch a dark bristle brown background with ivory text. **bayou** gives Pirogue deep green surfaces, cypress accents and a warm paddle color. Both apps also ship **airceo**, graphite with neon blue and violet keys, and the same seven shared palettes. Built-in names are lowercase. Each app lists its own theme first, then airceo, then the seven below in this order. The logo and window icon take airceo's colors only in that theme.
 
 | ID | Palette | Good for |
 | --- | --- | --- |

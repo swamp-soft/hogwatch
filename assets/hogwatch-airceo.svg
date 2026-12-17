@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="512" height="512" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+  <title id="title">Hogwatch wild hog</title>
+  <defs>
+    <path id="head" d="M21 49C12 43 7 32 7 18Q7 12 13 13Q30 15 40 26Q46 22 53 21Q50 17 44 15Q52 10 65 15Q65 10 62 7Q77 8 84 23L89 26Q99 15 115 13Q121 12 121 18Q121 37 108 49Q113 58 114 66L120 71L115 74Q120 81 119 88L113 87C110 103 93 119 64 119C35 119 18 103 15 87L9 88Q8 81 13 74L8 71L14 66Q15 58 21 49Z"/>
+    <g id="ear">
+      <path fill="#42baff" d="M13 19Q26 20 36 32Q29 37 24 45Q14 37 13 19Z"/>
+      <path fill="#6c5da9" d="M18 26Q29 30 32 36L24 45Q23 35 18 26Z"/>
+    </g>
+    <g id="eye">
+      <path fill="#cbe9fe" d="M28 53Q31 43 43 44Q46 44 48 48Q37 47 28 53Z"/>
+      <ellipse cx="40" cy="63" rx="8" ry="9.25" fill="#131e35"/>
+      <path d="M23 75Q29 72 35 76" stroke="#0388c4" stroke-width="4" stroke-linecap="round" fill="none"/>
+    </g>
+    <g id="tusk">
+      <path fill="#edf5fb" stroke="#172645" stroke-width="4" stroke-linejoin="round" d="M43 87Q31 89 25 78C21 94 30 104 46 102Z"/>
+      <path fill="#cdc8f3" d="M39 90Q32 90 27 84Q30 93 39 96Z"/>
+    </g>
+  </defs>
+  <g stroke-linejoin="round">
+    <use xlink:href="#head" fill="#1a2b4f" stroke="#6fd0ff" stroke-width="10"/>
+    <use xlink:href="#head" fill="#26417a" stroke="#182640" stroke-width="5"/>
+  </g>
+  <use xlink:href="#ear"/>
+  <use xlink:href="#ear" transform="translate(128) scale(-1 1)"/>
+  <path fill="#016fa1" d="M18 71C18 51 30 32 52 26L61 24L54 17Q64 17 70 22L70 13Q77 17 80 27C97 34 108 47 110 71L102 68L104 79L64 104L24 79L26 68Z"/>
+  <path fill="#03a6ee" d="M23 65Q26 43 42 38Q54 34 64 45Q74 34 86 38Q102 43 105 65L109 75Q102 71 97 73C95 94 33 94 31 73Q26 71 19 75Z"/>
+  <path fill="#74c9ff" d="M25 65Q30 50 43 51Q55 52 56 68L64 64L72 68Q73 52 85 51Q98 50 103 65L105 70L95 69Q88 82 64 83Q40 82 33 69L23 70Z"/>
+  <path fill="#53beff" d="M49 27L61 26L57 20Q65 21 71 26L71 19Q76 24 77 30Q64 26 55 35L56 30Z"/>
+  <use xlink:href="#eye"/>
+  <use xlink:href="#eye" transform="translate(128) scale(-1 1)"/>
+  <g fill="#f0f8fe">
+    <circle cx="38" cy="59.8" r="3"/>
+    <circle cx="86" cy="59.8" r="3"/>
+  </g>
+  <path fill="#14213b" d="M42 89H86C83 105 75 112 64 112C53 112 45 105 42 89Z"/>
+  <path fill="#ffb25e" d="M55 105Q64 100 73 105Q65 113 55 105Z"/>
+  <use xlink:href="#tusk"/>
+  <use xlink:href="#tusk" transform="translate(128) scale(-1 1)"/>
+  <path fill="#a18ef5" stroke="#182642" stroke-width="5" d="M38 87C38 73 49 67 64 67C79 67 90 73 90 87C90 98 80 102 64 102C48 102 38 98 38 87Z"/>
+  <path fill="#c2b8fe" d="M41 85C42 75 52 70 64 70C76 70 86 75 87 85C80 79 74 78 64 78C54 78 48 79 41 85Z"/>
+  <path d="M51 75Q55 73 59 73" fill="none" stroke="#e3e0fe" stroke-width="2.5" stroke-linecap="round"/>
+  <g fill="#362962">
+    <ellipse cx="54.5" cy="86.5" rx="4.7" ry="7" transform="rotate(12 54.5 86.5)"/>
+    <ellipse cx="73.5" cy="86.5" rx="4.7" ry="7" transform="rotate(-12 73.5 86.5)"/>
+  </g>
+</svg>
