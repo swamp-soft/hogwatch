@@ -3121,7 +3121,7 @@ impl TuiApp {
             ),
             (
                 "p  or  Ctrl+T",
-                "Cycle theme (Hog, Midnight, OLED shift, Nord…)",
+                "Cycle theme (hog, airceo, midnight, oled…)",
             ),
             ("F3", "Displays · Tab to switch · r to refresh"),
             ("F4", "Sensor setup and channel coverage"),

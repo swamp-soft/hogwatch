@@ -29,7 +29,7 @@ pub fn list_themes(out: &mut dyn Write, registry: &ThemeRegistry) -> io::Result<
     for t in registry.all() {
         let flags = match (t.light, t.oled_shift) {
             (true, _) => " [light]",
-            (false, true) => " [OLED burn-in shift]",
+            (false, true) => " [oled shift]",
             _ => "",
         };
         writeln!(out, "{:<14} {}{} — {}", t.id, t.name, flags, t.description)?;

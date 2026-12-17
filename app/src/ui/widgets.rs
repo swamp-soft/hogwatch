@@ -214,19 +214,30 @@ pub fn chevron(p: &Painter, center: Pos2, open: bool, color: Color32) {
     p.add(Shape::convex_polygon(pts, color, Stroke::NONE));
 }
 
-pub fn app_icon() -> egui::IconData {
-    eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/hogwatch.png"))
-        .expect("embedded Hogwatch icon")
+/// The default hog, or the airceo one while that theme is active. Packages and shortcuts
+/// always carry the default artwork.
+pub fn app_icon_for(airceo: bool) -> egui::IconData {
+    let png: &[u8] = if airceo {
+        include_bytes!("../../../assets/hogwatch-airceo.png")
+    } else {
+        include_bytes!("../../../assets/hogwatch.png")
+    };
+    eframe::icon_data::from_png_bytes(png).expect("embedded Hogwatch icon")
 }
 
-/// Cache one texture per egui context. No file I/O or repeated image
-/// decoding when switching dashboards, themes or display scale.
+pub fn app_icon() -> egui::IconData {
+    app_icon_for(super::theme::airceo_logo())
+}
+
+/// Cache one texture per artwork and egui context. No file I/O or repeated
+/// image decoding when switching dashboards, themes or display scale.
 pub fn hog_logo(painter: &Painter, rect: Rect) {
     let ctx = painter.ctx();
-    let id = egui::Id::new("hogwatch-logo");
+    let airceo = super::theme::airceo_logo();
+    let id = egui::Id::new(("hogwatch-logo", airceo));
     let existing = ctx.data(|data| data.get_temp::<egui::TextureHandle>(id));
     let texture = existing.unwrap_or_else(|| {
-        let icon = app_icon();
+        let icon = app_icon_for(airceo);
         let image = egui::ColorImage::from_rgba_unmultiplied(
             [icon.width as usize, icon.height as usize],
             &icon.rgba,
@@ -251,10 +262,29 @@ pub fn hog_logo(painter: &Painter, rect: Rect) {
 mod tests {
     #[test]
     fn logo_is_square_with_a_transparent_background() {
-        let icon = super::app_icon();
-        assert_eq!((icon.width, icon.height), (128, 128));
-        assert_eq!(icon.rgba.len(), 128 * 128 * 4);
-        assert_eq!(icon.rgba[3], 0);
-        assert_eq!(icon.rgba[(64 * 128 + 64) * 4 + 3], 255);
+        let default = super::app_icon_for(false);
+        let airceo = super::app_icon_for(true);
+        for icon in [&default, &airceo] {
+            assert_eq!((icon.width, icon.height), (128, 128));
+            assert_eq!(icon.rgba.len(), 128 * 128 * 4);
+            assert_eq!(icon.rgba[3], 0);
+            assert_eq!(icon.rgba[(64 * 128 + 64) * 4 + 3], 255);
+        }
+        assert_ne!(default.rgba, airceo.rgba, "airceo has its own colors");
+    }
+
+    #[test]
+    fn only_the_airceo_theme_switches_the_logo() {
+        use hogwatch_engine::theme::{Theme, builtin_themes};
+        for t in builtin_themes() {
+            super::super::theme::set_active(&t);
+            assert_eq!(
+                super::super::theme::airceo_logo(),
+                t.id == "airceo",
+                "{}",
+                t.id
+            );
+        }
+        super::super::theme::set_active(&Theme::hog());
     }
 }

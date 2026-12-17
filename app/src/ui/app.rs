@@ -274,9 +274,15 @@ impl HogApp {
         if next.id == self.active_theme.id {
             return;
         }
+        let logo = theme::airceo_logo();
         self.active_theme = next;
         self.oled_origin = Instant::now();
         theme::apply_visuals(ctx, &self.active_theme);
+        if theme::airceo_logo() != logo {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(std::sync::Arc::new(
+                super::widgets::app_icon(),
+            ))));
+        }
         self.save_settings();
         let msg = if self.active_theme.oled_shift {
             format!(
@@ -1040,9 +1046,9 @@ impl HogApp {
                 ui.set_min_width(184.);
                 for t in self.themes.all() {
                     let suffix = if t.oled_shift {
-                        "  [OLED]"
+                        "  [oled shift]"
                     } else if t.light {
-                        "  [Light]"
+                        "  [light]"
                     } else {
                         ""
                     };

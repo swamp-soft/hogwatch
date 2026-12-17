@@ -13,8 +13,8 @@ ART = ROOT / "assets"
 SIZES = (16, 20, 24, 32, 40, 48, 64, 96, 128, 256)
 
 
-def render(resvg, size):
-    source = ART / ("hogwatch-small.svg" if size <= 24 else "hogwatch.svg")
+def render(resvg, size, art="hogwatch"):
+    source = ART / (f"{art}-small.svg" if size <= 24 else f"{art}.svg")
     png = subprocess.check_output([resvg, "--skip-system-fonts", "-w", str(size), source, "-c"])
     if (not png.startswith(b"\x89PNG\r\n\x1a\n")
             or struct.unpack_from(">II", png, 16) != (size, size)
@@ -45,6 +45,9 @@ def main():
     store = ROOT / "packaging/msix/Assets"
     assets = {
         ART / "hogwatch.png": images[128],
+        # The in-app logo and window icon while the airceo theme is active. Packages keep
+        # the default artwork.
+        ART / "hogwatch-airceo.png": render(args.resvg, 128, "hogwatch-airceo"),
         ART / "hogwatch.ico": icon_group(images),
         store / "Square44x44Logo.png": render(args.resvg, 44),
         store / "Square150x150Logo.png": render(args.resvg, 150),

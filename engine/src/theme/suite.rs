@@ -260,7 +260,7 @@ other_ai = {other_ai}
     pub fn midnight() -> Self {
         Self {
             id: "midnight".into(),
-            name: "Midnight".into(),
+            name: "midnight".into(),
             description: "Obsidian dark slate tuned for side-monitor telemetry".into(),
             light: false,
             oled_shift: false,
@@ -305,7 +305,7 @@ other_ai = {other_ai}
     pub fn oled() -> Self {
         Self {
             id: "oled".into(),
-            name: "OLED".into(),
+            name: "oled".into(),
             description: "True-black low-brightness theme with automatic burn-in pixel shifting"
                 .into(),
             light: false,
@@ -350,7 +350,7 @@ other_ai = {other_ai}
     pub fn nord() -> Self {
         Self {
             id: "nord".into(),
-            name: "Nord".into(),
+            name: "nord".into(),
             description: "Arctic polar-night dark palette with frost and aurora accents".into(),
             light: false,
             oled_shift: false,
@@ -394,7 +394,7 @@ other_ai = {other_ai}
     pub fn gruvbox() -> Self {
         Self {
             id: "gruvbox".into(),
-            name: "Gruvbox".into(),
+            name: "gruvbox".into(),
             description: "Warm retro groove dark-hard palette with earthy contrast".into(),
             light: false,
             oled_shift: false,
@@ -438,7 +438,7 @@ other_ai = {other_ai}
     pub fn tokyo_night() -> Self {
         Self {
             id: "tokyo-night".into(),
-            name: "Tokyo Night".into(),
+            name: "tokyo night".into(),
             description: "Deep indigo night palette with crisp neon-pastels".into(),
             light: false,
             oled_shift: false,
@@ -482,7 +482,7 @@ other_ai = {other_ai}
     pub fn catppuccin() -> Self {
         Self {
             id: "catppuccin".into(),
-            name: "Catppuccin".into(),
+            name: "catppuccin".into(),
             description: "Soothing Catppuccin Mocha pastel dark palette".into(),
             light: false,
             oled_shift: false,
@@ -526,7 +526,7 @@ other_ai = {other_ai}
     pub fn daylight() -> Self {
         Self {
             id: "daylight".into(),
-            name: "Daylight".into(),
+            name: "daylight".into(),
             description: "Crisp high-legibility light theme for bright rooms and laptops".into(),
             light: true,
             oled_shift: false,

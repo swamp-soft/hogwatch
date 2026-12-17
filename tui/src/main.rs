@@ -34,8 +34,8 @@ USAGE:
 
 OPTIONS:
   --interval <SECS>      Sample interval: 0.5, 1, 2, or 5 seconds (persisted)
-  --theme <NAME>         Theme preset or custom theme (hog, midnight, oled, nord, gruvbox,
-                         tokyo-night, catppuccin, daylight)
+  --theme <NAME>         Theme preset or custom theme (hog, airceo, midnight, oled, nord,
+                         gruvbox, tokyo-night, catppuccin, daylight)
   --list-themes          List all built-in and custom themes and exit
   --export-theme <N> <P> Write a commented starter theme .ini based on theme N to path P
   --bench <N>            Headless benchmark: take N samples at 1 Hz and print summary

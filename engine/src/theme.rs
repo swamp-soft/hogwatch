@@ -8,6 +8,8 @@ use hogwatch_core::{AgentKind, OwnerKind, Role, Severity, ToolKind};
 use std::path::PathBuf;
 
 const HOG_ID: &str = "hog";
+/// Graphite with neon blue and violet, made for Annie. Never the default.
+pub const AIRCEO_ID: &str = "airceo";
 pub const DEFAULT_THEME: &str = HOG_ID;
 
 impl Theme {
@@ -52,7 +54,7 @@ impl Theme {
     pub fn hog() -> Self {
         Self {
             id: HOG_ID.into(),
-            name: "Hog".into(),
+            name: "hog".into(),
             description: "Louisiana wild hog with tusk ivory, copper, bayou blue and cypress green"
                 .into(),
             light: false,
@@ -95,8 +97,60 @@ impl Theme {
     }
 }
 
+impl Theme {
+    /// Graphite surfaces with the neon blue and violet of a backlit keyboard.
+    /// Blue leads, violet, teal and orchid follow, and orange stays for
+    /// warnings and agents.
+    pub fn airceo() -> Self {
+        Self {
+            id: AIRCEO_ID.into(),
+            name: "airceo".into(),
+            description: "Graphite with neon blue and violet keys and a little orange".into(),
+            light: false,
+            oled_shift: false,
+            shift_interval_secs: 45,
+            shift_radius_px: 2,
+            bg: Rgb(0x13, 0x13, 0x16),
+            panel: Rgb(0x1A, 0x1A, 0x1F),
+            card: Rgb(0x22, 0x22, 0x28),
+            card_hi: Rgb(0x2C, 0x2C, 0x35),
+            track: Rgb(0x38, 0x38, 0x45),
+            row_alt: Rgb(0x1C, 0x1C, 0x22),
+            row_hover: Rgb(0x2B, 0x2D, 0x3E),
+            row_sel: Rgb(0x2D, 0x31, 0x58),
+            border: Rgb(0x45, 0x48, 0x5F),
+            text: Rgb(0xF1, 0xF3, 0xFB),
+            text2: Rgb(0xCC, 0xD1, 0xE4),
+            text3: Rgb(0xA3, 0xAA, 0xC4),
+            cpu: Rgb(0x3D, 0xB9, 0xFF),
+            ram: Rgb(0xAE, 0x9D, 0xFF),
+            gpu: Rgb(0x54, 0xE1, 0xD6),
+            vram: Rgb(0xDA, 0x96, 0xFF),
+            crit: Rgb(0xFF, 0x7A, 0x93),
+            warn: Rgb(0xFF, 0xB2, 0x5E),
+            info: Rgb(0x86, 0xBC, 0xFF),
+            owner_agent: Rgb(0xFF, 0xAE, 0x63),
+            owner_game: Rgb(0x72, 0xE5, 0xC8),
+            owner_app: Rgb(0x7D, 0xB8, 0xFF),
+            owner_bg: Rgb(0xB9, 0xA9, 0xF2),
+            owner_sys: Rgb(0xA9, 0xB0, 0xC8),
+            claude: Rgb(0xFF, 0xA0, 0x7A),
+            agy: Rgb(0x93, 0xB5, 0xFF),
+            codex: Rgb(0xE9, 0xEC, 0xF8),
+            vibe: Rgb(0xFF, 0xB8, 0x66),
+            gemini: Rgb(0xBB, 0xA0, 0xFF),
+            cursor: Rgb(0xC6, 0xCA, 0xDB),
+            local_ai: Rgb(0x66, 0xE6, 0xD2),
+            other_ai: Rgb(0xF4, 0xA0, 0xDC),
+        }
+    }
+}
+
+/// Hogwatch's own theme first, then airceo, then the seven shared with Pirogue in their
+/// shared order. Pirogue lists bayou, airceo and the same seven.
 pub fn builtin_themes() -> Vec<Theme> {
-    std::iter::once(Theme::hog())
+    [Theme::hog(), Theme::airceo()]
+        .into_iter()
         .chain(suite::shared_themes())
         .collect()
 }
@@ -173,16 +227,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn builtins_are_lowercase_in_one_order_and_hog_stays_the_default() {
+        let ids: Vec<_> = builtin_themes().into_iter().map(|t| t.id).collect();
+        assert_eq!(
+            ids,
+            [
+                "hog",
+                "airceo",
+                "midnight",
+                "oled",
+                "nord",
+                "gruvbox",
+                "tokyo-night",
+                "catppuccin",
+                "daylight"
+            ]
+        );
+        for t in builtin_themes() {
+            assert_eq!(t.name, t.name.to_lowercase(), "{}", t.id);
+        }
+        let registry = ThemeRegistry::from_custom_sources(&[]);
+        assert_eq!(registry.resolve("").id, "hog");
+        assert_eq!(registry.resolve("unknown-theme").id, "hog");
+        assert_eq!(registry.resolve("AIRCEO").name, "airceo");
+        // Saved settings hold ids, so a capitalized id from an older settings.ini still resolves.
+        assert_eq!(registry.resolve("Tokyo-Night").name, "tokyo night");
+    }
+
+    #[test]
     fn hog_exports_inherits_and_keeps_its_labels_readable() {
         let hog = Theme::hog();
         let ini = hog.export_template();
         assert!(ini.contains("extends = hog"));
         let registry = ThemeRegistry::from_custom_sources(&[("my-hog".into(), ini)]);
-        assert_eq!(registry.resolve("Hog").name, "Hog");
+        assert_eq!(registry.resolve("Hog").name, "hog");
         assert_eq!(registry.resolve("").id, DEFAULT_THEME);
         let custom = registry.find("my-hog").unwrap();
         assert_eq!(custom.gpu, hog.gpu);
         assert_eq!(custom.bg, hog.bg);
+        let airceo = Theme::airceo();
+        let ini = airceo.export_template();
+        let registry = ThemeRegistry::from_custom_sources(&[("mine".into(), ini)]);
+        assert_eq!(registry.find("mine").unwrap().cpu, airceo.cpu);
 
         // Check the tokens on both neutral and highlighted surfaces. Blended
         // sparklines and chart fills are reviewed in native captures.
@@ -197,42 +283,48 @@ mod tests {
             };
             0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
         }
-        for bg in [
-            hog.bg,
-            hog.panel,
-            hog.card,
-            hog.card_hi,
-            hog.row_alt,
-            hog.row_hover,
-            hog.row_sel,
-        ] {
-            for fg in [
-                hog.text,
-                hog.text2,
-                hog.text3,
-                hog.cpu,
-                hog.ram,
-                hog.gpu,
-                hog.vram,
-                hog.crit,
-                hog.warn,
-                hog.info,
-                hog.owner_agent,
-                hog.owner_game,
-                hog.owner_app,
-                hog.owner_bg,
-                hog.owner_sys,
-                hog.claude,
-                hog.agy,
-                hog.codex,
-                hog.vibe,
-                hog.gemini,
-                hog.cursor,
-                hog.local_ai,
-                hog.other_ai,
+        for t in [&hog, &airceo] {
+            for bg in [
+                t.bg,
+                t.panel,
+                t.card,
+                t.card_hi,
+                t.row_alt,
+                t.row_hover,
+                t.row_sel,
             ] {
-                let contrast = (luminance(fg) + 0.05) / (luminance(bg) + 0.05);
-                assert!(contrast >= 4.5, "{fg:?} on {bg:?} has contrast {contrast}");
+                for fg in [
+                    t.text,
+                    t.text2,
+                    t.text3,
+                    t.cpu,
+                    t.ram,
+                    t.gpu,
+                    t.vram,
+                    t.crit,
+                    t.warn,
+                    t.info,
+                    t.owner_agent,
+                    t.owner_game,
+                    t.owner_app,
+                    t.owner_bg,
+                    t.owner_sys,
+                    t.claude,
+                    t.agy,
+                    t.codex,
+                    t.vibe,
+                    t.gemini,
+                    t.cursor,
+                    t.local_ai,
+                    t.other_ai,
+                ] {
+                    let contrast = (luminance(fg) + 0.05) / (luminance(bg) + 0.05);
+                    assert!(
+                        contrast >= 4.5,
+                        "{}: {fg:?} on {bg:?} has contrast {contrast}",
+                        t.id
+                    );
+                }
             }
         }
     }
