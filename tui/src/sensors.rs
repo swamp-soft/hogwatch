@@ -1,6 +1,6 @@
 use super::{Canvas, Rect, Style, Theme, TuiApp};
 use hogwatch_engine::dashboard::Layout;
-use hogwatch_engine::sensors::{Channel, Dashboard, Group};
+use hogwatch_engine::sensors::{Channel, Group};
 
 impl TuiApp {
     pub(super) fn overview(&mut self, c: &mut Canvas, r: Rect) -> u16 {
@@ -123,9 +123,9 @@ impl TuiApp {
         });
         if count == 0 {
             if d.samples > 0 {
-                let [title, help] = Dashboard::empty_guidance();
-                c.text_elided(r.x + 1, y, r.w - 2, title, normal.bold());
-                c.text_elided(r.x + 1, y + 1, r.w - 2, help, dim);
+                let [title, help] = d.empty_guidance();
+                c.text_elided(r.x + 1, y, r.w - 2, &title, normal.bold());
+                c.text_elided(r.x + 1, y + 1, r.w - 2, &help, dim);
                 if let Some(hint) = message.as_deref().or_else(|| d.hint()) {
                     c.text_elided(r.x + 1, y + 2, r.w - 2, hint, dim);
                 }
