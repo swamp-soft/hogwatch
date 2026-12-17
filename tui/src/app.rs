@@ -389,7 +389,10 @@ impl TuiApp {
                     self.kill_scroll = (self.kill_scroll + 8).min(max);
                 }
                 Key::Char('t') | Key::Char('T')
-                    if self.kill.as_ref().is_some_and(|p| p.grouped) =>
+                    if self
+                        .kill
+                        .as_ref()
+                        .is_some_and(|p| p.grouped && p.orphan_children > 0) =>
                 {
                     if let (Some(marks), Some(f)) = (self.kill_marks.clone(), self.frame.clone()) {
                         let plan = kill_plan_many(&f, &picks_of(&f, &marks), true);
@@ -1057,9 +1060,13 @@ impl TuiApp {
     /// One End confirmation for every marked row.
     fn plan_marked(&mut self, tree: bool) {
         let Some(f) = self.frame.clone() else { return };
+        // Rebuilding the rows drops marks that left the view since the last draw.
+        self.ensure_rows(&f);
         let marks = self.marks.clone();
         let plan = kill_plan_many(&f, &picks_of(&f, &marks), tree);
-        if plan.targets.is_empty() {
+        if !cfg!(windows) {
+            self.set_toast("Process management is read-only on this platform", false);
+        } else if plan.targets.is_empty() {
             self.set_toast("Nothing marked can be ended (protected or exited)", false);
         } else {
             self.kill = Some(plan);

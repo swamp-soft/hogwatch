@@ -420,12 +420,15 @@ impl HogApp {
             {
                 self.multi.push(cur);
             }
-            match self.multi.iter().position(|&s| s == sel) {
-                Some(i) => {
-                    self.multi.remove(i);
-                }
-                None => self.multi.push(sel),
+            if let Some(i) = self.multi.iter().position(|&s| s == sel) {
+                // The deselected row stops being a target: the inspector, the arrows and the
+                // range anchor move to the latest remaining pick, or to nothing.
+                self.multi.remove(i);
+                self.selected = self.multi.last().copied();
+                self.anchor = self.selected;
+                return;
             }
+            self.multi.push(sel);
             self.anchor = Some(sel);
         } else {
             self.multi.clear();
@@ -446,9 +449,13 @@ impl HogApp {
 
     /// One End confirmation for the whole multi-selection.
     fn plan_selected(&mut self, f: &Frame, tree: bool) {
+        // Plan from what is in view now, even before this frame's table has pruned the picks.
+        self.prune_multi(f);
         let sels = self.multi.clone();
         let plan = kill_plan_many(f, &picks_of(f, &sels), tree);
-        if plan.targets.is_empty() {
+        if !cfg!(windows) {
+            self.set_toast("Process management is read-only on this platform", false);
+        } else if plan.targets.is_empty() {
             self.set_toast("Nothing selected can be ended (protected or exited)", false);
         } else {
             self.kill = Some(plan);
@@ -1012,6 +1019,7 @@ impl HogApp {
             if self.kill.is_some() {
                 if esc {
                     self.kill = None;
+                    self.kill_multi = None;
                 }
                 return;
             }
@@ -1056,6 +1064,7 @@ impl HogApp {
         if esc {
             if self.kill.is_some() {
                 self.kill = None;
+                self.kill_multi = None;
             } else if egui::Popup::is_any_open(ctx) {
                 // Esc closes an open row menu and nothing else.
             } else if !self.multi.is_empty() && !filter_focused {
@@ -2053,8 +2062,24 @@ impl HogApp {
                                         menu_toggle = Some(f.groups[g].key);
                                     }
                                 }
-                                // A right-click inside a multi-selection acts on all of it.
+                                // Only trigger row tooltips when pointer is over the name/badge area to keep metric columns unobstructed.
+                                let pointer_on_name = resp
+                                    .hover_pos()
+                                    .is_some_and(|pos| pos.x <= rect.left() + cols.name_right);
+                                // A right-click inside a multi-selection acts on all of it. Its rows
+                                // keep their tooltips.
                                 if in_multi && multi_n >= 2 {
+                                    let resp = match row {
+                                        Row::Proc { idx, .. } if pointer_on_name => resp
+                                            .on_hover_ui(|ui| proc_tooltip(ui, f, &f.procs[idx])),
+                                        Row::Group(g) if pointer_on_name => {
+                                            let grp = &f.groups[g];
+                                            resp.on_hover_ui(|ui| {
+                                                group_tooltip(ui, f, grp, self.interval)
+                                            })
+                                        }
+                                        _ => resp,
+                                    };
                                     resp.context_menu(|ui| {
                                         any_menu_open = true;
                                         menu_multi = multi_menu(ui, multi_n);
@@ -2062,10 +2087,6 @@ impl HogApp {
                                     y += h;
                                     continue;
                                 }
-                                // Only trigger row tooltips when pointer is over the name/badge area to keep metric columns unobstructed.
-                                let pointer_on_name = resp
-                                    .hover_pos()
-                                    .is_some_and(|pos| pos.x <= rect.left() + cols.name_right);
                                 match row {
                                     Row::Proc { idx, .. } => {
                                         let p = &f.procs[idx];
@@ -3518,15 +3539,24 @@ fn multi_menu(ui: &mut Ui, n: usize) -> Option<bool> {
     let mut res = None;
     ui.label(RichText::new(format!("{n} rows selected")).color(theme::text3()));
     ui.separator();
+    let read_only = "Process management is read-only on this platform";
     if ui
-        .add(egui::Button::new("End selected…").shortcut_text("Del"))
+        .add_enabled(
+            cfg!(windows),
+            egui::Button::new("End selected…").shortcut_text("Del"),
+        )
+        .on_disabled_hover_text(read_only)
         .clicked()
     {
         res = Some(false);
         ui.close();
     }
     if ui
-        .add(egui::Button::new("End selected and their children…").shortcut_text("Shift+Del"))
+        .add_enabled(
+            cfg!(windows),
+            egui::Button::new("End selected and their children…").shortcut_text("Shift+Del"),
+        )
+        .on_disabled_hover_text(read_only)
         .clicked()
     {
         res = Some(true);
@@ -4048,7 +4078,11 @@ mod interaction_tests {
 
     impl Rig {
         fn new() -> Self {
-            let f = Arc::new(frame());
+            Self::with(frame())
+        }
+
+        fn with(f: Frame) -> Self {
+            let f = Arc::new(f);
             let (tx, _rx) = mpsc::channel();
             let settings = Settings {
                 interval: 60.0,
@@ -4389,5 +4423,69 @@ mod interaction_tests {
         assert_eq!(rig.app.multi.len(), 3);
         rig.key(Key::ArrowDown, Modifiers::NONE);
         assert!(rig.app.multi.is_empty());
+    }
+
+    #[test]
+    fn ctrl_click_deselect_moves_the_details_off_the_removed_row() {
+        let mut rig = Rig::new();
+        rig.app.expanded.extend([0xa1, 0xb2]);
+        rig.app.expanded_gen += 1;
+        rig.step(vec![]);
+        let (p0, p2) = (rig.proc_sel(0), rig.proc_sel(2));
+        rig.click_sel(p0, Modifiers::NONE);
+        rig.click_sel(p2, Modifiers::COMMAND);
+        rig.click_sel(p2, Modifiers::COMMAND);
+        assert_eq!(rig.app.multi, vec![p0]);
+        assert_eq!(rig.app.selected, Some(p0), "details leave the removed row");
+        assert_eq!(rig.app.anchor, Some(p0));
+        rig.click_sel(p0, Modifiers::COMMAND);
+        assert!(rig.app.multi.is_empty());
+        assert_eq!(rig.app.selected, None, "the last row can be deselected");
+        rig.key(Key::Delete, Modifiers::NONE);
+        assert!(rig.app.kill.is_none(), "nothing is left to end");
+    }
+
+    #[test]
+    fn an_end_plans_only_picks_still_in_view() {
+        let mut rig = Rig::new();
+        rig.app.expanded.extend([0xa1, 0xb2]);
+        rig.app.expanded_gen += 1;
+        rig.step(vec![]);
+        let (p0, p2) = (rig.proc_sel(0), rig.proc_sel(2));
+        rig.click_sel(p0, Modifiers::NONE);
+        rig.click_sel(p2, Modifiers::COMMAND);
+        assert_eq!(rig.app.multi.len(), 2);
+        // Closing p2's group and pressing Delete in the same frame, before the table prunes.
+        rig.app.expanded.remove(&0xb2);
+        rig.app.expanded_gen += 1;
+        rig.key(Key::Delete, Modifiers::NONE);
+        if cfg!(windows) {
+            assert_eq!(rig.plan_pids(), vec![rig.f.procs[0].pid]);
+        }
+        assert_eq!(rig.app.multi, vec![p0]);
+    }
+
+    #[test]
+    fn ctrl_a_over_a_group_never_pulls_in_what_a_launcher_shields() {
+        // Group 0: a protected launcher and an agent below it in the same group.
+        let mut f = frame();
+        f.procs[0].role = Role::Launcher;
+        f.procs[1].role = Role::Agent(hogwatch_core::AgentKind::ClaudeCode);
+        f.procs[1].tree_parent = Some(0);
+        let mut rig = Rig::with(f);
+        rig.app.expanded.extend([0xa1, 0xb2]);
+        rig.app.expanded_gen += 1;
+        rig.step(vec![]);
+        rig.key(Key::A, Modifiers::COMMAND);
+        assert_eq!(rig.app.multi.len(), 6, "both groups and their four rows");
+        rig.key(Key::Delete, Modifiers::SHIFT);
+        if cfg!(windows) {
+            let pid = |i: usize| rig.f.procs[i].pid;
+            let plan = rig.app.kill.as_ref().expect("group 1 still has targets");
+            assert_eq!(rig.plan_pids(), vec![pid(2), pid(3)]);
+            assert_eq!(plan.skipped, 2, "the launcher and its agent");
+        }
+        rig.key(Key::Escape, Modifiers::NONE);
+        assert!(rig.app.kill.is_none() && rig.app.kill_multi.is_none());
     }
 }

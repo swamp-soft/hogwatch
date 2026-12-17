@@ -122,6 +122,11 @@ pub fn cannot_kill_reason(p: &Proc) -> &'static str {
 /// Iterative postorder. A child can itself be an earlier seed (for example in a
 /// filtered alert), so reversing a preorder walk would sometimes put its parent first.
 fn subtree_order(f: &Frame, seeds: &[usize], skipped: &mut usize) -> Vec<usize> {
+    walk(f, seeds, &mut |_| *skipped += 1)
+}
+
+/// [`subtree_order`], reporting each protected process it stops at (each at most once).
+fn walk(f: &Frame, seeds: &[usize], on_protected: &mut dyn FnMut(usize)) -> Vec<usize> {
     let mut kids: HashMap<u32, Vec<usize>> = HashMap::with_capacity(f.procs.len() / 2);
     for (i, p) in f.procs.iter().enumerate() {
         kids.entry(p.ppid).or_default().push(i);
@@ -139,7 +144,7 @@ fn subtree_order(f: &Frame, seeds: &[usize], skipped: &mut usize) -> Vec<usize> 
         }
         let me = &f.procs[i];
         if !can_kill(me) {
-            *skipped += 1;
+            on_protected(i);
             continue;
         }
         stack.push((i, true));
@@ -345,8 +350,13 @@ fn depth(f: &Frame, by_pid: &HashMap<u32, usize>, idx: usize) -> usize {
 /// [`kill_plan_proc`]). Targets appear once and every process comes after its own descendants, so the
 /// whole batch still ends leaves first. Protected processes and everything below them stay excluded,
 /// and each target is re-verified by creation time when termination is requested.
+///
+/// A selected process below a protected ancestor in its group is shielded here exactly as a group
+/// pick shields it, so a range or Ctrl+A over an expanded group can't pull back in what the group
+/// left out. Ending such a process takes selecting it alone ([`kill_plan_proc`]).
 pub fn kill_plan_many(f: &Frame, picks: &[Pick], tree: bool) -> KillPlan {
-    let mut skipped = 0;
+    // Distinct protected processes, so a group and its own member picked together count once.
+    let mut shielded: HashSet<usize> = HashSet::new();
     let mut seeds = Vec::new();
     let mut singles = Vec::new();
     let mut chosen: HashSet<usize> = HashSet::new();
@@ -356,7 +366,7 @@ pub fn kill_plan_many(f: &Frame, picks: &[Pick], tree: bool) -> KillPlan {
                 chosen.insert(gi);
                 for &m in &f.groups[gi].members {
                     if has_protected_ancestor(f, m) {
-                        skipped += 1;
+                        shielded.insert(m);
                     } else {
                         seeds.push(m);
                     }
@@ -364,8 +374,8 @@ pub fn kill_plan_many(f: &Frame, picks: &[Pick], tree: bool) -> KillPlan {
             }
             Pick::Proc(i) => {
                 chosen.insert(f.procs[i].group);
-                if !can_kill(&f.procs[i]) {
-                    skipped += 1;
+                if !can_kill(&f.procs[i]) || has_protected_ancestor(f, i) {
+                    shielded.insert(i);
                 } else if tree {
                     seeds.push(i);
                 } else {
@@ -374,7 +384,9 @@ pub fn kill_plan_many(f: &Frame, picks: &[Pick], tree: bool) -> KillPlan {
             }
         }
     }
-    let mut order = subtree_order(f, &seeds, &mut skipped);
+    let mut order = walk(f, &seeds, &mut |i| {
+        shielded.insert(i);
+    });
     let mut taken = vec![false; f.procs.len()];
     for &i in &order {
         taken[i] = true;
@@ -384,16 +396,12 @@ pub fn kill_plan_many(f: &Frame, picks: &[Pick], tree: bool) -> KillPlan {
             order.push(i);
         }
     }
-    // Live killable descendants that a plain (non-tree) selection leaves behind.
-    let mut left_behind = 0;
-    let mut orphans = vec![false; f.procs.len()];
-    for &i in &order {
-        for d in subtree_order(f, &[i], &mut 0) {
-            if !taken[d] && !std::mem::replace(&mut orphans[d], true) {
-                left_behind += 1;
-            }
-        }
-    }
+    // Live killable descendants that a plain (non-tree) selection leaves behind: one walk from
+    // every target reaches each of them once.
+    let left_behind = subtree_order(f, &order, &mut 0)
+        .into_iter()
+        .filter(|&d| !taken[d])
+        .count();
     let by_pid: HashMap<u32, usize> = f
         .procs
         .iter()
@@ -426,7 +434,7 @@ pub fn kill_plan_many(f: &Frame, picks: &[Pick], tree: bool) -> KillPlan {
     KillPlan {
         title,
         targets,
-        skipped,
+        skipped: shielded.len(),
         orphan_children: left_behind,
         single_anchor: None,
         grouped: true,
@@ -727,6 +735,39 @@ mod tests {
         // A selection of protected processes plans nothing.
         let none = kill_plan_many(&f, &[Pick::Proc(2), Pick::Group(1)], true);
         assert!(none.targets.is_empty());
+    }
+
+    #[test]
+    fn a_bulk_pick_never_pulls_back_a_member_its_group_shields() {
+        // An agent below a protected launcher in the same group, plus an ordinary member.
+        let mut agent = proc_(301, 300, 0, Role::Agent(AgentKind::ClaudeCode), "claude");
+        agent.tree_parent = Some(0);
+        let f = Frame {
+            procs: vec![
+                proc_(300, 1, 0, Role::Launcher, "conhost"),
+                agent,
+                proc_(302, 1, 0, Role::Plain, "worker"),
+            ],
+            groups: vec![group_("Terminal", vec![0, 1, 2])],
+            ..Default::default()
+        };
+        // Ctrl+A over the expanded group picks the group and each of its rows.
+        let all = [Pick::Group(0), Pick::Proc(0), Pick::Proc(1), Pick::Proc(2)];
+        for tree in [false, true] {
+            let plan = kill_plan_many(&f, &all, tree);
+            let pids: Vec<u32> = plan.targets.iter().map(|t| t.pid).collect();
+            assert_eq!(pids, [302], "tree={tree}");
+            assert_eq!(plan.skipped, 2, "the launcher and the agent, once each");
+        }
+        // Picking the agent among other rows shields it too. Selected alone, it can still be
+        // ended on its own, as before.
+        assert!(
+            kill_plan_many(&f, &[Pick::Proc(1), Pick::Proc(2)], false)
+                .targets
+                .iter()
+                .all(|t| t.pid != 301)
+        );
+        assert_eq!(kill_plan_proc(&f, 1, false).targets.len(), 1);
     }
 
     #[test]
