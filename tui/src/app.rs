@@ -935,6 +935,7 @@ impl TuiApp {
         // Keep the user's tab and filter when the alert's row is already in view; otherwise
         // widen the view and say so.
         if self.selected_row_index(&f).is_none() {
+            let switched = self.tab != Tab::All;
             let had_filter = !self.filter.is_empty();
             self.tab = Tab::All;
             if had_filter {
@@ -942,7 +943,9 @@ impl TuiApp {
                 self.filter_gen += 1;
             }
             self.ensure_rows(&f);
-            self.set_toast(reveal_message(had_filter), true);
+            if let Some(msg) = reveal_message(switched, had_filter) {
+                self.set_toast(msg, true);
+            }
         }
         if let Some(ri) = self.selected_row_index(&f) {
             self.ensure_visible(ri);
@@ -3243,11 +3246,12 @@ fn is_row_selected(f: &Frame, row: Row, sel: Sel) -> bool {
 }
 
 /// What an alert jump says when it had to widen the view to show the alert's row.
-fn reveal_message(cleared_filter: bool) -> &'static str {
-    if cleared_filter {
-        "Cleared the filter and switched to All to show the alert"
-    } else {
-        "Switched to All to show the alert"
+fn reveal_message(switched_tab: bool, cleared_filter: bool) -> Option<&'static str> {
+    match (switched_tab, cleared_filter) {
+        (true, true) => Some("Cleared the filter and switched to All to show the alert"),
+        (true, false) => Some("Switched to All to show the alert"),
+        (false, true) => Some("Cleared the filter to show the alert"),
+        (false, false) => None,
     }
 }
 

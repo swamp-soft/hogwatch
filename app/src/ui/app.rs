@@ -51,6 +51,17 @@ fn step_tab(tab: Tab, step: i32) -> Tab {
     TAB_ORDER[(i + step).rem_euclid(n) as usize]
 }
 
+/// What an alert click says when it had to widen the view to show the alert's row, naming only
+/// what changed.
+fn reveal_message(switched_tab: bool, cleared_filter: bool) -> Option<&'static str> {
+    match (switched_tab, cleared_filter) {
+        (true, true) => Some("Cleared the filter and switched to All to show the alert"),
+        (true, false) => Some("Switched to All to show the alert"),
+        (false, true) => Some("Cleared the filter to show the alert"),
+        (false, false) => None,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Sel {
     Group(u64),
@@ -432,15 +443,11 @@ impl eframe::App for HogApp {
         }
         // On the process dashboard Tab steps through the category tabs, as in the terminal UI.
         // Left to egui it would focus a button, and a focused button takes Space and Enter.
-        let dashboard = self.editor.is_none()
-            && self.kill.is_none()
-            && self.management.is_none()
-            && !self.room.open
-            && !self.sensors.open
-            && self.specs.page.is_none()
-            && !self.setup.is_open()
-            && !ctx.memory(|m| m.has_focus(Self::filter_id()));
-        if dashboard {
+        let dashboard =
+            !self.overlay_open() && !Self::typing(ctx) && !egui::Popup::is_any_open(ctx);
+        if !dashboard {
+            self.tab_steps = 0;
+        } else {
             input.events.retain(|e| match e {
                 egui::Event::Key {
                     key: Key::Tab,
@@ -744,6 +751,24 @@ impl HogApp {
         Id::new("hogwatch-filter-box")
     }
 
+    /// A dialog or full view covers the process dashboard. Its own controls keep keyboard focus.
+    fn overlay_open(&self) -> bool {
+        self.editor.is_some()
+            || self.kill.is_some()
+            || self.management.is_some()
+            || self.room.open
+            || self.sensors.open
+            || self.specs.page.is_some()
+            || self.setup.is_open()
+    }
+
+    /// The user is typing: the filter or another text field has keyboard focus.
+    fn typing(ctx: &egui::Context) -> bool {
+        let filter_id = Self::filter_id();
+        ctx.memory(|m| m.focused())
+            .is_some_and(|id| id == filter_id || egui::TextEdit::load_state(ctx, id).is_some())
+    }
+
     fn show_room(&mut self, ctx: &egui::Context, f: &Frame) {
         use super::room::{Action, Management, Outcome, View};
         let view = View {
@@ -864,17 +889,17 @@ impl HogApp {
         // Shortcuts switch off only while the user is typing. Any other focus (a button reached
         // with the keyboard) is dropped, so it can neither swallow the arrows nor take Space or
         // Enter as a click.
-        let focused = ctx.memory(|m| m.focused());
-        let wants_kb = focused
-            .is_some_and(|id| id == filter_id || egui::TextEdit::load_state(ctx, id).is_some());
-        if let Some(id) = focused
+        // Dialogs and full views (the End confirmation, sensors, the Room) keep their focus.
+        let wants_kb = Self::typing(ctx);
+        let dashboard = !self.overlay_open();
+        if dashboard
             && !wants_kb
-            && !self.room.open
+            && let Some(id) = ctx.memory(|m| m.focused())
         {
             ctx.memory_mut(|m| m.surrender_focus(id));
         }
         let tab_steps = std::mem::take(&mut self.tab_steps);
-        if tab_steps != 0 && self.kill.is_none() && !self.room.open && !self.sensors.open {
+        if tab_steps != 0 && dashboard {
             self.tab = step_tab(self.tab, tab_steps);
         }
 
@@ -1829,6 +1854,7 @@ impl HogApp {
                 if let Some(sel) = self.reveal.take()
                     && !self.rows.iter().any(|&r| is_sel(f, r, sel))
                 {
+                    let switched = self.tab != Tab::All;
                     let had_filter = !self.filter.is_empty();
                     self.tab = Tab::All;
                     if had_filter {
@@ -1836,14 +1862,9 @@ impl HogApp {
                         self.filter_gen += 1;
                     }
                     self.ensure_rows(f);
-                    self.set_toast(
-                        if had_filter {
-                            "Cleared the filter and switched to All to show the alert"
-                        } else {
-                            "Switched to All to show the alert"
-                        },
-                        true,
-                    );
+                    if let Some(msg) = reveal_message(switched, had_filter) {
+                        self.set_toast(msg, true);
+                    }
                 }
 
                 if self.rows.is_empty() {
@@ -2530,8 +2551,12 @@ impl HogApp {
                 // The same keys as the terminal UI: Y ends, N or Esc cancels, T includes children.
                 let (key_yes, key_no, key_tree) = ui.input(|i| {
                     let bare = !(i.modifiers.ctrl || i.modifiers.alt || i.modifiers.command);
+                    // A held Y repeating from before the dialog opened must not end anything.
+                    let fresh_y = i.events.iter().any(|e| {
+                        matches!(e, egui::Event::Key { key: Key::Y, pressed: true, repeat: false, .. })
+                    });
                     (
-                        bare && i.key_pressed(Key::Y),
+                        bare && fresh_y,
                         bare && i.key_pressed(Key::N),
                         bare && i.key_pressed(Key::T),
                     )
@@ -2555,7 +2580,7 @@ impl HogApp {
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         let b = egui::Button::new(RichText::new("End now").color(Color32::WHITE)).fill(theme::crit());
                         let end = ui.add_enabled(n > 0, b).on_hover_text("Y");
-                        if end.clicked() || (key_yes && n > 0) {
+                        if end.clicked() || (key_yes && n > 0 && !close) {
                             confirm = true;
                         }
                     });
@@ -2572,6 +2597,9 @@ impl HogApp {
             {
                 self.kill = Some(kill_plan_proc(f, idx, true));
             }
+        } else if close {
+            // Cancel wins when it arrives in the same frame as a confirmation.
+            self.kill = None;
         } else if confirm {
             let plan = self.kill.take().expect("plan");
             // Advance selection to the next surviving row instead of closing the inspector.
@@ -2607,8 +2635,6 @@ impl HogApp {
                 move || ctx2.request_repaint(),
             );
             self.set_toast("Ending processes…", true);
-        } else if close {
-            self.kill = None;
         }
     }
 
@@ -3761,7 +3787,8 @@ mod interaction_tests {
             for j in 0..2 {
                 f.procs.push(Proc {
                     pid: 900_001 + (gi * 2 + j) as u32 * 2,
-                    ppid: 0,
+                    // proc 0.1 is a child of proc 0.0, so ending proc 0.0 alone would orphan it.
+                    ppid: if gi == 0 && j == 1 { 900_001 } else { 0 },
                     create_time: 7,
                     group: gi,
                     tree_parent: None,
@@ -3949,14 +3976,93 @@ mod interaction_tests {
         assert!(rig.app.selected.is_some());
     }
 
+    fn ending(rig: &Rig) -> bool {
+        rig.app
+            .toast
+            .as_ref()
+            .is_some_and(|(msg, ..)| msg.starts_with("Ending"))
+    }
+
     #[test]
     fn the_end_confirmation_takes_n_and_t_from_the_keyboard() {
         let mut rig = Rig::new();
         let p = &rig.f.procs[0];
         rig.app.selected = Some(Sel::Proc(p.pid, p.create_time));
         rig.key(Key::Delete, Modifiers::NONE);
-        assert!(rig.app.kill.is_some());
+        // Process management is read-only off Windows, where Delete only explains why.
+        assert_eq!(rig.app.kill.is_some(), cfg!(windows));
+        if !cfg!(windows) {
+            return;
+        }
+        assert_eq!(rig.app.kill.as_ref().unwrap().orphan_children, 1);
+        rig.key(Key::T, Modifiers::NONE);
+        let plan = rig
+            .app
+            .kill
+            .as_ref()
+            .expect("T re-plans and keeps the dialog open");
+        assert_eq!(plan.targets.len(), 2, "T includes the child");
         rig.key(Key::N, Modifiers::NONE);
         assert!(rig.app.kill.is_none(), "N cancels");
+        assert!(!ending(&rig));
+    }
+
+    #[test]
+    fn cancel_wins_over_y_and_a_repeated_y_ends_nothing() {
+        if !cfg!(windows) {
+            return;
+        }
+        let mut rig = Rig::new();
+        let p = &rig.f.procs[2];
+        rig.app.selected = Some(Sel::Proc(p.pid, p.create_time));
+        let key = |key, repeat| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat,
+            modifiers: Modifiers::NONE,
+        };
+        // Y held down from before the dialog opened keeps repeating into it.
+        rig.step(vec![key(Key::Y, false)]);
+        rig.key(Key::Delete, Modifiers::NONE);
+        rig.step(vec![key(Key::Y, true)]);
+        assert!(
+            rig.app.kill.is_some() && !ending(&rig),
+            "a repeated Y ends nothing"
+        );
+        rig.step(vec![Event::Key {
+            key: Key::Y,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]);
+        // N and Y in the same frame: cancel wins.
+        rig.step(vec![key(Key::N, false), key(Key::Y, false)]);
+        assert!(rig.app.kill.is_none());
+        assert!(!ending(&rig), "cancel wins over Y");
+    }
+
+    #[test]
+    fn dialogs_keep_keyboard_focus_on_their_buttons() {
+        if !cfg!(windows) {
+            return;
+        }
+        let mut rig = Rig::new();
+        let p = &rig.f.procs[2];
+        rig.app.selected = Some(Sel::Proc(p.pid, p.create_time));
+        rig.key(Key::Delete, Modifiers::NONE);
+        assert!(rig.app.kill.is_some());
+        rig.key(Key::Tab, Modifiers::NONE);
+        let focused = rig.ctx.memory(|m| m.focused());
+        assert!(focused.is_some(), "Tab reaches a button in the dialog");
+        rig.step(vec![]);
+        assert_eq!(
+            rig.ctx.memory(|m| m.focused()),
+            focused,
+            "and it keeps focus"
+        );
+        rig.key(Key::Escape, Modifiers::NONE);
+        assert!(rig.app.kill.is_none());
     }
 }
