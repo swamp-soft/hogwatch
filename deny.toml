@@ -9,7 +9,7 @@ all-features = true
 
 [advisories]
 ignore = [
-    { id = "RUSTSEC-2026-0192", reason = "ttf-parser 0.25.1 via eframe/ab_glyph; reviewed 2026-12-14, revisit before 2027-01-14 (see docs/PUBLISHING.md)" },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser 0.25.1 via eframe/ab_glyph; reviewed 2026-12-18, revisit before 2027-01-14 (see docs/PUBLISHING.md)" },
 ]
 
 [licenses]
@@ -34,6 +34,8 @@ confidence-threshold = 0.8
 [bans]
 multiple-versions = "allow"
 wildcards = "deny"
+# The workspace crates depend on each other by path and are never published.
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"
