@@ -31,6 +31,11 @@ struct Grammar {
     long_optional: &'static [&'static str],
     /// Long options that mean no command runs.
     long_stops: &'static [&'static str],
+    /// Value options, short and long, whose value is free text that often holds spaces
+    /// (`time -f "%e s"`). Linux joins `/proc/<pid>/cmdline` with spaces, so where such a value ends
+    /// can't be known, and using one keeps the wrapper's own name.
+    short_text: &'static str,
+    long_text: &'static [&'static str],
     /// Operands between the options and the command, each validated.
     operands: &'static [Operand],
     /// Arguments containing `=` before the command are environment assignments (`env`, `sudo`).
@@ -64,6 +69,8 @@ const fn grammar(names: &'static [&'static str]) -> Grammar {
         long_values: NO_NAMES,
         long_optional: NO_NAMES,
         long_stops: NO_NAMES,
+        short_text: "",
+        long_text: NO_NAMES,
         operands: &[],
         assignments: false,
         numeric_short: false,
@@ -128,6 +135,8 @@ const GRAMMARS: &[Grammar] = &[
         long_flags: &["portability", "verbose", "append", "quiet"],
         long_values: &["output", "format"],
         long_stops: HELP_VERSION,
+        short_text: "f",
+        long_text: &["format"],
         ..grammar(&["time"])
     },
     // ionice [-c CLASS] [-n LEVEL] [-t] CMD…   (`-p`, `-P`, `-u` act on running processes)
@@ -220,6 +229,8 @@ const GRAMMARS: &[Grammar] = &[
             "wait",
         ],
         long_stops: &["help"],
+        short_text: "s",
+        long_text: &["server-args"],
         ..grammar(&["xvfb-run"])
     },
     // sudo [flags] [-u USER] [-g GROUP] [-D DIR] … [NAME=VALUE…] CMD…
@@ -263,6 +274,8 @@ const GRAMMARS: &[Grammar] = &[
             "validate",
             "host",
         ],
+        short_text: "p",
+        long_text: &["prompt"],
         assignments: true,
         ..grammar(&["sudo"])
     },
@@ -315,6 +328,11 @@ pub(crate) fn wrapped_argv(stem: &str, args: &[String]) -> Option<Vec<String>> {
     rest.first()
         .is_some_and(|cmd| is_program(cmd))
         .then_some(rest)
+}
+
+/// Whether `stem` names a wrapper Hogwatch reads.
+pub(crate) fn is_wrapper(stem: &str) -> bool {
+    find(stem).is_some()
 }
 
 fn find(stem: &str) -> Option<&'static Grammar> {
@@ -374,6 +392,7 @@ fn read_option(g: &Grammar, argv: &[String], i: usize) -> Option<(usize, Option<
         return match (long_option(g, name)?, attached) {
             (Long::Stop, _) | (Long::Flag, Some(_)) => None,
             (Long::Flag, None) | (Long::Optional, _) => Some((1, None)),
+            (Long::Value(canonical), _) if g.long_text.contains(&canonical) => None,
             (Long::Value(canonical), attached) => {
                 let (used, value) = match attached {
                     Some(v) => (1, v),
@@ -398,7 +417,7 @@ fn read_option(g: &Grammar, argv: &[String], i: usize) -> Option<(usize, Option<
         if g.short_flags.contains(c) {
             continue;
         }
-        if !g.short_values.contains(c) {
+        if !g.short_values.contains(c) || g.short_text.contains(c) {
             return None;
         }
         let attached = &cluster[at + c.len_utf8()..];
@@ -499,20 +518,25 @@ fn is_shell_assignment(arg: &str) -> bool {
         && bytes.all(|b| b == b'_' || b.is_ascii_alphanumeric())
 }
 
-/// A token that can name a program. Rejects options, Windows switches (`/nobreak`), bare numbers
-/// and tokens starting with punctuation. Linux joins `/proc/<pid>/cmdline` with spaces, so an
-/// option value containing spaces (`xvfb-run -s "-screen 0 …"`) splits into words that must not
-/// be taken for the command.
+/// A token that can name a program. Rejects options, Windows switches (`/nobreak`), numbers,
+/// directories (`.`, `../`, `/tmp/`) and tokens starting with other punctuation.
+///
+/// Linux joins `/proc/<pid>/cmdline` with spaces, so a value containing spaces splits into words.
+/// This rejects the split words that can't be programs (`-s "-screen 0 …"` leaves `0`); a word that
+/// could be one (a path value `-o "run log.txt"` leaves `log.txt`) can't be told apart here.
 fn is_program(tok: &str) -> bool {
     let Some(first) = tok.chars().next() else {
         return false;
     };
+    if tok.chars().all(|c| matches!(c, '.' | '~' | '/' | '\\')) || tok.ends_with(['/', '\\']) {
+        return false;
+    }
     if let Some(rest) = tok.strip_prefix('/')
         && !rest.contains('/')
     {
         return false;
     }
-    if tok.bytes().all(|b| b.is_ascii_digit()) {
+    if tok.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
         return false;
     }
     first.is_alphanumeric() || matches!(first, '.' | '_' | '~' | '/' | '\\')
@@ -535,10 +559,6 @@ fn split_simple(s: &str) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn is_wrapper(stem: &str) -> bool {
-        find(stem).is_some()
-    }
 
     fn argv(s: &str) -> Vec<String> {
         s.split_whitespace().map(str::to_string).collect()
@@ -720,7 +740,7 @@ mod tests {
         for (stem, args) in [
             ("time", "-v cargo build"),
             ("time", "-p -o stats.txt cargo build"),
-            ("time", "--format=%e --output stats.txt cargo build"),
+            ("time", "--output=stats.txt -a --quiet cargo build"),
             ("time", "-lh cargo build"),
             ("ionice", "-c 3 cargo build"),
             ("ionice", "-c2 -n7 -t cargo build"),
@@ -807,10 +827,10 @@ mod tests {
     fn xvfb_run_sudo_and_doas_unwrap() {
         for (stem, args) in [
             ("xvfb-run", "-a pytest -q"),
-            ("xvfb-run", "-s -screen pytest -q"),
+            ("xvfb-run", "-a -n 99 -e /tmp/xvfb.err pytest -q"),
             (
                 "xvfb-run",
-                "--server-args=-screen --auto-servernum pytest -q",
+                "--auto-servernum --error-file=/tmp/xvfb.err pytest -q",
             ),
             ("sudo", "pytest -q"),
             ("sudo", "-u build -E pytest -q"),
@@ -847,6 +867,107 @@ mod tests {
             ("time", "-f %e %M cargo build"),
         ] {
             assert_eq!(wrapped(stem, args), None, "{stem} {args}");
+        }
+    }
+
+    #[test]
+    fn free_text_values_keep_the_wrapper_name() {
+        // Each value is one argument here, as Windows and macOS report it, and the result is the
+        // same: on Linux the same runs arrive space-joined, and `-s "-nolisten tcp" pytest` would
+        // otherwise read as a command named `tcp`.
+        let one_value = |stem: &str, before: &[&str], value: &str| {
+            let mut args: Vec<String> = before.iter().map(|a| a.to_string()).collect();
+            args.push(value.to_string());
+            args.extend(argv("pytest -q"));
+            wrapped_argv(stem, &args)
+        };
+        for (stem, before, value) in [
+            ("xvfb-run", &["-s"][..], "-nolisten tcp"),
+            ("xvfb-run", &["-as"], "-ac"),
+            ("xvfb-run", &["--server-args"], "-ac"),
+            ("xvfb-run", &[], "--server-args=-ac"),
+            ("time", &["-f"], "Elapsed time: %e"),
+            ("time", &["-pf"], "%e"),
+            ("time", &["--form"], "%e"),
+            ("sudo", &["-p"], "Password for %u: "),
+            ("sudo", &["-u", "build", "--prompt"], "pw: "),
+            ("sudo", &[], "--prom=pw"),
+        ] {
+            assert_eq!(
+                one_value(stem, before, value),
+                None,
+                "{stem} {before:?} {value:?}"
+            );
+        }
+        for (stem, args) in [
+            ("xvfb-run", "-s -nolisten tcp pytest -q"),
+            ("xvfb-run", "-s-ac pytest -q"),
+            ("time", "-f Elapsed time: %e pytest -q"),
+            ("time", "-f%e pytest -q"),
+            ("sudo", "-p Password for %u: pytest -q"),
+            ("sudo", "-ppw: pytest -q"),
+        ] {
+            assert_eq!(wrapped(stem, args), None, "{stem} {args}");
+        }
+        // Other value options still read, and the same letters after the command are its own.
+        for (stem, args, cmd) in [
+            ("sudo", "-u build -g wheel pytest -q", "pytest -q"),
+            ("xvfb-run", "-a pytest -s", "pytest -s"),
+            ("time", "-p make -f build.mk", "make -f build.mk"),
+            ("sudo", "-u build ssh -p 2222 host", "ssh -p 2222 host"),
+        ] {
+            assert_eq!(wrapped(stem, args).as_deref(), Some(cmd), "{stem} {args}");
+        }
+    }
+
+    #[test]
+    fn grammars_are_consistent() {
+        for g in GRAMMARS {
+            let name = g.names[0];
+            for c in g.short_text.chars() {
+                assert!(g.short_values.contains(c), "{name} -{c} must take a value");
+            }
+            for long in g.long_text {
+                assert!(
+                    g.long_values.contains(long),
+                    "{name} --{long} must take a value"
+                );
+            }
+            let mut shorts: Vec<char> = [g.short_flags, g.short_values, g.short_stops]
+                .concat()
+                .chars()
+                .collect();
+            let count = shorts.len();
+            shorts.sort_unstable();
+            shorts.dedup();
+            assert_eq!(shorts.len(), count, "{name} repeats a short option");
+            let longs = [g.long_flags, g.long_values, g.long_optional, g.long_stops];
+            let mut all: Vec<&str> = longs.iter().flat_map(|l| l.iter().copied()).collect();
+            let count = all.len();
+            all.sort_unstable();
+            all.dedup();
+            assert_eq!(all.len(), count, "{name} repeats a long option");
+        }
+    }
+
+    #[test]
+    fn a_command_must_look_like_a_program() {
+        for tok in [
+            "cargo",
+            "./run.sh",
+            "../bin/run",
+            "~/bin/run",
+            "_tool",
+            "D:\\sim\\x.exe",
+            "/usr/bin/x",
+        ] {
+            assert!(is_program(tok), "{tok}");
+        }
+        for tok in [
+            "", ".", "..", "~", "./", "../", "~/", "//", ".\\", "/tmp/", "bin\\", "-x", "/nobreak",
+            "42", "0.5", ".5", "%e", ":",
+        ] {
+            assert!(!is_program(tok), "{tok}");
         }
     }
 

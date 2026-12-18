@@ -67,7 +67,7 @@ pub fn classify(f: &ProcFacts<'_>) -> Class {
     let tool = classify_tool(stem, &args, f.cmdline);
     // A pass-through wrapper (`timeout 3600 ffmpeg …`) keeps its own role and tool kind, so
     // orphan, watcher and kill rules see the wrapper itself. Only its names follow the command.
-    let (label, app_name) = match wrapped_names(stem, &args, f.exe_path, f.system_root) {
+    let (label, app_name) = match wrapped_names(stem, &args, f) {
         Some(w) => (
             truncate_label(&format!("{stem} · {}", w.label), MAX_LABEL_CHARS),
             w.app_name,
@@ -1359,15 +1359,17 @@ struct WrappedNames {
 ///
 /// Windows ships its own `timeout.exe` (a pause: `timeout /t 10`) and `sudo.exe`. Executables under
 /// `%SystemRoot%` are never read as wrappers.
-fn wrapped_names(
-    stem: &str,
-    args: &[String],
-    exe_path: Option<&str>,
-    system_root: Option<&str>,
-) -> Option<WrappedNames> {
-    if exe_path.is_some_and(|p| tail_under_windows_root(p, system_root).is_some()) {
+fn wrapped_names(stem: &str, args: &[String], f: &ProcFacts<'_>) -> Option<WrappedNames> {
+    if !crate::wrappers::is_wrapper(stem) {
         return None;
     }
+    let system_root = f.system_root;
+    if f.exe_path
+        .is_some_and(|p| tail_under_windows_root(p, system_root).is_some())
+    {
+        return None;
+    }
+    let args = own_arguments(stem, args, f)?;
     let mut argv = crate::wrappers::wrapped_argv(stem, args)?;
     for _ in 1..MAX_WRAPPER_DEPTH {
         let program = argv.first()?;
@@ -1393,6 +1395,61 @@ fn wrapped_names(
     let path = program.contains(['/', '\\']).then_some(program.as_str());
     let app_name = plain_app_name(command, tool, &label, path);
     Some(WrappedNames { label, app_name })
+}
+
+/// Shells that run wrapper scripts by `#!` line.
+const SCRIPT_SHELLS: &[&str] = &["sh", "bash", "dash", "ash", "zsh", "ksh"];
+
+/// The wrapper's own arguments.
+///
+/// A wrapper that is a shell script (Debian's `xvfb-run` is `#!/bin/sh`) is reported on Linux with
+/// the script's name, the shell's executable and a command line that starts with the interpreter:
+/// `/bin/sh /usr/bin/xvfb-run -a pytest`, or `/bin/sh -e /usr/bin/xvfb-run …` when the `#!` line
+/// passes a flag. When the command line starts with the executable's own path, [`parse_args`] has
+/// already dropped the interpreter. Either way the wrapper's own arguments follow the script.
+///
+/// A wrapper binary's executable is the wrapper and its command line starts with its own name, so
+/// `sudo sh -c …` is never read this way, even when another user's executable can't be read.
+/// `None` when the command line starts with a shell but the wrapper's script doesn't follow it.
+fn own_arguments<'a>(stem: &str, args: &'a [String], f: &ProcFacts<'_>) -> Option<&'a [String]> {
+    let is_shell =
+        |program: &str| command_stem(program).is_some_and(|s| matches_any_icase(s, SCRIPT_SHELLS));
+    if f.exe_path
+        .and_then(command_stem)
+        .is_some_and(|e| e.eq_ignore_ascii_case(stem))
+    {
+        return Some(args);
+    }
+    let argv0 = f.cmdline.and_then(|c| split_cmdline(c).into_iter().next());
+    if !argv0.as_deref().is_some_and(is_shell) {
+        return Some(args);
+    }
+    let mut rest = match args.split_first() {
+        Some((first, rest)) if is_shell(first) => rest,
+        _ => args,
+    };
+    // `#!/bin/sh -e` passes flags, and `-` or `--` ends them. `-c` and `-s` run commands from a
+    // string or from stdin, not from the script.
+    while let Some((flag, more)) = rest.split_first() {
+        if !flag.starts_with('-') {
+            break;
+        }
+        if !flag.starts_with("--") && flag.contains(['c', 's']) {
+            return None;
+        }
+        rest = more;
+        if flag == "-" || flag == "--" {
+            break;
+        }
+    }
+    match rest.split_first() {
+        Some((script, after))
+            if command_stem(script).is_some_and(|s| s.eq_ignore_ascii_case(stem)) =>
+        {
+            Some(after)
+        }
+        _ => None,
+    }
 }
 
 /// The image stem of a program named on a command line: `D:/sim/solver.exe` → `solver`.
@@ -3780,6 +3837,16 @@ mod tests {
             (xvfb.label.as_str(), xvfb.app_name.as_str()),
             ("xvfb-run", "xvfb-run")
         );
+        // Nor is the tail of a free-text value: `-s "-nolisten tcp"` does not run `tcp`.
+        let tcp = classify(&proc_facts(
+            "xvfb-run",
+            Some("/usr/bin/xvfb-run"),
+            Some("xvfb-run -s -nolisten tcp pytest -q"),
+        ));
+        assert_eq!(
+            (tcp.label.as_str(), tcp.app_name.as_str()),
+            ("xvfb-run", "xvfb-run")
+        );
         // Windows' own timeout.exe reached through another wrapper is the command, not a wrapper.
         let nested = classify(&proc_facts(
             "env.exe",
@@ -3822,6 +3889,119 @@ mod tests {
             assert_eq!(wrapped.app_name, "cargo", "{cmdline}");
             assert_eq!(bare.app_name, image, "{cmdline}");
         }
+    }
+
+    #[test]
+    fn a_wrapper_script_is_read_past_its_interpreter() {
+        // Debian's xvfb-run is a `#!/bin/sh` script: Linux reports the script's name, the shell's
+        // executable and a command line that starts with the interpreter.
+        let direct = classify(&proc_facts(
+            "xvfb-run",
+            Some("/usr/bin/xvfb-run"),
+            Some("xvfb-run -a pytest -q"),
+        ));
+        assert_eq!(direct.app_name, "pytest");
+        assert_eq!(direct.label, "xvfb-run · pytest");
+        let xvfb = |exe: Option<&str>, cmdline: &str| {
+            classify(&proc_facts("xvfb-run", exe, Some(cmdline)))
+        };
+        let dash = Some("/usr/bin/dash");
+        let bash = Some("/usr/bin/bash");
+        for (exe, cmdline) in [
+            // /bin/sh is a link to dash.
+            (dash, "/bin/sh /usr/bin/xvfb-run -a pytest -q"),
+            // The `#!` line names the executable itself, so the interpreter is already dropped.
+            (bash, "/usr/bin/bash /usr/bin/xvfb-run -a pytest -q"),
+            // Flags on the `#!` line; `-` ends them; long options may contain any letter.
+            (dash, "/bin/sh -e /usr/bin/xvfb-run -a pytest -q"),
+            (bash, "/usr/bin/bash -e /usr/bin/xvfb-run -a pytest -q"),
+            (dash, "/bin/sh - /usr/bin/xvfb-run -a pytest -q"),
+            (dash, "/bin/sh -e -- /usr/bin/xvfb-run -a pytest -q"),
+            (bash, "/bin/bash --norc /usr/bin/xvfb-run -a pytest -q"),
+            // Another user's process: the executable can't be read.
+            (None, "/bin/sh /usr/bin/xvfb-run -a pytest -q"),
+        ] {
+            assert_eq!(xvfb(exe, cmdline), direct, "{cmdline}");
+        }
+        for (exe, cmdline) in [
+            // The wrapper script runs nothing, in every form.
+            (dash, "/bin/sh /usr/bin/xvfb-run -h"),
+            (bash, "/usr/bin/bash /usr/bin/xvfb-run -h"),
+            (bash, "/usr/bin/bash /usr/bin/xvfb-run"),
+            (
+                bash,
+                "/usr/bin/bash /usr/bin/xvfb-run -s -nolisten tcp pytest",
+            ),
+            // A shell running a string, stdin or another script is not the wrapper's script.
+            (dash, "/bin/sh -ec /usr/bin/xvfb-run -a pytest"),
+            (bash, "/usr/bin/bash -c /usr/bin/xvfb-run -a pytest"),
+            (dash, "/bin/sh -s /usr/bin/xvfb-run -a pytest"),
+            (dash, "/bin/sh - -e /usr/bin/xvfb-run -a pytest"),
+            (dash, "/bin/sh -- -e /usr/bin/xvfb-run -a pytest"),
+            (dash, "/bin/sh /opt/ci/other.sh -a pytest -q"),
+            (None, "/bin/sh"),
+        ] {
+            let c = xvfb(exe, cmdline);
+            assert_eq!(
+                (c.label.as_str(), c.app_name.as_str()),
+                ("xvfb-run", "xvfb-run"),
+                "{cmdline}"
+            );
+        }
+        // A wrapper binary starts its own command line, so a shell it runs is its command, whether
+        // or not its executable can be read (a setuid sudo seen by another user).
+        for exe in [Some("/usr/bin/sudo"), None] {
+            for (cmdline, label) in [
+                ("sudo /bin/sh /opt/ci/sudo -u root make", "sudo · sh · sudo"),
+                ("sudo sh -c sudo -u build pytest", "sudo · sh · -c"),
+            ] {
+                let c = classify(&proc_facts("sudo", exe, Some(cmdline)));
+                assert_eq!(c.label, label, "{exe:?} {cmdline}");
+            }
+        }
+        // A command line without argv[0] that starts with a shell still belongs to the binary.
+        let bare = classify(&proc_facts(
+            "sudo",
+            Some("/usr/bin/sudo"),
+            Some("sh /opt/ci/sudo -u root make"),
+        ));
+        assert_eq!(bare.label, "sudo · sh · sudo");
+    }
+
+    #[test]
+    fn wrapper_and_program_names_match_in_any_case() {
+        let direct = classify(&proc_facts(
+            "Solver.EXE",
+            Some(r"D:\sim\Solver.EXE"),
+            Some("D:/sim/Solver.EXE relief"),
+        ));
+        let wrapped = classify(&proc_facts(
+            "TIMEOUT.EXE",
+            Some(GIT_TIMEOUT),
+            Some("TIMEOUT.EXE 60 Nice.exe -n 5 D:/sim/Solver.EXE relief"),
+        ));
+        assert_eq!(wrapped.app_name, direct.app_name);
+        assert_eq!(wrapped.label, format!("TIMEOUT · {}", direct.label));
+    }
+
+    #[test]
+    fn wrappers_are_followed_four_deep_and_no_further() {
+        let four = classify(&proc_facts(
+            "timeout",
+            Some("/usr/bin/timeout"),
+            Some("timeout 9 nice env FOO=1 nohup cargo build"),
+        ));
+        assert_eq!(four.app_name, "cargo");
+        assert_eq!(four.label, "timeout · cargo build");
+        // A fifth wrapper is named as the command, and its own arguments are not read.
+        let five = classify(&proc_facts(
+            "timeout",
+            Some("/usr/bin/timeout"),
+            Some("timeout 9 nice env FOO=1 nohup setsid cargo build"),
+        ));
+        assert_eq!(five.app_name, "setsid");
+        assert_eq!(five.label, "timeout · setsid");
+        assert_eq!((five.role, five.tool), (four.role, four.tool));
     }
 
     #[test]
