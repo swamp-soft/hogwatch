@@ -1,4 +1,5 @@
 /target
+/target-*
 /providers/windows/bin/
 /providers/windows/obj/
 /dist

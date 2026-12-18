@@ -5,7 +5,7 @@ $toolsDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 $packageArgs = @{
     packageName    = $env:ChocolateyPackageName
     unzipLocation  = $toolsDir
-    url64bit       = 'https://github.com/<owner>/hogwatch/releases/download/v0.3.0/hogwatch-v0.3.0-x86_64-pc-windows-msvc.zip'
+    url64bit       = 'https://github.com/swamp-soft/hogwatch/releases/download/v0.3.0/hogwatch-v0.3.0-x86_64-pc-windows-msvc.zip'
     checksum64     = '<SHA256_FROM_RELEASE>'
     checksumType64 = 'sha256'
 }

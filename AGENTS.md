@@ -40,7 +40,7 @@ hogwatch/
 │       ├── report.rs      # Bounded agent JSON reports and readiness checks (--agents)
 │       ├── sampler.rs     # Rolling 10-min checkpoint ring, StrPool interning, Frame assembly
 │       ├── kill.rs        # Leaf-first kill planner, cross-group & orphan warnings, async worker
-│       ├── theme.rs       # Shared Theme, 8 curated presets, OLED serpentine pixel-shift, custom .ini loader
+│       ├── theme.rs       # Shared Theme, 9 curated presets, OLED serpentine pixel-shift, custom .ini loader
 │       ├── settings.rs    # Atomic %LOCALAPPDATA%\hogwatch\settings.ini persistence
 │       ├── export.rs      # RFC-8259 pure-ASCII NDJSON streaming (--jsonl)
 │       ├── bench.rs       # Headless latency & RSS benchmark (--bench)
@@ -66,8 +66,9 @@ hogwatch/
 │       ├── app.rs         # Layout, OLED cell shift, keyboard/mouse handling, modals
 │       ├── configure.rs, sensors.rs  # Keyboard dashboard settings and hardware view
 │       ├── displays.rs    # F3 read-only display snapshot
-│       ├── term_linux.rs  # Unix terminal input, output and restore
-│       └── term.rs        # Raw Win32 console I/O, mouse, AltGr, panic/Ctrl-C restore
+│       ├── term.rs        # Shared terminal input vocabulary & platform dispatch
+│       ├── term_windows.rs # Raw Win32 console I/O, mouse, AltGr, panic/Ctrl-C restore
+│       └── term_linux.rs  # Unix terminal input, output and restore (Linux & macOS)
 ├── providers/windows/     # Optional .NET 10 sensor helper, built and tested separately
 ├── themes/                # Custom theme template (`template.ini`) and theme guide (`README.md`)
 ├── docs/                  # `ARCHITECTURE.md`, `PUBLISHING.md`
@@ -110,7 +111,7 @@ hogwatch/
 ### Adding a New AI Agent Detector
 1. Add the variant to `AgentKind` in [`core/src/types.rs`](core/src/types.rs) and add detection rules in [`core/src/classify.rs`](core/src/classify.rs).
 2. Add its display name in `sampler::agent_name` ([`engine/src/sampler.rs`](engine/src/sampler.rs)) and short chip tags in `app/src/ui/app.rs` and `tui/src/app.rs`.
-3. Add its color token to `Theme` (all 8 presets + `.ini` parser/exporter) in [`engine/src/theme.rs`](engine/src/theme.rs) and `GuiPalette` in [`app/src/ui/theme.rs`](app/src/ui/theme.rs).
+3. Add its color token to `Theme` (all 9 presets + `.ini` parser/exporter) in [`engine/src/theme.rs`](engine/src/theme.rs) and `GuiPalette` in [`app/src/ui/theme.rs`](app/src/ui/theme.rs).
 4. Add classification unit tests in `core/src/classify.rs`.
 
 ### Adding or Tuning a Theme

@@ -19,7 +19,7 @@ Hogwatch groups processes by the app or agent that started them. Follow a build 
 
 ## First run
 
-**[Install for Windows, Linux or Mac](docs/START.md)** from a private CI build or compile the locked source. Mac builds cover Apple Silicon and Intel.
+**[Install for Windows, Linux or Mac](docs/START.md)** from [GitHub Releases](https://github.com/swamp-soft/hogwatch/releases) or compile the locked source. Mac builds cover Apple Silicon and Intel.
 
 With the commands on your path, pick the view you need.
 
@@ -41,6 +41,7 @@ With the commands on your path, pick the view you need.
 | **F6** | Hardware | CPU identity, memory, graphics and storage details |
 | **F7** in the terminal | Situation Room | Resource pressure and busy owners on one screen |
 | **F8** | I/O | Network down and up, disk read and write, gateway and DNS latency. Probes run only while asked. |
+| **F9** | Memory | RAM, cache, kernel, commit, swap, GPU memory and paging rates |
 
 **Sensor coverage varies.** Windows can use a separate read-only helper. Linux reads exposed kernel and driver counters. Macs report thermal pressure, temperatures, fan speeds and total system power without elevated rights. Live GPU counters stay unavailable. [Check your hardware coverage](docs/MONITORING.md).
 
@@ -53,6 +54,6 @@ Start with `hogwatch copy-agent-prompt --print` to review the onboarding message
 - [Map displays, identify a busy app and inspect sensors](docs/MONITORING.md)
 - [Tune OLED shifting and share a theme with Pirogue](themes/README.md)
 - [Look up switches, keyboard shortcuts, field units and exit codes](docs/REFERENCE.md)
-- [Explore the architecture](docs/ARCHITECTURE.md) · [Contribute](AGENTS.md) · [Build an archive](docs/PUBLISHING.md) · [MIT license](LICENSE)
+- [Explore the architecture](docs/ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Build an archive](docs/PUBLISHING.md) · Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE)
 
 For a local build, run `cargo build --locked --release --workspace`. Both programs land in `target/release`.

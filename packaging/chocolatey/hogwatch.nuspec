@@ -5,14 +5,14 @@
     <version>0.3.0</version>
     <title>hogwatch</title>
     <authors>hogwatch contributors</authors>
-    <projectUrl>https://github.com/&lt;owner&gt;/hogwatch</projectUrl>
-    <licenseUrl>https://github.com/&lt;owner&gt;/hogwatch/blob/main/LICENSE</licenseUrl>
+    <projectUrl>https://github.com/swamp-soft/hogwatch</projectUrl>
+    <licenseUrl>https://github.com/swamp-soft/hogwatch/blob/main/LICENSE-MIT</licenseUrl>
     <requireLicenseAcceptance>false</requireLicenseAcceptance>
-    <projectSourceUrl>https://github.com/&lt;owner&gt;/hogwatch</projectSourceUrl>
+    <projectSourceUrl>https://github.com/swamp-soft/hogwatch</projectSourceUrl>
     <tags>process-monitor task-manager tui performance gpu rust windows</tags>
     <summary>Native Windows desktop GUI and TrueColor TUI showing which AI agents, tools, games, and stray processes are hogging your PC.</summary>
     <description>hogwatch groups every Windows process under the agent, game, app, or service responsible for it, flags runaways, memory/handle/thread leaks, hung windows, leaked watchers, and security masquerades, and includes both a native OpenGL desktop GUI (hogwatch.exe) and a lightweight 24-bit TrueColor terminal UI (hogwatch-tui.exe).</description>
-    <releaseNotes>https://github.com/&lt;owner&gt;/hogwatch/releases/tag/v0.3.0</releaseNotes>
+    <releaseNotes>https://github.com/swamp-soft/hogwatch/releases/tag/v0.3.0</releaseNotes>
   </metadata>
   <files>
     <file src="tools\**" target="tools" />

@@ -11,14 +11,14 @@
                 └──────────────▲───────────────┘
                                │
                 ┌──────────────┴───────────────┐
-                │       hogwatch-engine        │  Windows and Linux collectors + shared logic
-                │  sampler · kill · fmt · export│  (single NtQuery syscall, PDH/DXGI, IsHungAppWindow)
+                │       hogwatch-engine        │  Windows, Linux, and macOS collectors + shared logic
+                │  sampler · kill · fmt · export│  (NtQuery/procfs/libproc, PDH/DXGI/NVML/IOKit)
                 └───────▲──────────────▲───────┘
                         │              │
         ┌───────────────┴──┐        ┌──┴────────────────┐
-        │   hogwatch.exe   │        │  hogwatch-tui.exe │
-        │  egui / glow GUI │        │  Win32 Console UI │
-        │  (OpenGL desktop)│        │ (terminal + CLI)  │
+        │     hogwatch     │        │   hogwatch-tui    │
+        │  egui / glow GUI │        │  Cross-platform   │
+        │  (OpenGL desktop)│        │  Console UI & CLI │
         └──────────────────┘        └───────────────────┘
 ```
 
@@ -46,7 +46,7 @@
 ### 4. Shared Theme Engine & OLED Burn-In Protection (`engine/src/theme.rs`)
 `engine/src/theme/suite.rs` is the canonical shared palette engine. Pirogue pins a copy alongside the same desktop chrome, theme starter and guide. Host adapters own app-specific defaults, text sanitation and file access.
 
-Both `hogwatch.exe` and `hogwatch-tui.exe` consume a single `Theme` struct and `ThemeRegistry` (8 curated built-ins + `%LOCALAPPDATA%\hogwatch\themes\*.ini` with cycle-safe `extends` inheritance up to depth 4, bounded to 64 files / 64 KB each).
+Both `hogwatch` and `hogwatch-tui` consume a single `Theme` struct and `ThemeRegistry` (9 curated built-ins + shared Swampsoft themes in `%LOCALAPPDATA%\Swampsoft\themes` or `$XDG_CONFIG_HOME/swampsoft/themes` and app-specific `%LOCALAPPDATA%\hogwatch\themes\*.ini`, with cycle-safe `extends` inheritance up to depth 4, bounded to 64 files / 64 KB each; see [`themes/README.md`](../themes/README.md)).
 - When `oled_shift = true`, the GUI reserves an invariant `2r` px outer `#000000` margin (`left = dx, right = 2r - dx, top = dy, bottom = 2r - dy`) and glides along a boustrophedon (serpentine) path across `(2r + 1)²` positions at 1 px per step — keeping inner dimensions strictly constant (zero layout reflow) and scheduling egui wakeups even while paused. The TUI applies the same 1-step serpentine glide across a 2-col × 1-row true-black void when terminal dimensions are `>= 84×26`.
 
 ### 5. Telemetry Streaming & Separate Parquet Flight Recorder

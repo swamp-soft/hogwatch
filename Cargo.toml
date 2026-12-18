@@ -6,7 +6,11 @@ resolver = "3"
 version = "0.3.0"
 edition = "2024"
 rust-version = "1.88"
-license = "MIT"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/swamp-soft/hogwatch"
+readme = "README.md"
+keywords = ["system-monitor", "process-monitor", "tui", "gpu", "agents"]
+categories = ["command-line-utilities", "os"]
 publish = false
 
 [workspace.lints.rust]

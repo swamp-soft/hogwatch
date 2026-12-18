@@ -6,16 +6,16 @@ Each build gives you two programs. **`hogwatch`** opens the desktop. **`hogwatch
 
 ## Choose a download
 
-Open **Actions → CI** in the private repository. Select the successful `main` run for the revision you want. Scroll to **Artifacts**. Downloads expire after seven days. If a download has expired, use the [source build](#build-from-source).
+Open **[GitHub Releases](https://github.com/swamp-soft/hogwatch/releases)** and select the release you want. Download the archive for your machine along with its matching `.sha256` file.
 
-| Machine | Artifact |
+| Machine | Archive |
 | --- | --- |
-| Mac with Apple Silicon | `hogwatch-macOS-ARM64` |
-| Intel Mac | `hogwatch-macOS-X64` |
-| Windows x64 | `hogwatch-Windows-X64` |
-| Linux x86-64 | `hogwatch-Linux-X64` |
+| Mac with Apple Silicon | `hogwatch-v0.3.0-aarch64-apple-darwin.zip` |
+| Intel Mac | `hogwatch-v0.3.0-x86_64-apple-darwin.zip` |
+| Windows x64 | `hogwatch-v0.3.0-x86_64-pc-windows-msvc.zip` |
+| Linux x86-64 | `hogwatch-v0.3.0-x86_64-unknown-linux-gnu.tar.gz` |
 
-Unzip the Actions download once. The inner archive starts with `hogwatch-v0.3.0-` and comes with a `.sha256` file. Run the commands below from the folder containing that pair. Compare the digest before extracting. A checksum detects corruption. Use a build from a source you trust.
+Keep the archive and its `.sha256` file in the same folder, then run the commands below for your platform. Compare the digest before extracting. A checksum detects corruption; use a build from a source you trust or compile from the [source build](#build-from-source).
 
 ## Mac
 
@@ -28,7 +28,7 @@ shasum -a 256 -c "$archive.sha256" && ditto -x -k "$archive" hogwatch-preview
 
 Confirm the checksum printed **OK**. In Finder, drag **Hogwatch.app** from the extracted folder into **Applications** or **Applications** under your home folder. Put both apps together there for Pirogue to find Hogwatch. Keep the command-line tool inside its bundle.
 
-These are private **ad hoc signed** test builds. They have no Developer ID signature or Apple notarization. If macOS blocks a download, use the [source build](#build-from-source). Keep system security settings enabled.
+Mac release archives are **ad hoc signed** without a Developer ID signature or Apple notarization. If macOS Gatekeeper blocks a download, use the [source build](#build-from-source). Keep system security settings enabled.
 
 To try the bundle in this terminal, set `app` to the location you chose. For a per-user installation start with `app="$HOME/Applications/Hogwatch.app"`.
 
@@ -52,7 +52,7 @@ The PATH change lasts for this shell. Launch **Hogwatch** from Finder to try the
 
 ## Windows
 
-For a portable preview, use PowerShell in the download folder. Extract into an empty directory.
+For a portable installation, use PowerShell in the download folder. Extract into an empty directory. Windows release archives are unsigned, so SmartScreen may prompt on first run; if you prefer, use the [source build](#build-from-source).
 
 ```powershell
 $zip = 'hogwatch-v0.3.0-x86_64-pc-windows-msvc.zip'
@@ -88,7 +88,7 @@ Use a current stable Rust toolchain with Cargo (Rust 1.88 or newer). Start at th
 | --- | --- |
 | macOS | Xcode Command Line Tools and a native Rust toolchain |
 | Windows | Visual Studio x64 C++ build tools, Windows SDK and Rust MSVC |
-| Linux | C compiler, linker and `pkg-config` |
+| Linux | C compiler, linker, `pkg-config`, and OpenGL, X11, and Wayland development packages |
 
 ```sh
 cargo test --locked --workspace

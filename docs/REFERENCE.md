@@ -470,4 +470,4 @@ duckdb -c "COPY (SELECT * FROM read_json_auto('trace.jsonl')) TO 'trace.parquet'
 
 - [Contributor guide](../AGENTS.md) and [architecture](ARCHITECTURE.md)
 - [Archive and publishing checks](PUBLISHING.md)
-- [License](../LICENSE) and distribution notices in `THIRD-PARTY-NOTICES.txt`
+- [MIT](../LICENSE-MIT) / [Apache-2.0](../LICENSE-APACHE) licenses and distribution notices in `THIRD-PARTY-NOTICES.txt`

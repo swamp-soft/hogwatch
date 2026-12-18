@@ -279,6 +279,8 @@ def package(meta, output):
         verify_closed_pipe(release / name, "--hardware")
         verify_hardware(release / name)
     verify_closed_pipe(release / BINARIES[1], "--sensors", "--jsonl", "1")
+    verify_closed_pipe(release / BINARIES[1], "--io", "--no-probes", "--jsonl", "1", "--interval", "0.5")
+    verify_closed_pipe(release / BINARIES[1], "--memory", "--jsonl", "1", "--interval", "0.5")
     verify_onboarding(release)
     verify_queue(release)
 
@@ -306,6 +308,18 @@ def package(meta, output):
     for channel in sensor_frame["sensors"]:
         if channel["unit"] != units[channel["group"]]:
             raise ValueError("Sensor has incorrect units")
+    io_frame = json.loads(subprocess.check_output(
+        [release / BINARIES[1], "--io", "--no-probes", "--jsonl", "1", "--interval", "0.5"],
+        timeout=20,
+    ))
+    if not isinstance(io_frame, dict) or io_frame.get("seq") != 1:
+        raise ValueError("Expected one I/O snapshot")
+    memory_frame = json.loads(subprocess.check_output(
+        [release / BINARIES[1], "--memory", "--jsonl", "1", "--interval", "0.5"],
+        timeout=20,
+    ))
+    if not isinstance(memory_frame, dict) or memory_frame.get("seq") != 1:
+        raise ValueError("Expected one memory snapshot")
     agent_frame = json.loads(subprocess.check_output(
         [release / BINARIES[1], "--agents", "--top", "1", "--no-sensors", "--min-idle-cores", "0"],
         timeout=45,
@@ -324,7 +338,7 @@ def package(meta, output):
         stage.mkdir()
         for name in BINARIES:
             shutil.copy2(release / name, stage / name)
-        for name in ("LICENSE", "CHANGELOG.md", "agents/AGENTS.md", "themes/README.md", "themes/template.ini"):
+        for name in ("LICENSE-MIT", "LICENSE-APACHE", "CHANGELOG.md", "agents/AGENTS.md", "themes/README.md", "themes/template.ini"):
             (stage / name).parent.mkdir(exist_ok=True)
             shutil.copyfile(name, stage / name)
         shutil.copyfile("assets/hogwatch.png", stage / "hogwatch.png")

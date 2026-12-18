@@ -127,7 +127,7 @@ pub fn title_bar(
     ui: &mut Ui,
     bar: Rect,
     ink: Ink,
-    can_close: bool,
+    close_disabled_reason: Option<&str>,
     content: impl FnOnce(&mut Ui, Rect) -> [Rect; 2],
 ) {
     let id = frame_id(ui.ctx().viewport_id());
@@ -172,7 +172,7 @@ pub fn title_bar(
     ];
     for (index, label) in labels.into_iter().enumerate() {
         let rect = button(index);
-        let enabled = index != 2 || can_close;
+        let enabled = index != 2 || close_disabled_reason.is_none();
         let hit = ui.interact(
             rect,
             Id::new(("window-command", index)),
@@ -209,7 +209,7 @@ pub fn title_bar(
         hit.on_hover_text(if enabled {
             label
         } else {
-            "Wait for the storage operation to finish"
+            close_disabled_reason.unwrap_or(label)
         });
     }
     // A modal can overlap the header at minimum height. Its text input and
@@ -541,7 +541,8 @@ mod interaction_tests {
                         danger: Color32::RED,
                         on_danger: Color32::WHITE,
                     };
-                    title_bar(ui, ui.max_rect(), ink, !busy, |_, mut body| {
+                    let reason = busy.then_some("Busy");
+                    title_bar(ui, ui.max_rect(), ink, reason, |_, mut body| {
                         body.max.x = 250.;
                         [body, Rect::NOTHING]
                     });

@@ -45,7 +45,7 @@ Use `-Dashboard`, `-Sensors` or `-Room` to override the saved startup view. Wind
 
 Start the script in a normal PowerShell window after reviewing the files. The optional script reuses a running helper in your Windows session or prompts to elevate the helper. If you cancel a desktop launch, the desktop still opens with native sensors. In helper-only mode cancellation returns an error. It uses paths relative to its own location.
 
-Keep the published files together. This framework-dependent build needs the .NET 10 x64 runtime. The optional helper and its dependencies are outside the default release archives. Review third-party terms before redistributing them.
+Keep the published files together. This framework-dependent build needs the .NET 10 x64 runtime. The optional helper and its dependencies are outside the default release archives. In particular, `LibreHardwareMonitorLib` is licensed under **MPL-2.0**; review all third-party terms (including MPL-2.0 source-availability obligations) before redistributing the helper.
 
 ### Verify the connection without hardware
 

@@ -8,7 +8,7 @@ use hogwatch_core::{AgentKind, OwnerKind, Role, Severity, ToolKind};
 use std::path::PathBuf;
 
 const HOG_ID: &str = "hog";
-/// Graphite with neon blue and violet, made for Annie. Never the default.
+/// Graphite with neon blue and violet accents. Never the default.
 pub const AIRCEO_ID: &str = "airceo";
 pub const DEFAULT_THEME: &str = HOG_ID;
 
@@ -51,6 +51,8 @@ impl Theme {
         tool_color_for(t, self.light, self.oled_shift, self.text3)
     }
 
+    /// Louisiana wild hog. Copper, water, cypress and iris identify CPU,
+    /// memory, GPU and VRAM respectively, on bristle brown and tusk ivory.
     pub fn hog() -> Self {
         Self {
             id: HOG_ID.into(),

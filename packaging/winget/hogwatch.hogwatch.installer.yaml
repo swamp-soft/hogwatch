@@ -10,7 +10,7 @@ NestedInstallerFiles:
     PortableCommandAlias: hogwatch-tui
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/<owner>/hogwatch/releases/download/v0.3.0/hogwatch-v0.3.0-x86_64-pc-windows-msvc.zip
+    InstallerUrl: https://github.com/swamp-soft/hogwatch/releases/download/v0.3.0/hogwatch-v0.3.0-x86_64-pc-windows-msvc.zip
     InstallerSha256: <SHA256_FROM_RELEASE>
 ManifestType: installer
 ManifestVersion: 1.6.0

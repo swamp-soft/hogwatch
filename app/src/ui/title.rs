@@ -316,7 +316,7 @@ pub fn row(ui: &mut Ui, rect: Rect, k: f32, page: &str, draw: impl FnOnce(&mut B
         danger: theme::crit(),
         on_danger: theme::bg(),
     };
-    chrome::title_bar(ui, rect, ink, true, |ui, r| {
+    chrome::title_bar(ui, rect, ink, None, |ui, r| {
         // Zooming the UI can reduce the available logical width below the
         // normal window minimum. Reserve the caption and management controls.
         let k = k.min((r.width() / 575.).max(0.1));

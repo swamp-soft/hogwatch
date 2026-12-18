@@ -255,8 +255,7 @@ other_ai = {other_ai}
         )
     }
 
-    /// Louisiana wild hog. Copper, water, cypress and iris identify CPU,
-    /// memory, GPU and VRAM respectively, on bristle brown and tusk ivory.
+    /// Cool dark slate built for long sessions.
     pub fn midnight() -> Self {
         Self {
             id: "midnight".into(),

@@ -2,26 +2,26 @@
 
 ## 1. GitHub builds and releases
 
-A push to `main` builds private CI artifacts when the repository is private. Each artifact contains a platform archive and a separate SHA-256 file. The build script runs with Python 3.10+ and the native Rust toolchain. Run `python packaging/release.py` on each platform to create the same layout under `dist/candidate/`. Use `--tag v0.3.0` to enforce version parity. Windows requires the MSVC tools and Windows SDK.
+Every push to `main` builds verified CI artifacts for all four targets, and pushing a `v*` tag publishes a public GitHub Release. Each release asset is a platform archive paired with a `.sha256` file. The build script runs with Python 3.10+ and the native Rust toolchain. Run `python packaging/release.py` on each platform to create the same layout under `dist/candidate/`. Use `--tag v0.3.0` to enforce version parity. Windows requires the MSVC tools and Windows SDK.
 
-- Windows produces `hogwatch-vX.Y.Z-x86_64-pc-windows-msvc.zip`. The script checks imports, CFG instrumentation and function table, manifest and version resources, and local build paths.
-- Linux produces `hogwatch-vX.Y.Z-x86_64-unknown-linux-gnu.tar.gz`. The archive preserves executable permissions and omits local owner names.
-- On the private CI branch, native macOS runners build Apple Silicon and Intel app bundles. Each includes its CLI in `Contents/MacOS`. The archive check verifies Mach-O architecture, ad hoc signatures, extracted versions and executable modes.
-- All packages include the four font licenses copied from the locked `epaint_default_fonts` crate and a target-specific dependency inventory with bundled license texts. Review license changes before updating the lockfile. User guides are linked inside the packaged README so they remain available offline.
+- Windows x64 produces `hogwatch-vX.Y.Z-x86_64-pc-windows-msvc.zip`. The script checks imports, CFG instrumentation and function table, manifest and version resources, and local build paths.
+- Linux x86-64 produces `hogwatch-vX.Y.Z-x86_64-unknown-linux-gnu.tar.gz`. The archive preserves executable permissions and omits local owner names.
+- macOS Apple Silicon (`aarch64-apple-darwin`) and Intel (`x86_64-apple-darwin`) runners each produce a `.zip` containing `Hogwatch.app` with its embedded CLI in `Contents/MacOS`. The archive check verifies Mach-O architecture, ad hoc signatures, extracted versions and executable modes.
+- All packages include `LICENSE-MIT`, `LICENSE-APACHE`, the four font licenses copied from the locked `epaint_default_fonts` crate, and a target-specific dependency inventory (`THIRD-PARTY-NOTICES.txt`) with bundled license texts. Review license changes before updating the lockfile. User guides are linked inside the packaged README so they remain available offline.
 
-Before tagging, check the version in `Cargo.toml`, `CHANGELOG.md` and the distribution templates. Validate the actual ZIP on a clean Windows installation without a VC redistributable, test the Linux tarball on a desktop and over SSH, and review the dependency inventory. Windows builds are unsigned. The CI Mac apps have ad hoc signatures for local review. Obtain distribution identities and validate the signed packages before public distribution.
+Before tagging, check the version in `Cargo.toml`, `CHANGELOG.md` and the distribution templates. Validate the actual ZIP on a clean Windows installation without a VC redistributable, test the Linux tarball on a desktop and over SSH, verify the macOS archives, and review the dependency inventory. Windows builds are unsigned, and macOS app bundles carry ad hoc integrity signatures without Apple notarization.
 
-Only push a version tag when ready to publish. The [release workflow](../.github/workflows/release.yml) requires both native builds and checksums before creating a GitHub release. A branch push never creates a release.
+Only push a version tag when ready to publish. The [release workflow](../.github/workflows/release.yml) requires all four native builds and verified SHA-256 checksums before creating a GitHub release. A branch push never creates a release.
 
 ### Font parser maintenance
 
-Reviewed 2026-12-14. [RUSTSEC-2026-0192](https://rustsec.org/advisories/RUSTSEC-2026-0192.html) marks `ttf-parser 0.25.1` unmaintained. It comes through `eframe → egui → epaint → ab_glyph → owned_ttf_parser`. Retain the locked stack while evaluating an upstream migration compatible with Rust 1.88. The GUI uses bundled and local system fonts. Review by 2027-01-14 or before the next public release, whichever comes first. Use `cargo tree --locked -i ttf-parser` and review current dependency advisories. No advisory is suppressed in CI.
+Reviewed 2026-12-14. [RUSTSEC-2026-0192](https://rustsec.org/advisories/RUSTSEC-2026-0192.html) marks `ttf-parser 0.25.1` unmaintained. It comes through `eframe → egui → epaint → ab_glyph → owned_ttf_parser`. Retain the locked stack while evaluating an upstream migration compatible with Rust 1.88. The GUI uses bundled and local system fonts. Review by 2027-01-14 or before the next public release, whichever comes first. Use `cargo tree --locked -i ttf-parser` and review current dependency advisories. CI tracks this temporary exception in [`deny.toml`](../deny.toml) with the same review deadline.
 
 ## 2. Scoop
 
 Template: [`packaging/scoop/hogwatch.json`](../packaging/scoop/hogwatch.json)
 
-1. Replace `<owner>` and `<SHA256_FROM_RELEASE>` with your repository slug and release zip SHA-256.
+1. Replace `<SHA256_FROM_RELEASE>` with the release zip SHA-256.
 2. Add `hogwatch.json` to your Scoop bucket (or open a PR to `ScoopInstaller/Extras`).
 3. Users install with:
 
@@ -36,7 +36,7 @@ Templates (multi-file manifest format accepted by `winget-pkgs`):
 - [`packaging/winget/hogwatch.hogwatch.locale.en-US.yaml`](../packaging/winget/hogwatch.hogwatch.locale.en-US.yaml)
 - [`packaging/winget/hogwatch.hogwatch.installer.yaml`](../packaging/winget/hogwatch.hogwatch.installer.yaml)
 
-1. Replace `<owner>` and `<SHA256_FROM_RELEASE>`.
+1. Replace `<SHA256_FROM_RELEASE>` with the release zip SHA-256.
 2. Submit the three files under `manifests/h/hogwatch/hogwatch/<version>/` in `microsoft/winget-pkgs` (or via `wingetcreate submit`).
 3. Users install with:
 
@@ -48,7 +48,7 @@ winget install hogwatch.hogwatch
 
 Templates: [`packaging/chocolatey/hogwatch.nuspec`](../packaging/chocolatey/hogwatch.nuspec) and [`tools/chocolateyinstall.ps1`](../packaging/chocolatey/tools/chocolateyinstall.ps1)
 
-1. Replace `<owner>` and `<SHA256_FROM_RELEASE>` in both files.
+1. Replace `<SHA256_FROM_RELEASE>` in `tools/chocolateyinstall.ps1` with the release zip SHA-256.
 2. Pack and test locally:
 
 ```powershell
