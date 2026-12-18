@@ -334,7 +334,7 @@ pub fn apply_visuals(ctx: &egui::Context, t: &Theme) {
         Rgb::blend(t.bg, Rgb(0, 0, 0), 0.72)
     });
     v.faint_bg_color = p.row_alt;
-    v.code_bg_color = to_c32(Rgb::blend(t.panel, t.bg, 0.5));
+    v.code.bg_color = to_c32(Rgb::blend(t.panel, t.bg, 0.5));
     v.window_stroke = Stroke::new(1.0_f32, p.border);
     v.window_corner_radius = CornerRadius::same(10);
     v.menu_corner_radius = CornerRadius::same(8);
@@ -379,7 +379,7 @@ pub fn apply_visuals(ctx: &egui::Context, t: &Theme) {
     v.widgets.open.bg_stroke = Stroke::new(1.0_f32, hov_stroke);
     v.widgets.open.fg_stroke = Stroke::new(1.0_f32, p.text);
     ctx.set_visuals(v);
-    ctx.style_mut(|s| {
+    ctx.global_style_mut(|s| {
         s.spacing.item_spacing = egui::vec2(8.0, 6.0);
         s.spacing.button_padding = egui::vec2(10.0, 4.0);
         s.spacing.interact_size.y = 26.0;
@@ -400,6 +400,18 @@ pub fn apply(ctx: &egui::Context, t: &Theme) {
     apply_visuals(ctx, t);
 }
 
+/// Run one frame without a window. Nothing paints, so the fonts have nowhere to be uploaded.
+#[cfg(test)]
+pub(super) fn headless(
+    ctx: &egui::Context,
+    input: egui::RawInput,
+    draw: impl FnMut(&mut egui::Ui),
+) -> egui::FullOutput {
+    let mut out = ctx.run_ui(input, draw);
+    out.textures_delta.clear();
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -410,8 +422,8 @@ mod tests {
         install_fonts(&ctx);
         for t in hogwatch_engine::theme::builtin_themes() {
             apply_visuals(&ctx, &t);
-            let _ = ctx.run(Default::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let _ = headless(&ctx, Default::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
                     ui.label(egui::RichText::new(&t.name).font(semibold(14.0)));
                     ui.label(egui::RichText::new("mono").font(mono(12.0)));
                 });

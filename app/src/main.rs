@@ -542,7 +542,10 @@ fn main() -> eframe::Result {
     }
     let options = eframe::NativeOptions {
         viewport,
-        vsync: true,
+        glow_options: eframe::egui_glow::GlowConfiguration {
+            vsync: true,
+            ..Default::default()
+        },
         ..Default::default()
     };
     eframe::run_native(

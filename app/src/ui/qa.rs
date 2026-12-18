@@ -4,6 +4,7 @@
 
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use eframe::egui::{self, ColorImage};
 
@@ -44,6 +45,8 @@ pub struct Qa {
     pub last_frame: usize,
     pub prepared: bool,
     pub requested: bool,
+    /// Filled once the picture is written, or fails to be.
+    result: Arc<Mutex<Option<std::io::Result<()>>>>,
 }
 
 impl Qa {
@@ -56,26 +59,31 @@ impl Qa {
             last_frame: 0,
             prepared: false,
             requested: false,
+            result: Arc::default(),
         }
     }
 
-    pub fn take_screenshot_event(&self, ctx: &egui::Context) -> Option<std::io::Result<()>> {
-        ctx.input(|i| {
-            i.raw.events.iter().find_map(|e| match e {
-                egui::Event::Screenshot { image, .. } => Some(write_png(&self.path, image)),
-                _ => None,
-            })
+    /// Writes the picture when the window hands it over.
+    pub fn screenshot(&self) -> egui::ScreenshotCallback {
+        let (path, result) = (self.path.clone(), self.result.clone());
+        egui::ScreenshotCallback::new(move |image| {
+            let written = write_png(&path, &image);
+            *result.lock().unwrap_or_else(|e| e.into_inner()) = Some(written);
         })
+    }
+
+    pub fn take_result(&self) -> Option<std::io::Result<()>> {
+        self.result.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 }
 
 /// Minimal PNG writer: RGBA8, zlib "stored" blocks (no compression), no dependencies.
 pub fn write_png(path: &std::path::Path, img: &ColorImage) -> std::io::Result<()> {
-    let [w, h] = img.size;
+    let [w, h] = img.resolution();
     let mut raw = Vec::with_capacity(h * (w * 4 + 1));
     for y in 0..h {
         raw.push(0u8);
-        for px in &img.pixels[y * w..(y + 1) * w] {
+        for px in &img.pixels()[y * w..(y + 1) * w] {
             raw.extend_from_slice(&px.to_srgba_unmultiplied());
         }
     }

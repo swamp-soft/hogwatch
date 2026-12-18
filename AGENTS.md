@@ -74,7 +74,7 @@ hogwatch/
 ├── themes/                # Custom theme template (`template.ini`) and theme guide (`README.md`)
 ├── docs/                  # `ARCHITECTURE.md`, `PUBLISHING.md`
 ├── packaging/             # Scoop, Winget, Chocolatey, and Microsoft Store MSIX manifests
-└── .github/workflows/     # `ci.yml` (Win/macOS/Linux + MSRV 1.88) and `release.yml`
+└── .github/workflows/     # `ci.yml` (Win/macOS/Linux + MSRV 1.95) and `release.yml`
 ```
 
 ---
@@ -83,7 +83,7 @@ hogwatch/
 
 1. **`hogwatch-core` stays pure, safe, and portable.**
    - `#![forbid(unsafe_code)]`, zero `[dependencies]`, zero I/O, zero clocks, zero `std::env`.
-   - Every change to `core/` must compile and pass tests on Windows, Linux, and macOS (MSRV Rust 1.88, Edition 2024).
+   - Every change to `core/` must compile and pass tests on Windows, Linux, and macOS (MSRV Rust 1.95, Edition 2024).
 2. **Every `unsafe` block requires a `// SAFETY:` proof.**
    - Kernel buffers from `NtQuerySystemInformation` must verify alignment and byte bounds against the kernel-returned length before dereferencing (`utf16_within`, `utf16z_within`, compile-time layout assertions).
 3. **PID-reuse safety & anti-spoofing are sacred.**

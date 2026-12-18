@@ -6,17 +6,18 @@ use hogwatch_engine::sensors::setup::{self, GROUPS, Setup};
 use hogwatch_engine::sensors::{HelperStatus, Monitor};
 
 pub(super) fn notice(
-    ctx: &Context,
+    ui: &mut egui::Ui,
     gap: &str,
     monitor: &Monitor,
     setup: &mut Setup,
     room: bool,
     paused: bool,
 ) {
+    let ctx = &ui.ctx().clone();
     let panel = if room {
-        egui::TopBottomPanel::bottom("room-hardware-gap")
+        egui::Panel::bottom("room-hardware-gap")
     } else {
-        egui::TopBottomPanel::top("hardware-gap")
+        egui::Panel::top("hardware-gap")
     };
     let scale = if room {
         (ctx.content_rect().width() / 2048.).clamp(1., 2.)
@@ -25,14 +26,14 @@ pub(super) fn notice(
     };
     let inset = (6. * scale) as i8;
     panel
-        .exact_height(38. * scale)
+        .exact_size(38. * scale)
         .show_separator_line(false)
         .frame(
             egui::Frame::new()
                 .fill(theme::panel())
                 .inner_margin(Margin::symmetric(16, inset)),
         )
-        .show(ctx, |ui| {
+        .show(ui, |ui| {
             let status = if paused {
                 "Paused"
             } else if setup.pending() {
@@ -85,7 +86,7 @@ pub(super) fn dialog(ctx: &Context, monitor: &Monitor, setup: &mut Setup, paused
     let mut approved = false;
     let d = &monitor.dashboard;
     let mut close = false;
-    let response = egui::Modal::new(egui::Id::new("sensor-setup"))
+    let response = egui::Modal::new(egui::Id::unique("sensor-setup"))
         .frame(
             egui::Frame::new()
                 .fill(theme::card())
@@ -266,16 +267,17 @@ mod tests {
             let mut s = Setup::default();
             let screen = Rect::from_min_size(Pos2::ZERO, size);
             let mut frame = |events| {
-                ctx.run(
+                theme::headless(
+                    &ctx,
                     RawInput {
                         screen_rect: Some(screen),
                         events,
                         ..Default::default()
                     },
-                    |ctx| {
-                        notice(ctx, "CPU and board temperatures", &m, &mut s, room, false);
+                    |ui| {
+                        notice(ui, "CPU and board temperatures", &m, &mut s, room, false);
                         if s.is_open() {
-                            assert!(!dialog(ctx, &m, &mut s, false));
+                            assert!(!dialog(ui.ctx(), &m, &mut s, false));
                         }
                         assert!(!s.pending());
                     },

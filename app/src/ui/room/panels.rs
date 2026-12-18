@@ -348,7 +348,7 @@ impl Board<'_, '_> {
             if matches!(i, 1 | 2)
                 && self
                     .ui
-                    .interact(fields[i], Id::new((kind, "sort", i)), Sense::click())
+                    .interact(fields[i], Id::unique((kind, "sort", i)), Sense::click())
                     .on_hover_text("Sort both workload lists")
                     .clicked()
             {
@@ -378,7 +378,7 @@ impl Board<'_, '_> {
         let focus = &mut self.room.focus;
         list(self.ui, body, kind, height, groups.len(), |ui, rect, i| {
             let g = groups[i];
-            let hit = ui.interact(rect, ui.id().with(("group", g.key)), Sense::click());
+            let hit = ui.interact(rect, ui.scope_id().with(("group", g.key)), Sense::click());
             let p = ui.painter_at(rect);
             row_bg(&p, rect, i, hit.hovered(), *focus == Some(g.key));
             if hit
@@ -622,7 +622,7 @@ impl Board<'_, '_> {
             rows.len(),
             |ui, rect, i| {
                 let (sev, title, reason, key) = &rows[i];
-                let hit = ui.interact(rect, ui.id().with(("alert", i, *key)), Sense::click());
+                let hit = ui.interact(rect, ui.scope_id().with(("alert", i, *key)), Sense::click());
                 let p = ui.painter_at(rect);
                 let col = theme::severity_color(*sev);
                 row_bg(&p, rect, i, hit.hovered(), key.is_some() && key == focus);
@@ -674,7 +674,7 @@ impl Board<'_, '_> {
             .shrink2(vec2(0., 6. * k));
             let hit = self
                 .ui
-                .interact(hit_rect, Id::new(("sensors-mode", i)), Sense::click());
+                .interact(hit_rect, Id::unique(("sensors-mode", i)), Sense::click());
             let active = self.room.all_sensors == (i == 1);
             if hit.clicked() {
                 self.room.all_sensors = i == 1;
@@ -750,7 +750,7 @@ impl Board<'_, '_> {
             |ui, row, i| {
                 let c = channels[i];
                 let s = &c.reading;
-                let hit = ui.interact(row, ui.id().with(&s.id), Sense::click());
+                let hit = ui.interact(row, ui.scope_id().with(&s.id), Sense::click());
                 let p = ui.painter_at(row);
                 row_bg(&p, row, i, hit.hovered(), Some(&s.id) == active);
                 if hit
@@ -868,7 +868,7 @@ impl Board<'_, '_> {
         widgets::sparkline(&p, chart, &points, high + pad - bottom, color);
         let hit = self
             .ui
-            .interact(chart, Id::new("room-history"), Sense::hover());
+            .interact(chart, Id::unique("room-history"), Sense::hover());
         if let Some(pos) = hit.hover_pos()
             && !d.is_empty()
         {

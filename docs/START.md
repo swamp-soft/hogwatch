@@ -94,7 +94,7 @@ From a graphical session, run `./hogwatch`. The Linux collector is read-only. In
 
 ## Build from source
 
-Use a current stable Rust toolchain with Cargo (Rust 1.88 or newer). Start at the repository root with the checked-in lockfile.
+Use a current stable Rust toolchain with Cargo (Rust 1.95 or newer). Start at the repository root with the checked-in lockfile.
 
 | System | Build tools |
 | --- | --- |

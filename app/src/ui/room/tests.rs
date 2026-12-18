@@ -88,15 +88,16 @@ fn management_requires_unlock_and_a_stable_selection() {
         let f = sample();
         let draw = |room: &mut Room, events| {
             let mut action = Action::Stay;
-            let output = ctx.run(
+            let output = theme::headless(
+                &ctx,
                 RawInput {
                     screen_rect: Some(screen),
                     events,
                     ..Default::default()
                 },
-                |ctx| {
+                |ui| {
                     action = room.show(
-                        ctx,
+                        ui,
                         View {
                             frame: &f,
                             monitor: &Monitor::default(),
@@ -186,14 +187,15 @@ fn idle_agent_panel_yields_to_workloads_unless_explicitly_requested_alone() {
     for others in [true, false] {
         let mut layout = Layout::default();
         layout.set_panel(Panel::Workloads, others);
-        let out = ctx.run(
+        let out = theme::headless(
+            &ctx,
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(720., 520.))),
                 ..Default::default()
             },
-            |ctx| {
+            |ui| {
                 let _ = room.show(
-                    ctx,
+                    ui,
                     View {
                         frame: &f,
                         monitor: &Monitor::default(),

@@ -13,11 +13,8 @@ updates:
         patterns: ["core-foundation*", "core-graphics*"]
       compatible:
         update-types: ["minor", "patch"]
-    ignore:
-      # Newer versions change the interface API and need a newer Rust than we support.
-      # Hogwatch and Pirogue share src files, so both apps have to move together.
-      - dependency-name: "eframe"
-        versions: [">=0.34"]
+        # Each new version changes the interface API, and both apps have to move together.
+        exclude-patterns: ["eframe"]
 
   - package-ecosystem: "github-actions"
     directory: "/"

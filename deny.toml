@@ -8,9 +8,7 @@ targets = [
 all-features = true
 
 [advisories]
-ignore = [
-    { id = "RUSTSEC-2026-0192", reason = "ttf-parser 0.25.1 via eframe/ab_glyph; reviewed 2026-12-18, revisit before 2027-01-14 (see docs/PUBLISHING.md)" },
-]
+ignore = []
 
 [licenses]
 allow = [

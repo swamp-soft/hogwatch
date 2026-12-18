@@ -382,7 +382,8 @@ impl HogApp {
     /// Reserve an invariant `2r` px pure-black margin around the viewport and smoothly glide the
     /// entire UI across `[0..=2r, 0..=2r]` by 1 pixel per interval so no static border or text
     /// baseline stays locked on the same OLED subpixels.
-    fn apply_oled_shift(&self, ctx: &egui::Context) -> Option<(u8, u8)> {
+    fn apply_oled_shift(&self, ui: &mut egui::Ui) -> Option<(u8, u8)> {
+        let ctx = &ui.ctx().clone();
         if !self.active_theme.oled_shift {
             return None;
         }
@@ -392,34 +393,34 @@ impl HogApp {
         let bg = theme::bg();
         let empty = egui::Frame::new().fill(bg).inner_margin(Margin::ZERO);
         if dy > 0 {
-            egui::TopBottomPanel::top("oled-shift-top")
-                .exact_height(dy as f32)
+            egui::Panel::top("oled-shift-top")
+                .exact_size(dy as f32)
                 .show_separator_line(false)
                 .frame(empty)
-                .show(ctx, |_| {});
+                .show(ui, |_| {});
         }
         if span > dy {
-            egui::TopBottomPanel::bottom("oled-shift-bot")
-                .exact_height((span - dy) as f32)
+            egui::Panel::bottom("oled-shift-bot")
+                .exact_size((span - dy) as f32)
                 .show_separator_line(false)
                 .frame(empty)
-                .show(ctx, |_| {});
+                .show(ui, |_| {});
         }
         if dx > 0 {
-            egui::SidePanel::left("oled-shift-left")
-                .exact_width(dx as f32)
+            egui::Panel::left("oled-shift-left")
+                .exact_size(dx as f32)
                 .resizable(false)
                 .show_separator_line(false)
                 .frame(empty)
-                .show(ctx, |_| {});
+                .show(ui, |_| {});
         }
         if span > dx {
-            egui::SidePanel::right("oled-shift-right")
-                .exact_width((span - dx) as f32)
+            egui::Panel::right("oled-shift-right")
+                .exact_size((span - dx) as f32)
                 .resizable(false)
                 .show_separator_line(false)
                 .frame(empty)
-                .show(ctx, |_| {});
+                .show(ui, |_| {});
         }
         // Wake egui right when the next shift step arrives, even if live sampling is paused.
         let step = self.active_theme.shift_interval_secs.clamp(10, 600) as u64;
@@ -552,9 +553,9 @@ impl HogApp {
             self.expanded_gen += 1;
         } else if qa.prepared && !qa.requested && qa.frames_seen >= qa.hold_frames.max(5) {
             qa.requested = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(qa.screenshot()));
         }
-        if let Some(result) = qa.take_screenshot_event(ctx) {
+        if let Some(result) = qa.take_result() {
             if let Err(e) = result {
                 let _ = std::fs::write(qa.path.with_extension("err.txt"), e.to_string());
             }
@@ -571,9 +572,7 @@ impl eframe::App for HogApp {
         // The capture harness cannot operate controls, save settings or move
         // windows based on input received while a capture is in progress.
         if self.qa.is_some() {
-            input
-                .events
-                .retain(|e| matches!(e, egui::Event::Screenshot { .. }));
+            input.events.clear();
         }
         // On the process dashboard Tab steps through the category tabs, as in the terminal UI.
         // Left to egui it would focus a button, and a focused button takes Space and Enter.
@@ -619,7 +618,8 @@ impl eframe::App for HogApp {
         }
     }
 
-    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ctx = &ui.ctx().clone();
         if let Some(mut pending) = self.pending_placement.take() {
             match pending.apply(ctx, frame) {
                 Ok(true) => {}
@@ -690,8 +690,8 @@ impl eframe::App for HogApp {
         self.menu_open_last_frame = false;
 
         let Some(f) = self.frame.clone() else {
-            super::title::panel(ctx, "", |_| {});
-            egui::CentralPanel::default().show(ctx, |ui| {
+            super::title::panel(ui, "", |_| {});
+            egui::CentralPanel::default().show(ui, |ui| {
                 ui.centered_and_justified(|ui| {
                     ui.label(RichText::new("Taking the first samples…").color(theme::text2()))
                 });
@@ -709,9 +709,9 @@ impl eframe::App for HogApp {
         } else {
             self.drive_qa(ctx, &f);
         }
-        let oled_offset = self.apply_oled_shift(ctx);
+        let oled_offset = self.apply_oled_shift(ui);
         if self.specs.page.is_none() && (!self.room.open || self.editor.is_some()) {
-            self.header(ctx, &f, oled_offset);
+            self.header(ui, &f, oled_offset);
             if self.specs.page.is_some() || (self.room.open && self.editor.is_none()) {
                 // These pages own their header. Start a clean layout pass instead
                 // of drawing two sets of caption buttons on the navigation click.
@@ -767,7 +767,7 @@ impl eframe::App for HogApp {
             ctx.request_repaint_after(self.io.next_poll(interval));
         }
         if self.specs.page.is_some() {
-            super::specs::show(ctx, &mut self.specs, &f, &self.sensors, self.paused);
+            super::specs::show(ui, &mut self.specs, &f, &self.sensors, self.paused);
             return;
         }
         let room = self.room.open && self.editor.is_none();
@@ -781,7 +781,7 @@ impl eframe::App for HogApp {
                 )
             {
                 super::sensor_setup::notice(
-                    ctx,
+                    ui,
                     gap,
                     &self.sensors,
                     &mut self.setup,
@@ -801,7 +801,7 @@ impl eframe::App for HogApp {
         if let Some(editor) = &mut self.editor {
             use super::configure::Outcome;
             match editor.show(
-                ctx,
+                ui,
                 &f,
                 &self.sensors,
                 self.paused,
@@ -836,13 +836,13 @@ impl eframe::App for HogApp {
             return;
         }
         if self.room.open {
-            self.show_room(ctx, &f);
+            self.show_room(ui, &f);
             return;
         }
         let wide = ctx.content_rect().width() >= 1120. && ctx.content_rect().height() >= 650.;
         if self.sensors.open {
             super::sensors::show(
-                ctx,
+                ui,
                 &mut self.sensors,
                 self.paused,
                 &mut self.sensor_focus,
@@ -855,7 +855,7 @@ impl eframe::App for HogApp {
         if self.io.open {
             use super::iostats::Action;
             match super::iostats::show(
-                ctx,
+                ui,
                 &mut self.io,
                 &self.layout,
                 &mut self.io_page,
@@ -883,16 +883,16 @@ impl eframe::App for HogApp {
             return;
         }
         if self.memory_open {
-            super::memory::show(ctx, &f, self.paused, self.interval);
+            super::memory::show(ui, &f, self.paused, self.interval);
             return;
         }
-        self.cards(ctx, &f);
+        self.cards(ui, &f);
         let compact = self.compact_cards || ctx.content_rect().height() < 740.;
-        if super::iostats::overview(ctx, &self.layout, &self.io, compact) && self.kill.is_none() {
+        if super::iostats::overview(ui, &self.layout, &self.io, compact) && self.kill.is_none() {
             self.open_io();
         }
         if let Some((group, id)) =
-            super::sensors::overview(ctx, &self.layout, &self.sensors, compact, self.dock)
+            super::sensors::overview(ui, &self.layout, &self.sensors, compact, self.dock)
             && self.kill.is_none()
         {
             self.sensor_focus = Some(id);
@@ -909,7 +909,7 @@ impl eframe::App for HogApp {
         if let Some(group) = self.dock {
             use super::sensors::DockAction;
             match super::sensors::dock(
-                ctx,
+                ui,
                 group,
                 &self.sensors.dashboard,
                 &self.layout,
@@ -924,9 +924,9 @@ impl eframe::App for HogApp {
                 DockAction::Stay => {}
             }
         }
-        self.attention(ctx, &f);
-        self.detail(ctx, &f);
-        self.table(ctx, &f);
+        self.attention(ui, &f);
+        self.detail(ui, &f);
+        self.table(ui, &f);
         self.kill_modal(ctx, &f);
         self.toast_overlay(ctx);
     }
@@ -937,7 +937,7 @@ impl eframe::App for HogApp {
 // ------------------------------------------------------------------------------------------------
 impl HogApp {
     fn filter_id() -> Id {
-        Id::new("hogwatch-filter-box")
+        Id::unique("hogwatch-filter-box")
     }
 
     /// A dialog or full view covers the process dashboard. Its own controls keep keyboard focus.
@@ -960,7 +960,8 @@ impl HogApp {
             .is_some_and(|id| id == filter_id || egui::TextEdit::load_state(ctx, id).is_some())
     }
 
-    fn show_room(&mut self, ctx: &egui::Context, f: &Frame) {
+    fn show_room(&mut self, ui: &mut egui::Ui, f: &Frame) {
+        let ctx = &ui.ctx().clone();
         use super::room::{Action, Management, Outcome, View};
         let view = View {
             frame: f,
@@ -975,10 +976,10 @@ impl HogApp {
                 .enabled(Tile::Network)
                 .then_some(&self.io.dashboard),
         };
-        let action = self.room.show(ctx, view);
+        let action = self.room.show(ui, view);
         if let Some(panel) = self.qa.as_ref().and_then(|qa| qa.panel) {
             if let Some(mut dialog) = Management::preview(panel, f, &self.layout) {
-                let _ = dialog.show(ctx, f, &self.sensors, &mut self.layout, self.paused, true);
+                let _ = dialog.show(ui, f, &self.sensors, &mut self.layout, self.paused, true);
             }
             return;
         }
@@ -1009,7 +1010,7 @@ impl HogApp {
         }
         if let Some(management) = &mut self.management {
             let outcome = management.show(
-                ctx,
+                ui,
                 f,
                 &self.sensors,
                 &mut self.layout,
@@ -1338,7 +1339,8 @@ impl HogApp {
     // --------------------------------------------------------------------------------------------
     // Header
     // --------------------------------------------------------------------------------------------
-    fn header(&mut self, ctx: &egui::Context, f: &Frame, oled_offset: Option<(u8, u8)>) {
+    fn header(&mut self, ui: &mut egui::Ui, f: &Frame, oled_offset: Option<(u8, u8)>) {
+        let ctx = &ui.ctx().clone();
         use super::title::{self, Symbol::*};
         let mut picked_theme = None;
         let page = if self.editor.is_some() {
@@ -1350,7 +1352,7 @@ impl HogApp {
         } else {
             ""
         };
-        title::panel(ctx, page, |bar| {
+        title::panel(ui, page, |bar| {
             let w = bar.width();
             if bar
                 .button(Pin, "", self.on_top, "Keep this window above others")
@@ -1575,7 +1577,8 @@ impl HogApp {
     // --------------------------------------------------------------------------------------------
     // Cards (full 4-across / 2×2 or automatic compact 40 px bar when viewport height is tight)
     // --------------------------------------------------------------------------------------------
-    fn cards(&mut self, ctx: &egui::Context, f: &Frame) {
+    fn cards(&mut self, ui: &mut egui::Ui, f: &Frame) {
+        let ctx = &ui.ctx().clone();
         let vp_h = ctx.content_rect().height();
         let compact = self.compact_cards || vp_h < 740.0;
         let m = &f.mem;
@@ -1601,7 +1604,7 @@ impl HogApp {
         };
         let mut target = None;
 
-        egui::TopBottomPanel::top("cards")
+        egui::Panel::top("cards")
             .show_separator_line(false)
             .frame(egui::Frame::new().fill(theme::bg()).inner_margin(Margin {
                 left: 16,
@@ -1609,7 +1612,7 @@ impl HogApp {
                 top: if compact { 8 } else { 12 },
                 bottom: 4,
             }))
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 let gap = 10.0;
                 if compact {
                     let w = ((ui.available_width() - gap * (count - 1) as f32) / count as f32)
@@ -1829,7 +1832,8 @@ impl HogApp {
     // --------------------------------------------------------------------------------------------
     // Attention strip (collapsible, scrollable when expanded, inline batch End button)
     // --------------------------------------------------------------------------------------------
-    fn attention(&mut self, ctx: &egui::Context, f: &Frame) {
+    fn attention(&mut self, ui: &mut egui::Ui, f: &Frame) {
+        let ctx = &ui.ctx().clone();
         let shown: Vec<&hogwatch_engine::model::Alert> = f
             .alerts
             .iter()
@@ -1857,7 +1861,7 @@ impl HogApp {
             3
         };
 
-        egui::TopBottomPanel::top("attention")
+        egui::Panel::top("attention")
             .show_separator_line(false)
             .frame(egui::Frame::new().fill(theme::bg()).inner_margin(Margin {
                 left: 16,
@@ -1865,7 +1869,7 @@ impl HogApp {
                 top: 4,
                 bottom: 4,
             }))
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 egui::Frame::new()
                     .fill(theme::card())
                     .corner_radius(CornerRadius::same(10))
@@ -1994,7 +1998,7 @@ impl HogApp {
                                     );
                                     let resp = ui.interact(
                                         jump_rect,
-                                        Id::new(("alert", k)),
+                                        Id::unique(("alert", k)),
                                         Sense::click(),
                                     );
                                     let p = ui.painter_at(row);
@@ -2069,7 +2073,7 @@ impl HogApp {
                                         );
                                         let bresp = ui.interact(
                                             br,
-                                            Id::new(("alert-kill", k)),
+                                            Id::unique(("alert-kill", k)),
                                             Sense::click(),
                                         );
                                         let bfill = if bresp.hovered() {
@@ -2127,7 +2131,7 @@ impl HogApp {
     // --------------------------------------------------------------------------------------------
     // Table
     // --------------------------------------------------------------------------------------------
-    fn table(&mut self, ctx: &egui::Context, f: &Arc<Frame>) {
+    fn table(&mut self, ui: &mut egui::Ui, f: &Arc<Frame>) {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::bg()).inner_margin(Margin {
                 left: 16,
@@ -2135,7 +2139,7 @@ impl HogApp {
                 top: 6,
                 bottom: 8,
             }))
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 self.toolbar(ui, f);
                 ui.add_space(6.0);
                 let cols = Columns::new(
@@ -2218,7 +2222,7 @@ impl HogApp {
                             if y + h >= viewport.min.y && y <= viewport.max.y {
                                 let resp = ui.interact(
                                     rect,
-                                    Id::new(("row", row_id(f, row))),
+                                    Id::unique(("row", row_id(f, row))),
                                     Sense::click(),
                                 );
                                 let in_multi = self.multi.iter().any(|&s| is_sel(f, row, s));
@@ -2490,7 +2494,7 @@ impl HogApp {
             |key: Option<SortKey>, x_left: f32, x_right: f32, label: &str, right: bool| {
                 let r = Rect::from_x_y_ranges(x_left..=x_right, rect.y_range());
                 let active = key == Some(self.sort);
-                let resp = key.map(|_| ui.interact(r, Id::new(("head", label)), Sense::click()));
+                let resp = key.map(|_| ui.interact(r, Id::unique(("head", label)), Sense::click()));
                 let hovered = resp.as_ref().is_some_and(|r| r.hovered());
                 let col = if active {
                     theme::text()
@@ -2720,7 +2724,8 @@ impl HogApp {
     // --------------------------------------------------------------------------------------------
     // Detail panel (proportional height, close button, zero sparkline overlap, clickable links)
     // --------------------------------------------------------------------------------------------
-    fn detail(&mut self, ctx: &egui::Context, f: &Frame) {
+    fn detail(&mut self, ui: &mut egui::Ui, f: &Frame) {
+        let ctx = &ui.ctx().clone();
         let Some(sel) = self.selected else { return };
         let target = match sel {
             Sel::Proc(pid, ct) => f
@@ -2734,19 +2739,19 @@ impl HogApp {
         let max_h = if vp.width() >= 1032.0 { 206.0 } else { 228.0 };
         // Preserve room for the two-line toolbar, column headings and
         // at least one full group. The facts pane scrolls independently.
-        let table_reserve = if ctx.available_rect().width() < 1080. {
+        let table_reserve = if ui.available_rect_before_wrap().width() < 1080. {
             170.
         } else {
             140.
         };
         let detail_h = (vp.height() * 0.31)
             .clamp(138., max_h)
-            .min((ctx.available_rect().height() - table_reserve).max(112.));
+            .min((ui.available_rect_before_wrap().height() - table_reserve).max(112.));
         let mut close_detail = false;
         let mut action: Option<DetailAction> = None;
 
-        egui::TopBottomPanel::bottom("detail")
-            .exact_height(detail_h)
+        egui::Panel::bottom("detail")
+            .exact_size(detail_h)
             .show_separator_line(false)
             .frame(
                 egui::Frame::new()
@@ -2758,7 +2763,7 @@ impl HogApp {
                         bottom: 10,
                     }),
             )
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 let r = ui.max_rect();
                 ui.painter().line_segment(
                     [
@@ -2825,7 +2830,7 @@ impl HogApp {
         // A combined plan can be re-planned with children; a single one through its anchor.
         let can_widen = plan.orphan_children > 0 && (plan.single_anchor.is_some() || plan.grouped);
 
-        let resp = egui::Modal::new(Id::new("kill-modal"))
+        let resp = egui::Modal::new(Id::unique("kill-modal"))
             .backdrop_color(Color32::from_black_alpha(150))
             .frame(egui::Frame::new().fill(theme::card()).corner_radius(12).inner_margin(22).stroke(Stroke::new(1.0_f32, theme::border())))
             .show(ctx, |ui| {
@@ -3034,7 +3039,7 @@ impl HogApp {
             return;
         };
         let col = if *ok { theme::gpu() } else { theme::crit() };
-        egui::Area::new(Id::new("hogwatch-toast"))
+        egui::Area::new(Id::unique("hogwatch-toast"))
             .order(Order::Foreground)
             .anchor(Align2::RIGHT_BOTTOM, vec2(-18.0, -14.0))
             .interactable(false)
@@ -4315,23 +4320,23 @@ mod interaction_tests {
             rig
         }
 
-        fn step(&mut self, events: Vec<Event>) {
+        fn step(&mut self, mut events: Vec<Event>) {
             self.time += 0.05;
+            events.insert(0, Event::ModifiersChanged(self.mods));
             let mut raw = RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1360., 850.))),
                 time: Some(self.time),
-                modifiers: self.mods,
                 events,
                 ..Default::default()
             };
             self.app.raw_input_hook(&self.ctx, &mut raw);
             let (app, host) = (&mut self.app, &mut self.host);
-            let _ = self.ctx.run(raw, |ctx| app.update(ctx, host));
+            let _ = theme::headless(&self.ctx, raw, |ui| app.ui(ui, host));
         }
 
         fn row_rect(&self, row: Row) -> Rect {
             self.ctx
-                .read_response(Id::new(("row", row_id(&self.f, row))))
+                .read_response(Id::unique(("row", row_id(&self.f, row))))
                 .expect("row drawn")
                 .rect
         }
