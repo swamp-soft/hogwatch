@@ -11,6 +11,7 @@ pub enum Symbol {
     Displays,
     Specs,
     Sensors,
+    Io,
     Dashboard,
     Configure,
     Pause,
@@ -92,6 +93,15 @@ fn symbol(p: &Painter, id: Symbol, c: Pos2, k: f32, color: Color32) {
                 ],
                 stroke,
             ));
+        }
+        Io => {
+            // Down and up arrows side by side.
+            line(-3.5, -6., -3.5, 6.);
+            line(-6.5, 3., -3.5, 6.);
+            line(-0.5, 3., -3.5, 6.);
+            line(3.5, 6., 3.5, -6.);
+            line(0.5, -3., 3.5, -6.);
+            line(6.5, -3., 3.5, -6.);
         }
         Configure => {
             for (y, knob) in [(-4., 2.), (4., -2.)] {

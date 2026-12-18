@@ -54,6 +54,8 @@ pub(super) struct View<'a> {
     pub paused: bool,
     pub fullscreen: bool,
     pub theme_name: &'a str,
+    /// Network and disk totals for the status line, while an I/O tile is on.
+    pub io: Option<&'a hogwatch_engine::iostats::Dashboard>,
 }
 
 impl Room {
@@ -331,6 +333,12 @@ impl Board<'_, '_> {
                 _ => format!("{warnings} alerts"),
             };
             bar.status(&alert, signal, true);
+            if let Some(line) = view
+                .io
+                .and_then(hogwatch_engine::iostats::Dashboard::network_line)
+            {
+                bar.status(&line, theme::text(), false);
+            }
             bar.status(&fmt::local_hms(), theme::text(), false);
             bar.status(
                 &format!("{} processes", f.procs.len()),

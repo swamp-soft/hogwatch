@@ -40,6 +40,7 @@ With the commands on your path, pick the view you need.
 | **F5** in the terminal | Agents | CPU, GPU and combined slots, waiting tasks and leases |
 | **F6** | Hardware | CPU identity, memory, graphics and storage details |
 | **F7** in the terminal | Situation Room | Resource pressure and busy owners on one screen |
+| **F8** | I/O | Network down and up, disk read and write, gateway and DNS latency. Probes run only while asked. |
 
 **Sensor coverage varies.** Windows can use a separate read-only helper. Linux reads exposed kernel and driver counters. Macs report thermal pressure, temperatures, fan speeds and total system power without elevated rights. Live GPU counters stay unavailable. [Check your hardware coverage](docs/MONITORING.md).
 

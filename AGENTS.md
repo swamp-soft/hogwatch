@@ -33,6 +33,7 @@ hogwatch/
 │       ├── linux/         # Linux procfs collectors and read-only process support
 │       ├── macos/         # macOS read-only libproc, Mach CPU and memory collectors
 │       ├── sensors/       # Read-only temperature, RPM and watt providers and channel history
+│       ├── iostats/       # Network, disk, latency probe, TCP and Wi-Fi counters per platform (F8)
 │       ├── dashboard.rs   # Shared tiles, availability, pins, aliases and local RPM warnings
 │       ├── displays/      # Read-only display inventory, model labels, placement and --displays JSON
 │       ├── report.rs      # Bounded agent JSON reports and readiness checks (--agents)

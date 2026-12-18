@@ -18,15 +18,30 @@ pub enum Tile {
     Gpu,
     Vram,
     Sensor(Group),
+    /// Network throughput down and up.
+    Network,
+    /// Disk read and write throughput and operations.
+    Disk,
+    /// Gateway and resolver round trips. Off until turned on: it sends probes.
+    Latency,
 }
 
 impl Tile {
     pub const RESOURCES: [Self; 4] = [Self::Cpu, Self::Memory, Self::Gpu, Self::Vram];
+    /// The I/O tiles, shown in their own row.
+    pub const IO: [Self; 3] = [Self::Network, Self::Disk, Self::Latency];
 
     pub fn all() -> impl Iterator<Item = Self> {
         Self::RESOURCES
             .into_iter()
+            .chain(Self::IO)
             .chain(Group::ALL.into_iter().map(Self::Sensor))
+    }
+
+    /// Tiles that stay off until chosen, because showing them has a cost beyond reading
+    /// counters. The latency tile sends a probe per second to the gateway and resolver.
+    pub fn opt_in(self) -> bool {
+        self == Self::Latency
     }
 
     pub fn title(self) -> &'static str {
@@ -35,6 +50,9 @@ impl Tile {
             Self::Memory => "Memory",
             Self::Gpu => "GPU usage",
             Self::Vram => "Video memory",
+            Self::Network => "Network",
+            Self::Disk => "Disk",
+            Self::Latency => "Latency",
             Self::Sensor(group) => match group {
                 Group::Cpu => "CPU temperature",
                 Group::Gpu => "GPU temperature",
@@ -56,14 +74,15 @@ impl Tile {
             Self::Memory => f.mem.phys_total > 0,
             Self::Gpu => f.gpu.available,
             Self::Vram => f.gpu.available && f.gpu.vram_total > 0,
-            Self::Sensor(_) => false,
+            Self::Sensor(_) | Self::Network | Self::Disk | Self::Latency => false,
         }
     }
 
     /// None means the source is available. An unchecked item can still have a
     /// live source and a checked item can be unavailable on this host.
     pub fn reason(self, f: &Frame, monitor: &Monitor) -> Option<&'static str> {
-        if self.resource_available(f) {
+        // The I/O tiles say in place when their counters are missing.
+        if self.resource_available(f) || Self::IO.contains(&self) {
             return None;
         }
         Some(match self {
@@ -83,6 +102,7 @@ impl Tile {
             }
             Self::Gpu => "No Windows GPU performance counters. Check the display driver.",
             Self::Vram => "The display driver did not report dedicated video memory.",
+            Self::Network | Self::Disk | Self::Latency => return None,
             Self::Sensor(_) if monitor.unavailable => {
                 "Sensor provider timed out or stopped. Hogwatch will retry."
             }
@@ -223,6 +243,10 @@ pub struct Layout {
     pins: BTreeMap<Group, String>,
     aliases: BTreeMap<String, String>,
     fan_minima: BTreeMap<String, u32>,
+    /// Opt-in tiles that are on. See [`Tile::opt_in`].
+    shown: BTreeSet<Tile>,
+    /// Latency targets the user added, as typed: IP addresses or host names.
+    probe_targets: Vec<String>,
     pub start: Start,
     pub displays: crate::displays::Preferences,
 }
@@ -273,6 +297,11 @@ impl Layout {
         value
             .fan_minima
             .retain(|_, rpm| (1..=Self::MAX_RPM).contains(rpm));
+        value.shown.retain(|t| t.opt_in());
+        let targets = std::mem::take(&mut value.probe_targets);
+        for t in targets {
+            let _ = value.add_probe_target(&t);
+        }
         Some(value)
     }
 
@@ -313,9 +342,18 @@ impl Layout {
                 }
             }
         }
-        for tile in draft.hidden.symmetric_difference(&original.hidden) {
+        for tile in draft
+            .hidden
+            .symmetric_difference(&original.hidden)
+            .chain(draft.shown.symmetric_difference(&original.shown))
+        {
             self.set(*tile, draft.enabled(*tile));
         }
+        patch(
+            &mut self.probe_targets,
+            &original.probe_targets,
+            &draft.probe_targets,
+        );
         for panel in draft
             .hidden_panels
             .symmetric_difference(&original.hidden_panels)
@@ -359,14 +397,62 @@ impl Layout {
     }
 
     pub fn enabled(&self, item: Tile) -> bool {
-        !self.hidden.contains(&item)
+        if item.opt_in() {
+            self.shown.contains(&item)
+        } else {
+            !self.hidden.contains(&item)
+        }
     }
 
     pub fn set(&mut self, item: Tile, on: bool) {
-        if on {
-            self.hidden.remove(&item);
-        } else {
-            self.hidden.insert(item);
+        match (item.opt_in(), on) {
+            (true, true) => {
+                self.shown.insert(item);
+            }
+            (true, false) => {
+                self.shown.remove(&item);
+            }
+            (false, true) => {
+                self.hidden.remove(&item);
+            }
+            (false, false) => {
+                self.hidden.insert(item);
+            }
+        }
+    }
+
+    /// Whether any I/O tile needs network or disk counters.
+    pub fn needs_io(&self) -> bool {
+        Tile::IO.into_iter().any(|t| self.enabled(t))
+    }
+
+    /// Whether the latency tile is on, so probes should run while the dashboard shows.
+    pub fn needs_probes(&self) -> bool {
+        self.enabled(Tile::Latency)
+    }
+
+    /// Latency targets the user added, at most [`MAX_CUSTOM`](crate::iostats::probe::MAX_CUSTOM).
+    pub fn probe_targets(&self) -> &[String] {
+        &self.probe_targets
+    }
+
+    /// Adds a latency target after checking it is an IP address or a host name.
+    pub fn add_probe_target(&mut self, text: &str) -> Result<(), &'static str> {
+        let target = crate::iostats::probe::parse_custom(text)?;
+        if self.probe_targets.contains(&target) {
+            return Err("That target is already in the list.");
+        }
+        if self.probe_targets.len() >= crate::iostats::probe::MAX_CUSTOM {
+            return Err("Six targets at most. Remove one first.");
+        }
+        self.probe_targets.push(target);
+        Ok(())
+    }
+
+    /// Removes the added latency target at `index`, if there is one.
+    pub fn remove_probe_target(&mut self, index: usize) {
+        if index < self.probe_targets.len() {
+            self.probe_targets.remove(index);
         }
     }
 
@@ -394,8 +480,10 @@ impl Layout {
             .filter(|t| self.enabled(*t) && t.resource_available(f))
     }
 
+    /// Turns resource and sensor tiles on or off together. The I/O tiles count as resources;
+    /// the latency tile keeps its own choice, because it sends traffic.
     pub fn preset(&mut self, resources: bool, sensors: bool) {
-        for item in Tile::all() {
+        for item in Tile::all().filter(|t| !t.opt_in()) {
             self.set(
                 item,
                 if matches!(item, Tile::Sensor(_)) {
@@ -584,6 +672,57 @@ mod tests {
         assert!(!disk.enabled(Tile::Cpu) && !disk.enabled(Tile::Gpu));
         assert!(!disk.aliases.contains_key("old"));
         assert_eq!(disk.aliases["new"], "New name");
+    }
+
+    #[test]
+    fn the_latency_tile_is_opt_in_and_targets_are_validated() {
+        let mut layout = Layout::default();
+        assert!(layout.enabled(Tile::Network) && layout.enabled(Tile::Disk));
+        assert!(
+            !layout.enabled(Tile::Latency),
+            "probes send traffic: off by default"
+        );
+        assert!(layout.needs_io() && !layout.needs_probes());
+        layout.preset(true, true);
+        assert!(!layout.needs_probes(), "a preset never starts probes");
+        layout.set(Tile::Latency, true);
+        assert!(layout.needs_probes());
+        layout.preset(false, false);
+        assert!(layout.enabled(Tile::Latency) && !layout.enabled(Tile::Network));
+
+        assert!(layout.add_probe_target(" Example.COM ").is_ok());
+        assert!(layout.add_probe_target("[2001:db8::1]").is_ok());
+        assert!(layout.add_probe_target("example.com").is_err(), "duplicate");
+        assert!(layout.add_probe_target("not a host!").is_err());
+        assert!(layout.add_probe_target("224.0.0.1").is_err(), "multicast");
+        assert_eq!(layout.probe_targets(), ["example.com", "2001:db8::1"]);
+        for i in 0..10 {
+            let _ = layout.add_probe_target(&format!("192.0.2.{i}"));
+        }
+        assert_eq!(layout.probe_targets().len(), 6);
+        layout.remove_probe_target(0);
+        layout.remove_probe_target(99);
+        assert_eq!(layout.probe_targets().len(), 5);
+
+        // A hand-edited file can't smuggle in bad targets or opt sensor tiles in.
+        let parsed = Layout::parse(
+            r#"{"shown":["latency","cpu"],"probe_targets":["ok.example","bad host","ok.example"]}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.probe_targets(), ["ok.example"]);
+        assert_eq!(parsed.shown.iter().collect::<Vec<_>>(), [&Tile::Latency]);
+
+        // Two windows editing different things both keep their edits.
+        let base = Layout::default();
+        let mut a = base.clone();
+        a.set(Tile::Latency, true);
+        let mut b = base.clone();
+        b.add_probe_target("192.0.2.1").unwrap();
+        let mut disk = base.clone();
+        disk.merge_edits(&base, &a);
+        disk.merge_edits(&base, &b);
+        assert!(disk.needs_probes());
+        assert_eq!(disk.probe_targets(), ["192.0.2.1"]);
     }
 
     #[test]

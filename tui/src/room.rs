@@ -118,6 +118,14 @@ impl TuiApp {
             t: &self.theme,
             layout: &self.layout,
             sensors: &self.sensors,
+            net: if self
+                .layout
+                .enabled(hogwatch_engine::dashboard::Tile::Network)
+            {
+                self.io.dashboard.network_line()
+            } else {
+                None
+            },
         };
         room.hits.clear();
         if !self.layout.panel(Panel::ALL[room.focus]) {
@@ -241,6 +249,8 @@ struct View<'a> {
     t: &'a Theme,
     layout: &'a Layout,
     sensors: &'a Monitor,
+    /// Network totals for the title, while an I/O tile is on.
+    net: Option<String>,
 }
 
 impl View<'_> {
@@ -253,14 +263,20 @@ impl View<'_> {
         let title = if r.w < 66 {
             format!(" Situation Room   ·   {state}")
         } else {
-            format!(
+            let mut title = format!(
                 " HOGWATCH  /  Situation Room    ·    {state}   ·   {} processes",
                 self.f.procs.len()
-            )
+            );
+            if let Some(net) = &self.net {
+                title += &format!("   ·   {net}");
+            }
+            title
         };
         self.c.fill_rect(Rect::new(r.x, r.y, r.w, 1), ' ', style);
-        self.c.text_elided(r.x, r.y, r.w - 10, &title, style);
-        if r.w >= 98 {
+        let used = self.c.text_elided(r.x, r.y, r.w - 10, &title, style);
+        // The specs fill what the title leaves, so a long title never runs under them.
+        let room = r.w.saturating_sub(72).min(r.w.saturating_sub(used + 15));
+        if r.w >= 98 && room >= 12 {
             let gpu = &self.f.gpu.adapter_name;
             let specs = if r.w >= 134 && !gpu.is_empty() {
                 format!("{}   ·   {gpu}", short_brand())
@@ -268,7 +284,7 @@ impl View<'_> {
                 short_brand().into()
             };
             self.c
-                .text_right(r.right() - 12, r.y, r.w - 72, &specs, self.dim());
+                .text_right(r.right() - 12, r.y, room, &specs, self.dim());
         }
         self.c
             .text_right(r.right() - 1, r.y, 8, &fmt::local_hms(), self.dim());
@@ -313,7 +329,7 @@ impl View<'_> {
                     self.t.vram,
                     fmt::bytes(f.gpu.vram_used),
                 ),
-                Tile::Sensor(_) => continue,
+                Tile::Sensor(_) | Tile::Network | Tile::Disk | Tile::Latency => continue,
             };
             let x = r.x + r.w / n * i as u16;
             let w = r.w / n;

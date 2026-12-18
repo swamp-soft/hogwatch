@@ -261,6 +261,18 @@ impl Editor {
                         hogwatch_engine::fmt::bytes(f.gpu.vram_total)
                     ),
                 ),
+                Tile::Network => (
+                    "Down / up".into(),
+                    "Throughput of the physical interfaces. Opens the I/O page (F8).".into(),
+                ),
+                Tile::Disk => (
+                    "Read / write".into(),
+                    "Throughput and operations per second of every disk.".into(),
+                ),
+                Tile::Latency => (
+                    "Sends probes".into(),
+                    "Round trip and loss to the gateway and DNS resolver. One small probe a second each, only while shown.".into(),
+                ),
                 Tile::Sensor(g) => {
                     match self.layout.selected(d, g) {
                         Some(c) => {

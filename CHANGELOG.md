@@ -23,6 +23,7 @@ All notable changes to `hogwatch` are documented in this file.
 - Fixed Claude Code detection for the native installer, which runs each release from `…/claude/versions/<version>`. On macOS and Linux those sessions appeared as plain processes named after the version. They now form Claude Code agent groups with their child processes.
 
 ### Dashboards and automation
+- Added network and disk I/O (**F8**, `--io`): throughput down and up and read and write first, then per-interface packets, utilization, errors and drops, per-disk operations, latency, busy time and queue depth, gateway and DNS round trips with loss, p95 and jitter, TCP retransmissions and Wi-Fi signal and rates. Network and Disk tiles join the dashboard, the Situation Room shows the network totals, and `hogwatch-tui --io --jsonl N` streams the same numbers. Latency probes are the only traffic Hogwatch sends, run only while asked, and are opt-in on the dashboard. No per-connection data, addresses of this machine, SSIDs, MACs or serial numbers are read.
 - Integrated window controls into the desktop toolbar, including Hardware and Situation Room. Use `--native-frame` for system decorations.
 - Added the **Hog** palette inspired by Louisiana wild hogs. New profiles start with it and saved preferences take precedence.
 - Added `copy-agent-prompt` to both clients. Preview the prompt with `--print` or omit the executable path with `--portable`.

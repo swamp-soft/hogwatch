@@ -49,6 +49,9 @@ OPTIONS:
   --hardware             CPU, GPUs, board, DIMMs and storage health as JSON
   --displays             Report display state and placement as JSON. Use --jsonl to watch
   --sensors              Open hardware sensors or use with --jsonl to log hardware
+  --io                   Open I/O (F8): network and disk throughput, latency. With --jsonl,
+                         stream totals, interfaces, disks, probes, TCP and Wi-Fi
+  --no-probes            With --io --jsonl, send no latency probes (counters only)
   --configure            Choose dashboard tiles and review sensor availability
   --jsonl <N>            Stream N process snapshots as NDJSON to stdout (for DuckDB/Parquet)
   --tui-shot <PATH>      Capture a live TUI frame to PATH (UTF-8 text) and exit
@@ -59,7 +62,7 @@ OPTIONS:
 
 KEYS (inside TUI):
   ↑/↓ j/k Nav   ←/→ Expand/Collapse   / Filter   1-7 Tabs   c/m/g/v/n Sort
-  F2 Configure  F3 Displays  F4 Sensor setup  F5 Agents  F6 Specs  F7 Room  s Sensors  p Theme   d Inspect   Space Pause   z Compact   ? Help   q Quit
+  F2 Configure  F3 Displays  F4 Sensor setup  F5 Agents  F6 Specs  F7 Room  F8 I/O  s Sensors  p Theme   d Inspect   Space Pause   z Compact   ? Help   q Quit
 ";
 
 enum Mode {
@@ -112,6 +115,8 @@ fn main() -> ExitCode {
     let mut jsonl_n: Option<usize> = None;
     let mut dump = false;
     let mut sensors = false;
+    let mut io = false;
+    let mut no_probes = false;
     let mut configure = false;
     let mut display_view = false;
     let mut sensor_setup = false;
@@ -140,6 +145,8 @@ fn main() -> ExitCode {
                 return cli_output(|out| writeln!(out, "hogwatch-tui {VERSION}"));
             }
             "--sensors" => sensors = true,
+            "--io" => io = true,
+            "--no-probes" => no_probes = true,
             "--configure" => configure = true,
             "--display-view" => display_view = true,
             "--sensor-setup" => sensor_setup = true,
@@ -280,6 +287,7 @@ fn main() -> ExitCode {
     if views > 0
         && (views > 1
             || sensors
+            || io
             || bench_n.is_some()
             || jsonl_n.is_some()
             || list_themes
@@ -290,6 +298,14 @@ fn main() -> ExitCode {
     }
     if sensors && (bench_n.is_some() || list_themes || export_theme.is_some()) {
         eprintln!("error: use --sensors alone, with --jsonl, or with --tui-shot");
+        return ExitCode::from(2);
+    }
+    if io && (sensors || bench_n.is_some() || list_themes || export_theme.is_some()) {
+        eprintln!("error: use --io alone, with --jsonl, or with --tui-shot");
+        return ExitCode::from(2);
+    }
+    if no_probes && !(io && jsonl_n.is_some()) {
+        eprintln!("error: --no-probes requires --io --jsonl <N>");
         return ExitCode::from(2);
     }
     let mode_count = usize::from(bench_n.is_some())
@@ -361,6 +377,7 @@ fn main() -> ExitCode {
 
     let launch = Launch {
         sensors,
+        io,
         configure,
         display_view,
         sensor_setup,
@@ -374,6 +391,15 @@ fn main() -> ExitCode {
             let iv = Duration::from_secs_f32(settings.interval);
             if sensors {
                 hogwatch_engine::sensors::stream_jsonl(n, iv, out)
+            } else if io {
+                let layout = hogwatch_engine::dashboard::Layout::load();
+                hogwatch_engine::iostats::stream_jsonl(
+                    n,
+                    iv,
+                    !no_probes,
+                    layout.probe_targets(),
+                    out,
+                )
             } else {
                 export::stream_jsonl(n, iv, out)
             }
@@ -385,6 +411,7 @@ fn main() -> ExitCode {
 
 struct Launch {
     sensors: bool,
+    io: bool,
     configure: bool,
     display_view: bool,
     sensor_setup: bool,
@@ -396,6 +423,7 @@ struct Launch {
 impl Launch {
     fn apply(self, app: &mut TuiApp) {
         if self.sensors
+            || self.io
             || self.configure
             || self.display_view
             || self.sensor_setup
@@ -405,6 +433,9 @@ impl Launch {
             app.hide_room();
         }
         app.sensors.open |= self.sensors;
+        if self.io {
+            app.open_io();
+        }
         if self.configure {
             app.configure();
         } else if self.display_view {
@@ -452,6 +483,10 @@ fn run_shot(
     if app.needs_sensors()
         && let Err(error) = app.sensors.capture()
     {
+        eprintln!("error: {error}");
+        return ExitCode::FAILURE;
+    }
+    if let Err(error) = app.capture_io() {
         eprintln!("error: {error}");
         return ExitCode::FAILURE;
     }

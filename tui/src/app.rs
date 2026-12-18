@@ -6,6 +6,8 @@ mod agents;
 mod configure;
 #[path = "displays.rs"]
 mod displays;
+#[path = "iostats.rs"]
+mod iostats;
 #[path = "room.rs"]
 mod room;
 #[path = "sensor_setup.rs"]
@@ -94,6 +96,8 @@ enum HitAction {
     ToggleCompact,
     Sensor(hogwatch_engine::sensors::Group),
     SensorSetup,
+    /// The I/O dashboard line: open the I/O page.
+    Io,
     ToggleAlertsCollapse,
     ToggleAlertsOpen,
     Sort(SortKey),
@@ -154,6 +158,9 @@ pub struct TuiApp {
     last_oled_pos: (u16, u16),
     theme_changed: bool,
     pub sensors: hogwatch_engine::sensors::Monitor,
+    /// Network and disk counters and latency probes: the I/O page (F8) and dashboard line.
+    pub io: hogwatch_engine::iostats::Monitor,
+    io_page: iostats::Page,
     layout: Layout,
     editor: Option<configure::Editor>,
     screens: Option<displays::Screen>,
@@ -229,6 +236,8 @@ impl TuiApp {
             editor: None,
             screens: None,
             sensors,
+            io: Default::default(),
+            io_page: Default::default(),
             sensor_scroll: 0,
             setup: Default::default(),
             agents: None,
@@ -302,6 +311,14 @@ impl TuiApp {
             self.needs_sensors(),
         );
         dirty |= self.setup.poll(&self.sensors.dashboard);
+        let (io_enabled, io_probe) = self.io_demand();
+        dirty |= self.io.tick(
+            Duration::from_secs_f32(self.interval),
+            self.paused,
+            io_enabled,
+            io_probe,
+            self.layout.probe_targets(),
+        );
         if self.specs.reader.busy() {
             let had_error = self.specs.reader.error.is_some();
             self.specs.reader.poll();
@@ -481,6 +498,17 @@ impl TuiApp {
             self.room_key(key);
             return;
         }
+        if self.io.open && self.io_key(key, mods) {
+            return;
+        }
+        if key == Key::F(8) {
+            if self.io.open {
+                self.io.open = false;
+            } else {
+                self.open_io();
+            }
+            return;
+        }
         if key == Key::F(6) {
             self.show_specs(hogwatch_engine::hardware::Page::Overview);
             return;
@@ -507,6 +535,7 @@ impl TuiApp {
         }
         if matches!(key, Key::Char('s' | 'S')) && !mods.ctrl || self.sensors.open && key == Key::Esc
         {
+            self.io.open = false;
             self.sensors.toggle();
             self.sensor_scroll = 0;
             return;
@@ -704,6 +733,7 @@ impl TuiApp {
             HitAction::ToggleAvg => self.avg_mode = !self.avg_mode,
             HitAction::ToggleCompact => self.compact_cards = !self.compact_cards,
             HitAction::SensorSetup => self.setup.open(),
+            HitAction::Io => self.open_io(),
             HitAction::Sensor(group) => {
                 self.sensors.open = true;
                 self.sensors.dashboard.filter = Some(group);
@@ -1413,6 +1443,10 @@ impl TuiApp {
             self.draw_room(c, Rect::new(ox, oy, w, h));
             return;
         }
+        if self.io.open {
+            self.draw_io(c, Rect::new(ox, oy, w, h));
+            return;
+        }
         if self.sensors.open {
             self.draw_sensors(c, Rect::new(ox, oy, w, h));
             return;
@@ -1459,6 +1493,7 @@ impl TuiApp {
             y += cards_h;
         }
         if h >= 16 {
+            y += self.io_overview(c, Rect::new(ox, y, w, 1));
             y += self.overview(c, Rect::new(ox, y, w, if h >= 24 { 3 } else { 2 }));
         }
 
@@ -3036,13 +3071,13 @@ impl TuiApp {
         let keys = if !self.marks.is_empty() {
             marked.as_str()
         } else if r.w < 56 {
-            " F5 Agents  F6 Specs  F7 Room  ?  q Quit"
+            " F5 Agents  F6 Specs  F7 Room  F8 I/O  ?  q Quit"
         } else if r.w < 76 {
-            " F4 Setup  F5 Agents  F6 Specs  F7 Room  ? Help  q Quit"
+            " F4 Setup  F5 Agents  F6 Specs  F7 Room  F8 I/O  ? Help  q Quit"
         } else if r.w < 111 {
-            " F2 Config  F3 Displays  F4 Setup  F5 Agents  F6 Specs  F7 Room  s Sensors  ?"
+            " F2 Config  F3 Displays  F4 Setup  F5 Agents  F6 Specs  F7 Room  F8 I/O  s Sensors  ?"
         } else {
-            " F2 Config  F3 Displays  F4 Setup  F5 Agents  F6 Specs  F7 Room  s Sensors  / Filter  d Inspect  ? Help  q Quit"
+            " F2 Config  F3 Displays  F4 Setup  F5 Agents  F6 Specs  F7 Room  F8 I/O  s Sensors  / Filter  d Inspect  ? Help  q Quit"
         };
         c.text_elided(
             r.x,
@@ -3234,6 +3269,7 @@ impl TuiApp {
             ("F5", "Agent workloads, slot estimates and queue"),
             ("F6", "CPU, GPU, board, memory and disk specs"),
             ("F7", "Situation Room and live metrics"),
+            ("F8", "I/O: network and disk throughput, latency"),
             (
                 "F2 / ,  ·  s  ·  d  ·  z  ·  a / A",
                 "Configure · Sensors · Inspect · Compact · Alerts",
