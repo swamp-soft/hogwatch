@@ -28,7 +28,13 @@ shasum -a 256 -c "$archive.sha256" && ditto -x -k "$archive" hogwatch-preview
 
 Confirm the checksum printed **OK**. In Finder, drag **Hogwatch.app** from the extracted folder into **Applications** or **Applications** under your home folder. Put both apps together there for Pirogue to find Hogwatch. Keep the command-line tool inside its bundle.
 
-Mac release archives are **ad hoc signed** without a Developer ID signature or Apple notarization. If macOS Gatekeeper blocks a download, use the [source build](#build-from-source). Keep system security settings enabled.
+Mac release archives are **ad hoc signed** without a Developer ID signature or Apple notarization, so macOS blocks the first launch of a downloaded copy. Once the checksum matches:
+
+1. Open **Hogwatch** from Finder and dismiss the warning.
+2. Go to **System Settings → Privacy & Security** and choose **Open Anyway** beside the message about Hogwatch. The button stays for about an hour after the blocked launch.
+3. Confirm with your password.
+
+This allows Hogwatch only. Leave Gatekeeper on for everything else. To avoid the step, use the [source build](#build-from-source).
 
 To try the bundle in this terminal, set `app` to the location you chose. For a per-user installation start with `app="$HOME/Applications/Hogwatch.app"`.
 
