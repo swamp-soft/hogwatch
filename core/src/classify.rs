@@ -65,8 +65,19 @@ pub fn classify(f: &ProcFacts<'_>) -> Class {
     }
 
     let tool = classify_tool(stem, &args, f.cmdline);
-    let label = truncate_label(&plain_label(stem, tool, &args, f.cmdline), MAX_LABEL_CHARS);
-    let app_name = plain_app_name(stem, tool, &label, f.exe_path);
+    // A pass-through wrapper (`timeout 3600 ffmpeg …`) keeps its own role and tool kind, so
+    // orphan, watcher and kill rules see the wrapper itself. Only its names follow the command.
+    let (label, app_name) = match wrapped_names(stem, &args, f) {
+        Some(w) => (
+            truncate_label(&format!("{stem} · {}", w.label), MAX_LABEL_CHARS),
+            w.app_name,
+        ),
+        None => {
+            let label = truncate_label(&plain_label(stem, tool, &args, f.cmdline), MAX_LABEL_CHARS);
+            let app_name = plain_app_name(stem, tool, &label, f.exe_path);
+            (label, app_name)
+        }
+    };
 
     Class {
         role: Role::Plain,
@@ -1332,6 +1343,119 @@ fn classify_tool(stem: &str, args: &[String], cmdline: Option<&str>) -> ToolKind
     }
 
     ToolKind::Other
+}
+
+/// How many nested pass-through wrappers are followed (`timeout 60 nice env python …`).
+const MAX_WRAPPER_DEPTH: usize = 4;
+
+/// The label and group name of the command a pass-through wrapper runs.
+struct WrappedNames {
+    label: String,
+    app_name: String,
+}
+
+/// Names for a wrapper process, taken from the command it runs, as that command would be named if
+/// it had been started directly. `None` when `stem` isn't a wrapper or its arguments don't parse.
+///
+/// Windows ships its own `timeout.exe` (a pause: `timeout /t 10`) and `sudo.exe`. Executables under
+/// `%SystemRoot%` are never read as wrappers.
+fn wrapped_names(stem: &str, args: &[String], f: &ProcFacts<'_>) -> Option<WrappedNames> {
+    if !crate::wrappers::is_wrapper(stem) {
+        return None;
+    }
+    let system_root = f.system_root;
+    if f.exe_path
+        .is_some_and(|p| tail_under_windows_root(p, system_root).is_some())
+    {
+        return None;
+    }
+    let args = own_arguments(stem, args, f)?;
+    let mut argv = crate::wrappers::wrapped_argv(stem, args)?;
+    for _ in 1..MAX_WRAPPER_DEPTH {
+        let program = argv.first()?;
+        // `env FOO=1 C:\Windows\System32\timeout.exe 5` runs Windows' pause, not a wrapper.
+        if tail_under_windows_root(program, system_root).is_some() {
+            break;
+        }
+        let inner = command_stem(program)?;
+        match crate::wrappers::wrapped_argv(inner, &argv[1..]) {
+            Some(next) => argv = next,
+            None => break,
+        }
+    }
+    let (program, rest) = argv.split_first()?;
+    let command = command_stem(program)?;
+    let cmdline = argv.join(" ");
+    let tool = classify_tool(command, rest, Some(&cmdline));
+    let label = truncate_label(
+        &plain_label(command, tool, rest, Some(&cmdline)),
+        MAX_LABEL_CHARS,
+    );
+    // A program given by path can match the path-disambiguated friendly names.
+    let path = program.contains(['/', '\\']).then_some(program.as_str());
+    let app_name = plain_app_name(command, tool, &label, path);
+    Some(WrappedNames { label, app_name })
+}
+
+/// Shells that run wrapper scripts by `#!` line.
+const SCRIPT_SHELLS: &[&str] = &["sh", "bash", "dash", "ash", "zsh", "ksh"];
+
+/// The wrapper's own arguments.
+///
+/// A wrapper that is a shell script (Debian's `xvfb-run` is `#!/bin/sh`) is reported on Linux with
+/// the script's name, the shell's executable and a command line that starts with the interpreter:
+/// `/bin/sh /usr/bin/xvfb-run -a pytest`, or `/bin/sh -e /usr/bin/xvfb-run …` when the `#!` line
+/// passes a flag. When the command line starts with the executable's own path, [`parse_args`] has
+/// already dropped the interpreter. Either way the wrapper's own arguments follow the script.
+///
+/// A wrapper binary's executable is the wrapper and its command line starts with its own name, so
+/// `sudo sh -c …` is never read this way, even when another user's executable can't be read.
+/// `None` when the command line starts with a shell but the wrapper's script doesn't follow it.
+fn own_arguments<'a>(stem: &str, args: &'a [String], f: &ProcFacts<'_>) -> Option<&'a [String]> {
+    let is_shell =
+        |program: &str| command_stem(program).is_some_and(|s| matches_any_icase(s, SCRIPT_SHELLS));
+    if f.exe_path
+        .and_then(command_stem)
+        .is_some_and(|e| e.eq_ignore_ascii_case(stem))
+    {
+        return Some(args);
+    }
+    let argv0 = f.cmdline.and_then(|c| split_cmdline(c).into_iter().next());
+    if !argv0.as_deref().is_some_and(is_shell) {
+        return Some(args);
+    }
+    let mut rest = match args.split_first() {
+        Some((first, rest)) if is_shell(first) => rest,
+        _ => args,
+    };
+    // `#!/bin/sh -e` passes flags, and `-` or `--` ends them. `-c` and `-s` run commands from a
+    // string or from stdin, not from the script.
+    while let Some((flag, more)) = rest.split_first() {
+        if !flag.starts_with('-') {
+            break;
+        }
+        if !flag.starts_with("--") && flag.contains(['c', 's']) {
+            return None;
+        }
+        rest = more;
+        if flag == "-" || flag == "--" {
+            break;
+        }
+    }
+    match rest.split_first() {
+        Some((script, after))
+            if command_stem(script).is_some_and(|s| s.eq_ignore_ascii_case(stem)) =>
+        {
+            Some(after)
+        }
+        _ => None,
+    }
+}
+
+/// The image stem of a program named on a command line: `D:/sim/solver.exe` → `solver`.
+fn command_stem(program: &str) -> Option<&str> {
+    let stem = strip_exe_suffix(basename(program));
+    (!stem.is_empty()).then_some(stem)
 }
 
 fn plain_label(stem: &str, tool: ToolKind, args: &[String], cmdline: Option<&str>) -> String {
@@ -3612,5 +3736,291 @@ mod tests {
             None,
         ));
         assert_eq!(real_def.role, Role::System);
+    }
+
+    // -- Pass-through wrappers ---------------------------------------------------------------------
+
+    const GIT_TIMEOUT: &str = r"C:\Users\me\scoop\apps\git\2.56.0.2\usr\bin\timeout.exe";
+    const SOLVER_RUN: &str =
+        "timeout 5400 D:/sim/target/release/solver.exe relief D:/sim/models/wing.bin 3f9a R";
+
+    #[test]
+    fn a_wrapper_is_named_after_the_command_it_runs() {
+        let wrapper = classify(&proc_facts(
+            "timeout.exe",
+            Some(GIT_TIMEOUT),
+            Some(SOLVER_RUN),
+        ));
+        let worker = classify(&proc_facts(
+            "solver.exe",
+            Some(r"D:\sim\target\release\solver.exe"),
+            Some("D:/sim/target/release/solver.exe relief D:/sim/models/wing.bin"),
+        ));
+        assert_eq!(wrapper.app_name, "solver");
+        assert_eq!(
+            wrapper.app_name, worker.app_name,
+            "groups with a direct launch"
+        );
+        assert_eq!(wrapper.label, "timeout · solver");
+        // Only the names change: the wrapper is still a plain shell helper for orphan detection.
+        assert_eq!(wrapper.role, Role::Plain);
+        assert_eq!(wrapper.tool, ToolKind::Shell);
+
+        // MSYS emulates exec by starting a second timeout.exe with the same arguments.
+        let mut inner = proc_facts("timeout.exe", Some(GIT_TIMEOUT), Some(SOLVER_RUN));
+        inner.pid = 36588;
+        inner.parent_pid = 33820;
+        assert_eq!(classify(&inner), wrapper);
+    }
+
+    #[test]
+    fn wrapped_commands_are_labelled_as_a_direct_launch_would_be() {
+        for (wrapped, direct) in [
+            (
+                "timeout 60 nice -n 5 env FOO=1 cargo build --release",
+                "cargo build --release",
+            ),
+            (
+                "timeout -k 5 1h python3 train.py --epochs 3",
+                "python3 train.py --epochs 3",
+            ),
+            ("timeout 30 bash -c sleep", "bash -c sleep"),
+            ("timeout 30 git fetch origin", "git fetch origin"),
+            ("timeout 30 tail -F worker.log", "tail -F worker.log"),
+        ] {
+            let w = classify(&proc_facts(
+                "timeout",
+                Some("/usr/bin/timeout"),
+                Some(wrapped),
+            ));
+            let program = direct.split(' ').next().unwrap_or_default();
+            let d = classify(&proc_facts(program, None, Some(direct)));
+            assert_eq!(w.app_name, d.app_name, "{wrapped}");
+            assert_eq!(w.label, format!("timeout · {}", d.label), "{wrapped}");
+            assert_eq!(w.tool, ToolKind::Shell, "{wrapped}");
+        }
+        let sudo = classify(&proc_facts(
+            "sudo",
+            Some("/usr/bin/sudo"),
+            Some("sudo -u build -E HOME=/srv cargo build"),
+        ));
+        assert_eq!(sudo.app_name, "cargo");
+        assert_eq!(sudo.label, "sudo · cargo build");
+    }
+
+    #[test]
+    fn split_strings_shell_commands_and_joined_linux_values_read_end_to_end() {
+        let python = classify(&proc_facts("python3", None, Some("python3 -u train.py")));
+        for cmdline in [
+            r#"env -S "python3 -u" train.py"#,
+            // Linux joins argv with spaces, so the same run reads as separate words.
+            "env -S python3 -u train.py",
+        ] {
+            let c = classify(&proc_facts("env", Some("/usr/bin/env"), Some(cmdline)));
+            assert_eq!(c.app_name, python.app_name, "{cmdline}");
+            assert_eq!(c.label, format!("env · {}", python.label), "{cmdline}");
+        }
+        let flock = classify(&proc_facts(
+            "flock",
+            Some("/usr/bin/flock"),
+            Some(r#"flock -n /tmp/build.lock -c "FOO=1 cargo build""#),
+        ));
+        assert_eq!(flock.app_name, "cargo");
+        assert_eq!(flock.label, "flock · cargo build");
+        // A value split by the Linux join is never mistaken for the command.
+        let xvfb = classify(&proc_facts(
+            "xvfb-run",
+            Some("/usr/bin/xvfb-run"),
+            Some("xvfb-run -s -screen 0 1280x1024x24 pytest -q"),
+        ));
+        assert_eq!(
+            (xvfb.label.as_str(), xvfb.app_name.as_str()),
+            ("xvfb-run", "xvfb-run")
+        );
+        // Nor is the tail of a free-text value: `-s "-nolisten tcp"` does not run `tcp`.
+        let tcp = classify(&proc_facts(
+            "xvfb-run",
+            Some("/usr/bin/xvfb-run"),
+            Some("xvfb-run -s -nolisten tcp pytest -q"),
+        ));
+        assert_eq!(
+            (tcp.label.as_str(), tcp.app_name.as_str()),
+            ("xvfb-run", "xvfb-run")
+        );
+        // Windows' own timeout.exe reached through another wrapper is the command, not a wrapper.
+        let nested = classify(&proc_facts(
+            "env.exe",
+            Some(r"C:\Users\me\scoop\apps\git\2.56.0.2\usr\bin\env.exe"),
+            Some(r"env FOO=1 C:\Windows\System32\timeout.exe 5 solver"),
+        ));
+        assert_eq!(nested.app_name, "timeout");
+        assert_eq!(nested.label, "env · timeout");
+    }
+
+    #[test]
+    fn wrapper_roles_and_tool_kinds_never_change() {
+        for (image, path, cmdline) in [
+            ("timeout", "/usr/bin/timeout", "timeout 5 cargo build"),
+            ("nice", "/usr/bin/nice", "nice -n 10 cargo build"),
+            ("nohup", "/usr/bin/nohup", "nohup cargo build"),
+            ("env", "/usr/bin/env", "env FOO=1 cargo build"),
+            ("stdbuf", "/usr/bin/stdbuf", "stdbuf -oL cargo build"),
+            ("time", "/usr/bin/time", "time -v cargo build"),
+            ("ionice", "/usr/bin/ionice", "ionice -c 3 cargo build"),
+            ("taskset", "/usr/bin/taskset", "taskset -c 0-3 cargo build"),
+            ("chrt", "/usr/bin/chrt", "chrt -f 10 cargo build"),
+            ("setsid", "/usr/bin/setsid", "setsid -w cargo build"),
+            ("flock", "/usr/bin/flock", "flock /tmp/l cargo build"),
+            (
+                "caffeinate",
+                "/usr/bin/caffeinate",
+                "caffeinate -i cargo build",
+            ),
+            ("xvfb-run", "/usr/bin/xvfb-run", "xvfb-run -a cargo build"),
+            ("sudo", "/usr/bin/sudo", "sudo cargo build"),
+            ("doas", "/usr/bin/doas", "doas cargo build"),
+        ] {
+            let wrapped = classify(&proc_facts(image, Some(path), Some(cmdline)));
+            let bare = classify(&proc_facts(image, Some(path), Some(image)));
+            assert_eq!(wrapped.role, bare.role, "{cmdline}");
+            assert_eq!(wrapped.tool, bare.tool, "{cmdline}");
+            assert_eq!(wrapped.agent_detail, bare.agent_detail, "{cmdline}");
+            assert_eq!(wrapped.game_title, bare.game_title, "{cmdline}");
+            assert_eq!(wrapped.app_name, "cargo", "{cmdline}");
+            assert_eq!(bare.app_name, image, "{cmdline}");
+        }
+    }
+
+    #[test]
+    fn a_wrapper_script_is_read_past_its_interpreter() {
+        // Debian's xvfb-run is a `#!/bin/sh` script: Linux reports the script's name, the shell's
+        // executable and a command line that starts with the interpreter.
+        let direct = classify(&proc_facts(
+            "xvfb-run",
+            Some("/usr/bin/xvfb-run"),
+            Some("xvfb-run -a pytest -q"),
+        ));
+        assert_eq!(direct.app_name, "pytest");
+        assert_eq!(direct.label, "xvfb-run · pytest");
+        let xvfb = |exe: Option<&str>, cmdline: &str| {
+            classify(&proc_facts("xvfb-run", exe, Some(cmdline)))
+        };
+        let dash = Some("/usr/bin/dash");
+        let bash = Some("/usr/bin/bash");
+        for (exe, cmdline) in [
+            // /bin/sh is a link to dash.
+            (dash, "/bin/sh /usr/bin/xvfb-run -a pytest -q"),
+            // The `#!` line names the executable itself, so the interpreter is already dropped.
+            (bash, "/usr/bin/bash /usr/bin/xvfb-run -a pytest -q"),
+            // Flags on the `#!` line; `-` ends them; long options may contain any letter.
+            (dash, "/bin/sh -e /usr/bin/xvfb-run -a pytest -q"),
+            (bash, "/usr/bin/bash -e /usr/bin/xvfb-run -a pytest -q"),
+            (dash, "/bin/sh - /usr/bin/xvfb-run -a pytest -q"),
+            (dash, "/bin/sh -e -- /usr/bin/xvfb-run -a pytest -q"),
+            (bash, "/bin/bash --norc /usr/bin/xvfb-run -a pytest -q"),
+            // Another user's process: the executable can't be read.
+            (None, "/bin/sh /usr/bin/xvfb-run -a pytest -q"),
+        ] {
+            assert_eq!(xvfb(exe, cmdline), direct, "{cmdline}");
+        }
+        for (exe, cmdline) in [
+            // The wrapper script runs nothing, in every form.
+            (dash, "/bin/sh /usr/bin/xvfb-run -h"),
+            (bash, "/usr/bin/bash /usr/bin/xvfb-run -h"),
+            (bash, "/usr/bin/bash /usr/bin/xvfb-run"),
+            (
+                bash,
+                "/usr/bin/bash /usr/bin/xvfb-run -s -nolisten tcp pytest",
+            ),
+            // A shell running a string, stdin or another script is not the wrapper's script.
+            (dash, "/bin/sh -ec /usr/bin/xvfb-run -a pytest"),
+            (bash, "/usr/bin/bash -c /usr/bin/xvfb-run -a pytest"),
+            (dash, "/bin/sh -s /usr/bin/xvfb-run -a pytest"),
+            (dash, "/bin/sh - -e /usr/bin/xvfb-run -a pytest"),
+            (dash, "/bin/sh -- -e /usr/bin/xvfb-run -a pytest"),
+            (dash, "/bin/sh /opt/ci/other.sh -a pytest -q"),
+            (None, "/bin/sh"),
+        ] {
+            let c = xvfb(exe, cmdline);
+            assert_eq!(
+                (c.label.as_str(), c.app_name.as_str()),
+                ("xvfb-run", "xvfb-run"),
+                "{cmdline}"
+            );
+        }
+        // A wrapper binary starts its own command line, so a shell it runs is its command, whether
+        // or not its executable can be read (a setuid sudo seen by another user).
+        for exe in [Some("/usr/bin/sudo"), None] {
+            for (cmdline, label) in [
+                ("sudo /bin/sh /opt/ci/sudo -u root make", "sudo · sh · sudo"),
+                ("sudo sh -c sudo -u build pytest", "sudo · sh · -c"),
+            ] {
+                let c = classify(&proc_facts("sudo", exe, Some(cmdline)));
+                assert_eq!(c.label, label, "{exe:?} {cmdline}");
+            }
+        }
+        // A command line without argv[0] that starts with a shell still belongs to the binary.
+        let bare = classify(&proc_facts(
+            "sudo",
+            Some("/usr/bin/sudo"),
+            Some("sh /opt/ci/sudo -u root make"),
+        ));
+        assert_eq!(bare.label, "sudo · sh · sudo");
+    }
+
+    #[test]
+    fn wrapper_and_program_names_match_in_any_case() {
+        let direct = classify(&proc_facts(
+            "Solver.EXE",
+            Some(r"D:\sim\Solver.EXE"),
+            Some("D:/sim/Solver.EXE relief"),
+        ));
+        let wrapped = classify(&proc_facts(
+            "TIMEOUT.EXE",
+            Some(GIT_TIMEOUT),
+            Some("TIMEOUT.EXE 60 Nice.exe -n 5 D:/sim/Solver.EXE relief"),
+        ));
+        assert_eq!(wrapped.app_name, direct.app_name);
+        assert_eq!(wrapped.label, format!("TIMEOUT · {}", direct.label));
+    }
+
+    #[test]
+    fn wrappers_are_followed_four_deep_and_no_further() {
+        let four = classify(&proc_facts(
+            "timeout",
+            Some("/usr/bin/timeout"),
+            Some("timeout 9 nice env FOO=1 nohup cargo build"),
+        ));
+        assert_eq!(four.app_name, "cargo");
+        assert_eq!(four.label, "timeout · cargo build");
+        // A fifth wrapper is named as the command, and its own arguments are not read.
+        let five = classify(&proc_facts(
+            "timeout",
+            Some("/usr/bin/timeout"),
+            Some("timeout 9 nice env FOO=1 nohup setsid cargo build"),
+        ));
+        assert_eq!(five.app_name, "setsid");
+        assert_eq!(five.label, "timeout · setsid");
+        assert_eq!((five.role, five.tool), (four.role, four.tool));
+    }
+
+    #[test]
+    fn windows_own_timeout_and_unparsed_arguments_keep_the_wrapper_name() {
+        for (path, cmdline) in [
+            (r"C:\Windows\System32\timeout.exe", "timeout /t 10 /nobreak"),
+            // Even GNU-shaped arguments are not read for the Windows executable.
+            (r"C:\Windows\System32\timeout.exe", "timeout 5 solver"),
+            (GIT_TIMEOUT, "timeout /t 10"),
+            (GIT_TIMEOUT, "timeout --bogus 5 solver"),
+            (GIT_TIMEOUT, "timeout 10 /nobreak"),
+            (GIT_TIMEOUT, "timeout 5400"),
+            (GIT_TIMEOUT, "timeout"),
+        ] {
+            let c = classify(&proc_facts("timeout.exe", Some(path), Some(cmdline)));
+            assert_eq!(c.label, "timeout", "{cmdline}");
+            assert_eq!(c.app_name, "timeout", "{cmdline}");
+        }
+        let unreadable = classify(&proc_facts("timeout.exe", Some(GIT_TIMEOUT), None));
+        assert_eq!(unreadable.app_name, "timeout");
     }
 }

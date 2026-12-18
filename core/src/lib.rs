@@ -6,6 +6,7 @@
 mod classify;
 mod flags;
 pub mod types;
+mod wrappers;
 
 pub use classify::classify;
 pub use flags::{dynamic_process_flags, group_flags, process_flags, static_process_flags};
