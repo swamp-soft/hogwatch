@@ -313,7 +313,7 @@ impl View<'_> {
                     self.t.vram,
                     fmt::bytes(f.gpu.vram_used),
                 ),
-                Tile::Sensor(_) => continue,
+                Tile::Paging | Tile::Sensor(_) => continue,
             };
             let x = r.x + r.w / n * i as u16;
             let w = r.w / n;

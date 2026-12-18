@@ -49,6 +49,7 @@ OPTIONS:
   --hardware             CPU, GPUs, board, DIMMs and storage health as JSON
   --displays             Report display state and placement as JSON. Use --jsonl to watch
   --sensors              Open hardware sensors or use with --jsonl to log hardware
+  --memory               Open the Memory page (F9) or use with --jsonl to log memory
   --configure            Choose dashboard tiles and review sensor availability
   --jsonl <N>            Stream N process snapshots as NDJSON to stdout (for DuckDB/Parquet)
   --tui-shot <PATH>      Capture a live TUI frame to PATH (UTF-8 text) and exit
@@ -59,7 +60,7 @@ OPTIONS:
 
 KEYS (inside TUI):
   ↑/↓ j/k Nav   ←/→ Expand/Collapse   / Filter   1-7 Tabs   c/m/g/v/n Sort
-  F2 Configure  F3 Displays  F4 Sensor setup  F5 Agents  F6 Specs  F7 Room  s Sensors  p Theme   d Inspect   Space Pause   z Compact   ? Help   q Quit
+  F2 Configure  F3 Displays  F4 Sensor setup  F5 Agents  F6 Specs  F7 Room  F9 Memory  s Sensors  p Theme   d Inspect   Space Pause   z Compact   ? Help   q Quit
 ";
 
 enum Mode {
@@ -112,6 +113,7 @@ fn main() -> ExitCode {
     let mut jsonl_n: Option<usize> = None;
     let mut dump = false;
     let mut sensors = false;
+    let mut memory = false;
     let mut configure = false;
     let mut display_view = false;
     let mut sensor_setup = false;
@@ -140,6 +142,7 @@ fn main() -> ExitCode {
                 return cli_output(|out| writeln!(out, "hogwatch-tui {VERSION}"));
             }
             "--sensors" => sensors = true,
+            "--memory" => memory = true,
             "--configure" => configure = true,
             "--display-view" => display_view = true,
             "--sensor-setup" => sensor_setup = true,
@@ -280,6 +283,7 @@ fn main() -> ExitCode {
     if views > 0
         && (views > 1
             || sensors
+            || memory
             || bench_n.is_some()
             || jsonl_n.is_some()
             || list_themes
@@ -290,6 +294,10 @@ fn main() -> ExitCode {
     }
     if sensors && (bench_n.is_some() || list_themes || export_theme.is_some()) {
         eprintln!("error: use --sensors alone, with --jsonl, or with --tui-shot");
+        return ExitCode::from(2);
+    }
+    if memory && (sensors || bench_n.is_some() || list_themes || export_theme.is_some()) {
+        eprintln!("error: use --memory alone, with --jsonl, or with --tui-shot");
         return ExitCode::from(2);
     }
     let mode_count = usize::from(bench_n.is_some())
@@ -361,6 +369,7 @@ fn main() -> ExitCode {
 
     let launch = Launch {
         sensors,
+        memory,
         configure,
         display_view,
         sensor_setup,
@@ -372,7 +381,9 @@ fn main() -> ExitCode {
         Mode::Bench { n, dump } => cli_output(|out| bench::run(n, dump, out)),
         Mode::Jsonl { n } => cli_output(|out| {
             let iv = Duration::from_secs_f32(settings.interval);
-            if sensors {
+            if memory {
+                hogwatch_engine::memory::stream_jsonl(n, iv, out)
+            } else if sensors {
                 hogwatch_engine::sensors::stream_jsonl(n, iv, out)
             } else {
                 export::stream_jsonl(n, iv, out)
@@ -385,6 +396,7 @@ fn main() -> ExitCode {
 
 struct Launch {
     sensors: bool,
+    memory: bool,
     configure: bool,
     display_view: bool,
     sensor_setup: bool,
@@ -405,6 +417,9 @@ impl Launch {
             app.hide_room();
         }
         app.sensors.open |= self.sensors;
+        if self.memory {
+            app.show_memory();
+        }
         if self.configure {
             app.configure();
         } else if self.display_view {
@@ -430,7 +445,7 @@ fn run_shot(
     registry: ThemeRegistry,
     launch: Launch,
 ) -> ExitCode {
-    let mut s = Sampler::new();
+    let mut s = Sampler::new().with_memory();
     let _ = s.sample();
     std::thread::sleep(Duration::from_millis(350));
     let mut last = None;

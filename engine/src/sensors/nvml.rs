@@ -142,10 +142,22 @@ pub(crate) struct Nvml {
     _library: library::Library,
 }
 
+impl std::fmt::Debug for Nvml {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Nvml")
+    }
+}
+
 impl Nvml {
     #[cfg(target_os = "linux")]
     pub(crate) fn adapter(&self) -> Option<crate::model::GpuTotals> {
         self.queries.adapter()
+    }
+
+    /// Name, memory in use and memory size of every NVIDIA device, in NVML order.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn memories(&self) -> Vec<(String, u64, u64)> {
+        self.queries.memories()
     }
 
     pub fn open() -> Option<Self> {
@@ -233,6 +245,44 @@ impl Queries {
             vram_used: mem.used,
             vram_total: mem.total,
         })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn memories(&self) -> Vec<(String, u64, u64)> {
+        let Some(query) = self.memory else {
+            return Vec::new();
+        };
+        let mut count = 0;
+        let mut out = Vec::new();
+        // SAFETY: resolved nvml.h entrypoints on this live session. Every output is a correctly
+        // sized live C value; device handles are checked and never leave this call.
+        unsafe {
+            if (self.count)(&mut count) != 0 {
+                return out;
+            }
+            for index in 0..count.min(32) {
+                let mut dev = std::ptr::null_mut();
+                let mut label = [0u8; 96];
+                let mut mem = Memory::default();
+                if (self.device)(index, &mut dev) != 0
+                    || dev.is_null()
+                    || (self.name)(dev, label.as_mut_ptr().cast(), label.len() as u32) != 0
+                    || query(dev, &mut mem) != 0
+                    || mem.used.checked_add(mem.free) != Some(mem.total)
+                {
+                    continue;
+                }
+                let Ok(name) = CStr::from_bytes_until_nul(&label) else {
+                    continue;
+                };
+                out.push((
+                    crate::fmt::sanitize_meta(&name.to_string_lossy(), 96),
+                    mem.used,
+                    mem.total,
+                ));
+            }
+        }
+        out
     }
 
     fn collect(&self, batch: &mut Batch) {

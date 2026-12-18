@@ -148,7 +148,7 @@ impl Board<'_, '_> {
                 format!("{} dedicated", fmt::bytes(gpu.vram_total)),
                 &f.history.vram,
             ),
-            Tile::Sensor(_) => return,
+            Tile::Paging | Tile::Sensor(_) => return,
         };
         let short = r.height() / k < 150.;
         p.rect(

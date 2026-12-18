@@ -261,6 +261,14 @@ impl Editor {
                         hogwatch_engine::fmt::bytes(f.gpu.vram_total)
                     ),
                 ),
+                Tile::Paging => {
+                    let t = f
+                        .memory
+                        .as_deref()
+                        .map(hogwatch_engine::memory::view::paging_tile)
+                        .unwrap_or_default();
+                    (t.value, t.detail)
+                }
                 Tile::Sensor(g) => {
                     match self.layout.selected(d, g) {
                         Some(c) => {

@@ -17,15 +17,21 @@ pub enum Tile {
     Memory,
     Gpu,
     Vram,
+    /// Pagefile or swap traffic and hard faults, from the sampler's memory detail.
+    Paging,
     Sensor(Group),
 }
 
 impl Tile {
     pub const RESOURCES: [Self; 4] = [Self::Cpu, Self::Memory, Self::Gpu, Self::Vram];
 
+    /// Dashboard tiles drawn after the resources. The Situation Room has no panel for them.
+    pub const EXTRAS: [Self; 1] = [Self::Paging];
+
     pub fn all() -> impl Iterator<Item = Self> {
         Self::RESOURCES
             .into_iter()
+            .chain(Self::EXTRAS)
             .chain(Group::ALL.into_iter().map(Self::Sensor))
     }
 
@@ -35,6 +41,7 @@ impl Tile {
             Self::Memory => "Memory",
             Self::Gpu => "GPU usage",
             Self::Vram => "Video memory",
+            Self::Paging => "Paging",
             Self::Sensor(group) => match group {
                 Group::Cpu => "CPU temperature",
                 Group::Gpu => "GPU temperature",
@@ -56,6 +63,7 @@ impl Tile {
             Self::Memory => f.mem.phys_total > 0,
             Self::Gpu => f.gpu.available,
             Self::Vram => f.gpu.available && f.gpu.vram_total > 0,
+            Self::Paging => f.memory.is_some(),
             Self::Sensor(_) => false,
         }
     }
@@ -83,6 +91,7 @@ impl Tile {
             }
             Self::Gpu => "No Windows GPU performance counters. Check the display driver.",
             Self::Vram => "The display driver did not report dedicated video memory.",
+            Self::Paging => "The sampler is not collecting memory detail.",
             Self::Sensor(_) if monitor.unavailable => {
                 "Sensor provider timed out or stopped. Hogwatch will retry."
             }
@@ -394,6 +403,15 @@ impl Layout {
             .filter(|t| self.enabled(*t) && t.resource_available(f))
     }
 
+    /// The resources, then the [`Tile::EXTRAS`], that are enabled and have a source: the cards
+    /// the main dashboard draws.
+    pub fn cards<'a>(&'a self, f: &'a Frame) -> impl Iterator<Item = Tile> + 'a {
+        Tile::RESOURCES
+            .into_iter()
+            .chain(Tile::EXTRAS)
+            .filter(|t| self.enabled(*t) && t.resource_available(f))
+    }
+
     pub fn preset(&mut self, resources: bool, sensors: bool) {
         for item in Tile::all() {
             self.set(
@@ -605,6 +623,21 @@ mod tests {
         let m = Monitor::default();
         assert!(Tile::Gpu.reason(&f, &m).is_some());
         assert_eq!(Tile::Memory.reason(&f, &m), None);
+        assert!(
+            Tile::Paging.reason(&f, &m).is_some(),
+            "no memory detail yet"
+        );
+        f.memory = Some(Default::default());
+        assert_eq!(
+            layout.cards(&f).collect::<Vec<_>>(),
+            [Tile::Cpu, Tile::Memory, Tile::Paging]
+        );
+        assert_eq!(
+            layout.resources(&f).count(),
+            2,
+            "the Room never gets Paging"
+        );
+        assert_eq!(serde_json::to_string(&Tile::Paging).unwrap(), "\"paging\"");
         assert_eq!(
             Layout::parse(&serde_json::to_string(&layout).unwrap()),
             Some(layout.clone())

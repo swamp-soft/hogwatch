@@ -28,7 +28,8 @@ pub fn platform_role(p: &ntproc::RawProc, mut class: Class) -> Class {
     class
 }
 
-fn sysctl(name: &CStr, data: &mut [u8]) -> Option<usize> {
+/// Read sysctl `name` into `data`, returning how many bytes the kernel wrote.
+pub(crate) fn sysctl(name: &CStr, data: &mut [u8]) -> Option<usize> {
     let mut size = data.len();
     // SAFETY: the key is NUL terminated. The caller provides the whole writable
     // output slice and no update value. Only the returned length may be read.
@@ -68,14 +69,19 @@ fn host() -> libc::host_t {
     })
 }
 
-pub fn mem_stats() -> MemStats {
+/// Installed memory and the page size, both 0 when sysctl refuses.
+fn sizes() -> (u64, u64) {
     static SIZE: OnceLock<(u64, u64)> = OnceLock::new();
-    let (total, page) = *SIZE.get_or_init(|| {
+    *SIZE.get_or_init(|| {
         (
             number(c"hw.memsize").unwrap_or(0),
             number(c"hw.pagesize").unwrap_or(0),
         )
-    });
+    })
+}
+
+/// The VM statistics and how many `integer_t` words of them the kernel filled.
+fn vm_statistics() -> Option<(libc::vm_statistics64, u32)> {
     // SAFETY: vm_statistics64 contains only integer fields. Older kernels
     // can return a prefix, so initialize the entire destination up front.
     let mut stats: libc::vm_statistics64 = unsafe { std::mem::zeroed() };
@@ -89,10 +95,46 @@ pub fn mem_stats() -> MemStats {
             &mut count,
         )
     };
-    if rc != libc::KERN_SUCCESS {
-        return MemStats::default();
+    (rc == libc::KERN_SUCCESS).then_some((stats, count))
+}
+
+pub fn mem_stats() -> MemStats {
+    let (total, page) = sizes();
+    vm_statistics().map_or_else(MemStats::default, |(stats, count)| {
+        memory_from_vm(total, page, &stats, count)
+    })
+}
+
+/// The VM counters the memory page uses, and the page size.
+pub(crate) fn vm_counts() -> Option<(crate::memory::VmCounts, u64)> {
+    let page = sizes().1;
+    let (stats, count) = vm_statistics()?;
+    let counts = counts_from_vm(&stats, count)?;
+    (page > 0).then_some((counts, page))
+}
+
+/// Revision 0 fields are always present; the compressor, swap and file-backed counts arrived in
+/// revision 1 and stay `None` on a kernel that reports less.
+fn counts_from_vm(vm: &libc::vm_statistics64, count: u32) -> Option<crate::memory::VmCounts> {
+    if !(VM_REV0..=libc::HOST_VM_INFO64_COUNT).contains(&count) {
+        return None;
     }
-    memory_from_vm(total, page, &stats, count)
+    let rev1 = |v: u64| (count >= VM_REV1).then_some(v);
+    Some(crate::memory::VmCounts {
+        wired: Some(u64::from(vm.wire_count)),
+        purgeable: Some(u64::from(vm.purgeable_count)),
+        faults: Some(vm.faults),
+        pageins: Some(vm.pageins),
+        pageouts: Some(vm.pageouts),
+        lookups: Some(vm.lookups),
+        hits: Some(vm.hits),
+        file_backed: rev1(u64::from(vm.external_page_count)),
+        compressor: rev1(u64::from(vm.compressor_page_count)),
+        swapins: rev1(vm.swapins),
+        swapouts: rev1(vm.swapouts),
+        compressions: rev1(vm.compressions),
+        decompressions: rev1(vm.decompressions),
+    })
 }
 
 // Mach versioning follows <mach/host_info.h>. The libc crate can describe
@@ -233,6 +275,24 @@ mod tests {
         }
         assert_eq!(read(VM_REV0 - 1), MemStats::default());
         assert_eq!(read(libc::HOST_VM_INFO64_COUNT + 1), MemStats::default());
+    }
+    #[test]
+    fn memory_counters_follow_the_reported_revision() {
+        // SAFETY: this fixture is an all-integer C struct.
+        let mut vm: libc::vm_statistics64 = unsafe { std::mem::zeroed() };
+        vm.wire_count = 7;
+        vm.pageins = 9;
+        vm.compressor_page_count = 11;
+        let rev0 = counts_from_vm(&vm, VM_REV0).unwrap();
+        assert_eq!(
+            (rev0.wired, rev0.pageins, rev0.compressor),
+            (Some(7), Some(9), None)
+        );
+        let full = counts_from_vm(&vm, libc::HOST_VM_INFO64_COUNT).unwrap();
+        assert_eq!(full.compressor, Some(11));
+        assert!(counts_from_vm(&vm, VM_REV0 - 1).is_none());
+        let (live, page) = vm_counts().unwrap();
+        assert!(page > 0 && live.wired.is_some_and(|w| w > 0));
     }
     #[test]
     fn wraps_cpu_ticks_and_bounds_memory() {

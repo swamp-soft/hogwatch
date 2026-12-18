@@ -13,7 +13,7 @@ pub fn run(n: usize, dump: bool, out: &mut dyn Write) -> io::Result<()> {
     if n == 0 {
         return writeln!(out, "samples 0 (pass a count >= 1)");
     }
-    let mut s = Sampler::new();
+    let mut s = Sampler::new().with_memory();
     let _ = s.sample();
     std::thread::sleep(Duration::from_millis(500));
     let mut costs = Vec::with_capacity(n);
@@ -42,11 +42,15 @@ pub fn run(n: usize, dump: bool, out: &mut dyn Write) -> io::Result<()> {
         wall.as_secs_f64()
     )?;
     let p99_idx = (costs.len() * 99 / 100).min(costs.len() - 1);
-    let other_ms =
-        (ms(f.sample_cost) - ms(f.gpu_cost) - ms(f.snap_cost) - ms(f.hung_cost)).max(0.0);
+    let other_ms = (ms(f.sample_cost)
+        - ms(f.gpu_cost)
+        - ms(f.snap_cost)
+        - ms(f.hung_cost)
+        - ms(f.memory_cost))
+    .max(0.0);
     writeln!(
         out,
-        "sample cost ms: min {:.2}  p50 {:.2}  p95 {:.2}  p99 {:.2}  max {:.2}   (last: snap {:.2}, gpu {:.2}, hung {:.2}, proc {:.2})",
+        "sample cost ms: min {:.2}  p50 {:.2}  p95 {:.2}  p99 {:.2}  max {:.2}   (last: snap {:.2}, gpu {:.2}, hung {:.2}, memory {:.2}, proc {:.2})",
         ms(costs[0]),
         ms(costs[costs.len() / 2]),
         ms(costs[(costs.len() * 95 / 100).min(costs.len() - 1)]),
@@ -55,6 +59,7 @@ pub fn run(n: usize, dump: bool, out: &mut dyn Write) -> io::Result<()> {
         ms(f.snap_cost),
         ms(f.gpu_cost),
         ms(f.hung_cost),
+        ms(f.memory_cost),
         other_ms
     )?;
     writeln!(

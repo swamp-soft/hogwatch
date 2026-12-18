@@ -152,6 +152,8 @@ pub struct HogApp {
     dock: Option<hogwatch_engine::sensors::Group>,
     sensor_focus: Option<String>,
     pub sensors: hogwatch_engine::sensors::Monitor,
+    /// The Memory page (F9) covers the dashboard.
+    memory_open: bool,
     setup: hogwatch_engine::sensors::setup::Setup,
     specs: hogwatch_engine::hardware::Inspector,
     qa: Option<super::qa::Qa>,
@@ -219,6 +221,7 @@ impl HogApp {
             editor: None,
             dock: None,
             sensors: Default::default(),
+            memory_open: false,
             setup: Default::default(),
             specs: Default::default(),
             qa: None,
@@ -242,6 +245,14 @@ impl HogApp {
     fn toggle_fullscreen(ctx: &egui::Context) {
         let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
+    }
+
+    /// Open the Memory page (F9).
+    pub fn show_memory(&mut self) {
+        self.room.open(false);
+        self.sensors.open = false;
+        self.dock = None;
+        self.memory_open = true;
     }
 
     pub fn show_specs(&mut self, page: hogwatch_engine::hardware::Page) {
@@ -646,7 +657,7 @@ impl eframe::App for HogApp {
             return;
         };
 
-        if !self.sensors.open && !self.room.open {
+        if !self.sensors.open && !self.room.open && !self.memory_open {
             self.ensure_rows(&f);
         }
         self.shortcuts(ctx, &f);
@@ -777,6 +788,10 @@ impl eframe::App for HogApp {
             );
             return;
         }
+        if self.memory_open {
+            super::memory::show(ctx, &f, self.paused, self.interval);
+            return;
+        }
         self.cards(ctx, &f);
         let compact = self.compact_cards || ctx.content_rect().height() < 740.;
         if let Some((group, id)) = super::sensors::overview(
@@ -839,6 +854,7 @@ impl HogApp {
             || self.management.is_some()
             || self.room.open
             || self.sensors.open
+            || self.memory_open
             || self.specs.page.is_some()
             || self.setup.is_open()
     }
@@ -1018,6 +1034,7 @@ impl HogApp {
         {
             self.room.open(!self.room.open);
             self.sensors.open = false;
+            self.memory_open = false;
             self.dock = None;
             return;
         }
@@ -1051,6 +1068,7 @@ impl HogApp {
             && ctx.input(|i| i.modifiers.is_none() && i.key_pressed(Key::S))
         {
             self.dock = None;
+            self.memory_open = false;
             self.sensors.toggle();
             return;
         }
@@ -1058,7 +1076,19 @@ impl HogApp {
             self.sensors.toggle();
             return;
         }
-        if cmd_f && !self.sensors.open {
+        if self.kill.is_none() && ctx.input(|i| i.key_pressed(Key::F9)) {
+            if self.memory_open {
+                self.memory_open = false;
+            } else {
+                self.show_memory();
+            }
+            return;
+        }
+        if self.memory_open && esc {
+            self.memory_open = false;
+            return;
+        }
+        if cmd_f && !self.sensors.open && !self.memory_open {
             self.focus_filter = true;
         }
         if cmd_t {
@@ -1096,7 +1126,7 @@ impl HogApp {
             return;
         }
 
-        if self.sensors.open {
+        if self.sensors.open || self.memory_open {
             return;
         }
         if !wants_kb
@@ -1203,6 +1233,8 @@ impl HogApp {
             "Configure"
         } else if self.sensors.open {
             "Sensors"
+        } else if self.memory_open {
+            "Memory"
         } else {
             ""
         };
@@ -1306,6 +1338,7 @@ impl HogApp {
                     .clicked()
                 {
                     self.dock = None;
+                    self.memory_open = false;
                     self.sensors.toggle();
                 }
                 let label = if w >= 1010. {
@@ -1327,17 +1360,19 @@ impl HogApp {
                     self.room.open(true);
                     self.dock = None;
                     self.sensors.open = false;
+                    self.memory_open = false;
                 }
             }
             bar.divider();
             let details = format!(
-                "Sample interval\nHogwatch uses {} CPU and {} private RAM.\nLast sample {:.1} ms (snapshot {:.1} ms, GPU counters {:.1} ms, window scan {:.1} ms).",
+                "Sample interval\nHogwatch uses {} CPU and {} private RAM.\nLast sample {:.1} ms (snapshot {:.1} ms, GPU counters {:.1} ms, window scan {:.1} ms, memory {:.1} ms).",
                 fmt::cpu_pct(f.self_cpu, f.logical_cpus),
                 fmt::bytes(f.self_mem),
                 f.sample_cost.as_secs_f32() * 1000.,
                 f.snap_cost.as_secs_f32() * 1000.,
                 f.gpu_cost.as_secs_f32() * 1000.,
-                f.hung_cost.as_secs_f32() * 1000.
+                f.hung_cost.as_secs_f32() * 1000.,
+                f.memory_cost.as_secs_f32() * 1000.
             );
             let interval = bar.button(Clock, &format!("{}s", self.interval), false, &details);
             egui::Popup::menu(&interval).show(|ui| {
@@ -1419,11 +1454,23 @@ impl HogApp {
         let used = m.phys_total.saturating_sub(m.phys_avail);
         let busy_cores = f.cpu * f.logical_cpus as f32;
         let gpu_ok = f.gpu.available;
-        let count = self.layout.resources(f).count();
+        let count = self.layout.cards(f).count();
         if count == 0 {
             return;
         }
         let visible = |t: Tile| self.layout.enabled(t) && t.resource_available(f);
+        let paging = f
+            .memory
+            .as_deref()
+            .map(hogwatch_engine::memory::view::paging_tile)
+            .unwrap_or_default();
+        let open_tip = |t: Tile| {
+            if t == Tile::Paging {
+                "Open the memory page (F9)"
+            } else {
+                "Open hardware specifications (F6)"
+            }
+        };
         let mut target = None;
 
         egui::TopBottomPanel::top("cards")
@@ -1489,11 +1536,18 @@ impl HogApp {
                                 String::new()
                             },
                         ),
+                        (
+                            "PAGING",
+                            paging.value.clone(),
+                            paging.level,
+                            theme::warn(),
+                            paging.detail.clone(),
+                        ),
                     ];
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = gap;
                         for (tile, (lbl, val, frac, col, tip)) in
-                            Tile::RESOURCES.into_iter().zip(items)
+                            Tile::RESOURCES.into_iter().chain(Tile::EXTRAS).zip(items)
                         {
                             if !visible(tile) {
                                 continue;
@@ -1535,14 +1589,14 @@ impl HogApp {
                             if resp.clicked() {
                                 target = Some(tile);
                             }
-                            resp.on_hover_text(format!("{tip}\nOpen hardware specifications (F6)"));
+                            resp.on_hover_text(format!("{tip}\n{}", open_tip(tile)));
                         }
                     });
                     return;
                 }
 
-                let per_row = if ui.available_width() < 900.0 && count == 4 {
-                    2
+                let per_row = if ui.available_width() < 900.0 && count >= 4 {
+                    count.div_ceil(2)
                 } else {
                     count
                 };
@@ -1602,9 +1656,18 @@ impl HogApp {
                         hist: &f.history.vram,
                         cores: None,
                     },
+                    CardSpec {
+                        label: "PAGING",
+                        value: paging.value.clone(),
+                        sub: paging.detail.clone(),
+                        color: theme::warn(),
+                        hist: &paging.history,
+                        cores: None,
+                    },
                 ];
                 let specs: Vec<_> = Tile::RESOURCES
                     .into_iter()
+                    .chain(Tile::EXTRAS)
                     .zip(specs)
                     .filter(|(tile, _)| visible(*tile))
                     .collect();
@@ -1613,22 +1676,20 @@ impl HogApp {
                         ui.spacing_mut().item_spacing.x = gap;
                         for (tile, c) in row {
                             if card(ui, vec2(w, h), c)
-                                .on_hover_text(format!(
-                                    "{}\nOpen hardware specifications (F6)",
-                                    c.sub
-                                ))
+                                .on_hover_text(format!("{}\n{}", c.sub, open_tip(*tile)))
                                 .clicked()
                             {
                                 target = Some(*tile);
                             }
                         }
                     });
-                    ui.add_space(if per_row == 2 { gap - 6.0 } else { 0.0 });
+                    ui.add_space(if per_row < count { gap - 6.0 } else { 0.0 });
                 }
             });
         if let Some(tile) = target {
             use hogwatch_engine::hardware::Page;
             self.show_specs(match tile {
+                Tile::Paging => return self.show_memory(),
                 Tile::Cpu => Page::Cpu,
                 Tile::Memory => Page::Memory,
                 Tile::Gpu | Tile::Vram => Page::Gpu,

@@ -6,6 +6,8 @@ mod agents;
 mod configure;
 #[path = "displays.rs"]
 mod displays;
+#[path = "memory.rs"]
+mod memory;
 #[path = "room.rs"]
 mod room;
 #[path = "sensor_setup.rs"]
@@ -158,6 +160,9 @@ pub struct TuiApp {
     editor: Option<configure::Editor>,
     screens: Option<displays::Screen>,
     sensor_scroll: usize,
+    /// The Memory page (F9) and its first visible row of sections.
+    memory_open: bool,
+    memory_scroll: usize,
     setup: hogwatch_engine::sensors::setup::Setup,
     agents: Option<agents::Screen>,
     room: Option<room::Room>,
@@ -230,6 +235,8 @@ impl TuiApp {
             screens: None,
             sensors,
             sensor_scroll: 0,
+            memory_open: false,
+            memory_scroll: 0,
             setup: Default::default(),
             agents: None,
             reviewing_helper: false,
@@ -505,8 +512,26 @@ impl TuiApp {
             self.configure();
             return;
         }
+        if key == Key::F(9) || self.memory_open && key == Key::Esc {
+            if self.memory_open {
+                self.memory_open = false;
+            } else {
+                self.show_memory();
+            }
+            return;
+        }
+        if self.memory_open
+            && !matches!(
+                key,
+                Key::Char('q' | 'Q' | 'p' | 'P' | 'i' | ' ' | 's' | 'S')
+            )
+        {
+            self.memory_key(key);
+            return;
+        }
         if matches!(key, Key::Char('s' | 'S')) && !mods.ctrl || self.sensors.open && key == Key::Esc
         {
+            self.memory_open = false;
             self.sensors.toggle();
             self.sensor_scroll = 0;
             return;
@@ -1417,6 +1442,10 @@ impl TuiApp {
             self.draw_sensors(c, Rect::new(ox, oy, w, h));
             return;
         }
+        if self.memory_open {
+            self.draw_memory(c, Rect::new(ox, oy, w, h));
+            return;
+        }
         let Some(f) = self.frame.clone() else {
             let msg = "Taking the first samples…";
             let x = ox + w.saturating_sub(msg.len() as u16) / 2;
@@ -1442,7 +1471,7 @@ impl TuiApp {
 
         // 2. Telemetry cards (4 across, 2×2, or 1-row compact bar).
         let use_compact_cards = self.compact_cards || h < 27 || w < 72;
-        let n = self.layout.resources(&f).count();
+        let n = self.layout.cards(&f).count();
         let cards_h: u16 = if n == 0 {
             0
         } else if use_compact_cards {
@@ -1707,9 +1736,14 @@ impl TuiApp {
         let busy_cores = f.cpu * f.logical_cpus as f32;
         let gpu_ok = f.gpu.available;
 
-        let count = self.layout.resources(f).count() as u16;
+        let count = self.layout.cards(f).count() as u16;
         let enabled =
             |(tile, _): &(Tile, _)| self.layout.enabled(*tile) && tile.resource_available(f);
+        let paging = f
+            .memory
+            .as_deref()
+            .map(hogwatch_engine::memory::view::paging_tile)
+            .unwrap_or_default();
         if r.h <= 1 {
             c.fill_rect(r, ' ', Style::new(self.theme.text, self.theme.bg));
             let cell_w = r.w / count;
@@ -1759,9 +1793,11 @@ impl TuiApp {
                     f.gpu.vram_used as f32 / f.gpu.vram_total.max(1) as f32,
                     self.theme.vram,
                 ),
+                ("PAGE", paging.value.clone(), paging.level, self.theme.warn),
             ];
             for (i, (_, (lbl, val, frac, col))) in Tile::RESOURCES
                 .into_iter()
+                .chain(Tile::EXTRAS)
                 .zip(segs.iter())
                 .filter(enabled)
                 .enumerate()
@@ -1802,7 +1838,7 @@ impl TuiApp {
             return;
         }
 
-        let per_row: u16 = if r.h >= 8 { 2 } else { count };
+        let per_row: u16 = if r.h >= 8 { count.div_ceil(2) } else { count };
         let card_h = r.h / count.div_ceil(per_row);
         let card_w = r.w / per_row;
         struct TuiCard<'a> {
@@ -1866,9 +1902,18 @@ impl TuiApp {
                 hist: &f.history.vram,
                 cores: None,
             },
+            TuiCard {
+                title: "● PAGING",
+                val: paging.value.clone(),
+                sub: paging.detail.clone(),
+                col: self.theme.warn,
+                hist: &paging.history,
+                cores: None,
+            },
         ];
         for (i, (_, sp)) in Tile::RESOURCES
             .into_iter()
+            .chain(Tile::EXTRAS)
             .zip(specs.iter())
             .filter(|(t, _)| self.layout.enabled(*t) && t.resource_available(f))
             .enumerate()
@@ -3041,6 +3086,8 @@ impl TuiApp {
             " F4 Setup  F5 Agents  F6 Specs  F7 Room  ? Help  q Quit"
         } else if r.w < 111 {
             " F2 Config  F3 Displays  F4 Setup  F5 Agents  F6 Specs  F7 Room  s Sensors  ?"
+        } else if r.w >= 122 {
+            " F2 Config  F3 Displays  F4 Setup  F5 Agents  F6 Specs  F7 Room  F9 Memory  s Sensors  / Filter  d Inspect  ? Help  q Quit"
         } else {
             " F2 Config  F3 Displays  F4 Setup  F5 Agents  F6 Specs  F7 Room  s Sensors  / Filter  d Inspect  ? Help  q Quit"
         };
@@ -3234,6 +3281,7 @@ impl TuiApp {
             ("F5", "Agent workloads, slot estimates and queue"),
             ("F6", "CPU, GPU, board, memory and disk specs"),
             ("F7", "Situation Room and live metrics"),
+            ("F9", "Memory: RAM, cache, commit, paging, GPU memory"),
             (
                 "F2 / ,  ·  s  ·  d  ·  z  ·  a / A",
                 "Configure · Sensors · Inspect · Compact · Alerts",
