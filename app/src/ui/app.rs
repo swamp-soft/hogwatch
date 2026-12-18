@@ -875,13 +875,9 @@ impl eframe::App for HogApp {
         if super::iostats::overview(ctx, &self.layout, &self.io, compact) && self.kill.is_none() {
             self.open_io();
         }
-        if let Some((group, id)) = super::sensors::overview(
-            ctx,
-            &self.layout,
-            &self.sensors.dashboard,
-            compact,
-            self.dock,
-        ) && self.kill.is_none()
+        if let Some((group, id)) =
+            super::sensors::overview(ctx, &self.layout, &self.sensors, compact, self.dock)
+            && self.kill.is_none()
         {
             self.sensor_focus = Some(id);
             if wide {
@@ -4271,13 +4267,19 @@ mod interaction_tests {
                 interval: 60.0,
                 ..Settings::default()
             };
+            // No test here reads sensors. With their tiles off, this machine's readings
+            // cannot change the layout between measuring a row and clicking it.
+            let mut layout = Layout::default();
+            for group in hogwatch_engine::sensors::Group::ALL {
+                layout.set(Tile::Sensor(group), false);
+            }
             let mut app = HogApp::new(
                 Arc::new(Mutex::new(Some(f.clone()))),
                 tx,
                 std::thread::spawn(|| {}),
                 settings,
                 ThemeRegistry::load(),
-                Layout::default(),
+                layout,
                 None,
             );
             app.sensors.open = false;

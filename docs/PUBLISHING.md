@@ -15,7 +15,7 @@ Only push a version tag when ready to publish. The [release workflow](../.github
 
 ### Font parser maintenance
 
-Reviewed 2026-12-14. [RUSTSEC-2026-0192](https://rustsec.org/advisories/RUSTSEC-2026-0192.html) marks `ttf-parser 0.25.1` unmaintained. It comes through `eframe → egui → epaint → ab_glyph → owned_ttf_parser`. Retain the locked stack while evaluating an upstream migration compatible with Rust 1.88. The GUI uses bundled and local system fonts. Review by 2027-01-14 or before the next public release, whichever comes first. Use `cargo tree --locked -i ttf-parser` and review current dependency advisories. CI tracks this temporary exception in [`deny.toml`](../deny.toml) with the same review deadline.
+Reviewed 2026-12-18 for 0.3.0. [RUSTSEC-2026-0192](https://rustsec.org/advisories/RUSTSEC-2026-0192.html) marks `ttf-parser 0.25.1` unmaintained. It comes through `eframe → egui → epaint → ab_glyph → owned_ttf_parser`. The advisory is informational and has no patched version. `eframe` 0.35 needs Rust 1.92, so retain the locked stack while evaluating an upstream migration compatible with Rust 1.88. The GUI uses bundled and local system fonts. Review by 2027-01-14 or before the release after 0.3.0, whichever comes first. Use `cargo tree --locked -i ttf-parser` and review current dependency advisories. CI tracks this temporary exception in [`deny.toml`](../deny.toml) with the same review deadline.
 
 ## 2. Scoop
 

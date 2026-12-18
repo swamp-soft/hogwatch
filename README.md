@@ -15,7 +15,22 @@
 
 </div>
 
-Hogwatch groups processes by the app or agent that started them. Follow a build across its child processes, check temperatures and power, or estimate whether a second job will fit. The desktop and terminal use the same sampler.
+Hogwatch groups processes by the app, game or AI agent that started them. Follow a build across its child processes, check temperatures and power, or estimate whether a second job will fit. The desktop and terminal use the same sampler.
+
+## What it shows
+
+| | |
+| --- | --- |
+| **Who is using the machine** | One group per app, game or agent, with its shells, tools and builds inside. Hogwatch recognizes Claude Code, Codex, Gemini CLI, Antigravity, Cursor, Mistral Vibe and local model servers. |
+| **What looks wrong** | Alerts for runaway tools, growing memory, handles or threads, orphans, forgotten log watchers, unresponsive windows, unexpected GPU use, and programs that run from temporary folders or pose as Windows system files. |
+| **Sensors** | Temperatures, fan speeds and power with minimum, average, maximum and history. Set a low-RPM alert for a fan. |
+| **Hardware** | CPU, graphics, board, memory modules and drive health. |
+| **Network and disk** | Throughput, operations and latency for each interface and disk, TCP retransmissions, Wi-Fi signal, and optional gateway and DNS probes. |
+| **Memory** | RAM, file cache, kernel, commit, pagefile or swap, and memory for each graphics adapter. |
+| **Situation Room** | Workloads, cores, alerts and hardware on one screen, sized for a second monitor or half of one. |
+| **Displays** | A map of your monitors with refresh rate, color depth and connector. Choose where each Hogwatch window opens. |
+
+On Windows you can end a process, its tree or several groups at once. Hogwatch lists every target first and checks each one again before ending it. Linux and macOS views are read-only. Some readings depend on the platform, and Hogwatch says why one is missing.
 
 ## First run
 
@@ -47,7 +62,28 @@ With the commands on your path, pick the view you need.
 
 ## Work with agents
 
+Before starting another job, an agent can ask whether it fits. `hogwatch-tui --agents` reports free CPU, GPU and combined slots without process names, paths or command lines. The local queue gives each task a resource budget and a claim that expires, so two workers don't take the same one.
+
 Start with `hogwatch copy-agent-prompt --print` to review the onboarding message. Run `hogwatch copy-agent-prompt` to copy it. The [worker guide](agents/AGENTS.md) and [queue walkthrough](docs/QUEUE.md) explain what to check before launching work and how to renew or release a claim.
+
+## Export the numbers
+
+Add `--jsonl N` to write N samples, one JSON object per line.
+
+| Run | What it writes |
+| --- | --- |
+| `hogwatch-tui --jsonl 60` | Processes and groups |
+| `hogwatch-tui --sensors --jsonl 60` | Temperatures, fans and power |
+| `hogwatch-tui --io --jsonl 60` | Network, disk and latency |
+| `hogwatch-tui --memory --jsonl 60` | Memory and paging |
+| `hogwatch-tui --hardware` | One hardware snapshot |
+| `hogwatch-tui --displays` | One display snapshot |
+
+Full traces can identify your projects and devices. [Check what each one contains](docs/REFERENCE.md#jsonl-and-privacy) before sharing it.
+
+## What it costs to run
+
+On an Apple M3 Pro, `hogwatch-tui --bench` measured 0.007 cores and 8 MB of memory at one sample a second. Run `hogwatch-tui --bench 30` to measure your own machine.
 
 ## Go deeper
 

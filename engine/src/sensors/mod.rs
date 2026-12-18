@@ -653,6 +653,11 @@ impl Monitor {
         }
     }
 
+    /// No sample has arrived yet, and the provider has not failed.
+    pub fn waiting(&self) -> bool {
+        self.dashboard.samples == 0 && !self.unavailable
+    }
+
     pub fn status(&self) -> &'static str {
         if self.unavailable {
             "Sensor provider unavailable"
