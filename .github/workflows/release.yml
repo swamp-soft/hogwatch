@@ -72,7 +72,7 @@ jobs:
       - name: Verify checksums
         working-directory: packages
         run: sha256sum -c *.sha256
-      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+      - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           body_path: notes.md
           fail_on_unmatched_files: true
