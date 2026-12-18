@@ -25,7 +25,7 @@ use windows::Win32::UI::Shell::{
     SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
-use windows::core::{HRESULT, HSTRING, w};
+use windows::core::{HSTRING, w};
 
 const EXPECTED: Option<&str> = option_env!("HOGWATCH_HELPER_SHA256");
 const MISSING: &str = "No paired helper here. Rebuild with providers/windows/Build-Sensors.ps1.";
@@ -152,7 +152,7 @@ pub(super) fn launch(path: &Path) -> LaunchResult {
     unsafe { CoUninitialize() };
     drop(locks);
     result.map_err(|e| {
-        if e.code() == HRESULT::from_win32(ERROR_CANCELLED.0) {
+        if e.code() == ERROR_CANCELLED.to_hresult() {
             "Approval canceled. Native readings remain available."
         } else {
             "Windows could not start the helper. Check the local build and .NET 10."
