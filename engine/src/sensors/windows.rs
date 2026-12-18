@@ -182,7 +182,10 @@ impl Wmi {
 }
 
 fn decode(source: &'static str, obj: &IWbemClassObject) -> Option<Reading> {
-    let text = |key| Some(BSTR::try_from(&property(obj, key)?).ok()?.to_string());
+    let text = |key| {
+        let value = BSTR::try_from(&property(obj, key)?).ok()?;
+        Some(value.display().to_string())
+    };
     let number = |key| Some(f64::try_from(&property(obj, key)?).ok()? as f32);
     if source == "ACPI" {
         let name = text(w!("InstanceName"))?;

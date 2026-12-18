@@ -9,7 +9,8 @@ use ::windows::Win32::System::Wmi::{IWbemClassObject, IWbemServices};
 use ::windows::core::{BSTR, PCWSTR, w};
 
 fn text(obj: &IWbemClassObject, key: PCWSTR) -> Option<String> {
-    clean(&BSTR::try_from(&property(obj, key)?).ok()?.to_string())
+    let value = BSTR::try_from(&property(obj, key)?).ok()?;
+    clean(&value.display().to_string())
 }
 fn number(obj: &IWbemClassObject, key: PCWSTR) -> Option<u32> {
     text(obj, key)?.parse().ok()

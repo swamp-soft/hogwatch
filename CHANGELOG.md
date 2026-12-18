@@ -2,6 +2,11 @@
 
 All notable changes to `hogwatch` are documented in this file.
 
+## [Unreleased]
+
+- Updated the Windows, macOS and X11 libraries.
+- The Windows `.sha256` file now has Unix line endings, so every version of `sha256sum -c` can read it.
+
 ## [0.3.0] - 2026-12-18
 
 ### Names

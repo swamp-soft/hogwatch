@@ -5,9 +5,25 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    groups:
+      # These only build when they move together.
+      windows:
+        patterns: ["windows", "windows-*"]
+      macos:
+        patterns: ["core-foundation*", "core-graphics*"]
+      compatible:
+        update-types: ["minor", "patch"]
+    ignore:
+      # Newer versions change the interface API and need a newer Rust than we support.
+      # Hogwatch and Pirogue share src files, so both apps have to move together.
+      - dependency-name: "eframe"
+        versions: [">=0.34"]
 
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    groups:
+      actions:
+        patterns: ["*"]
