@@ -60,7 +60,7 @@ features = [
 ]
 
 [target.'cfg(target_os = "macos")'.dependencies]
-core-foundation = "0.9.4"
+core-foundation = "0.10.1"
 libc = "0.2"
 mach2 = "0.8.1"
 core-graphics = "0.23.2"
