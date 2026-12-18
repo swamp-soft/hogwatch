@@ -45,7 +45,7 @@ fn band(
     let max_cols = ((ui.available_width() + gap) / (85. + gap)).floor().max(1.) as usize;
     let rows = cards.len().div_ceil(max_cols);
     let per_row = cards.len().div_ceil(rows);
-    let height = if compact || rows > 1 { 40. } else { 76. };
+    let height = band_height(compact || rows > 1);
     let mut picked = None;
     for row in cards.chunks(per_row) {
         ui.horizontal(|ui| {
@@ -59,6 +59,31 @@ fn band(
         });
     }
     picked
+}
+
+fn band_height(short: bool) -> f32 {
+    if short { 40. } else { 76. }
+}
+
+/// Stands in for the cards until the first sample, at the height of a single row of them.
+fn pending_band(ui: &mut egui::Ui, status: &str, compact: bool) {
+    let size = vec2(ui.available_width(), band_height(compact));
+    let (r, _) = ui.allocate_exact_size(size, Sense::hover());
+    let p = ui.painter_at(r);
+    p.rect(
+        r,
+        8.,
+        theme::card(),
+        Stroke::new(1.0f32, theme::border()),
+        StrokeKind::Inside,
+    );
+    label(
+        &p,
+        r.shrink2(vec2(12., 0.)),
+        status,
+        theme::body(12.),
+        theme::text2(),
+    );
 }
 
 fn band_card(
@@ -191,12 +216,15 @@ fn band_card(
 pub(super) fn overview(
     ctx: &egui::Context,
     layout: &Layout,
-    d: &Dashboard,
+    monitor: &Monitor,
     compact: bool,
     selected: Option<Group>,
 ) -> Option<(Group, String)> {
-    let cards = layout.sensors(d);
-    if cards.is_empty() {
+    let cards = layout.sensors(&monitor.dashboard);
+    // The first sample lands a moment after the window opens. Hold the strip's place until
+    // then, so the process table does not move under the pointer.
+    let pending = layout.needs_sensors() && monitor.waiting();
+    if cards.is_empty() && !pending {
         return None;
     }
     egui::TopBottomPanel::top("sensor-overview")
@@ -206,7 +234,13 @@ pub(super) fn overview(
                 .fill(theme::bg())
                 .inner_margin(Margin::symmetric(16, 4)),
         )
-        .show(ctx, |ui| band(ui, layout, &cards, compact, selected))
+        .show(ctx, |ui| {
+            if cards.is_empty() {
+                pending_band(ui, monitor.status(), compact);
+                return None;
+            }
+            band(ui, layout, &cards, compact, selected)
+        })
         .inner
 }
 
@@ -746,6 +780,48 @@ mod tests {
         for h in 160..1200 {
             assert!((42.0..=52.0).contains(&row_height(h as f32, 256)));
         }
+    }
+
+    /// The space the strip takes above the process table.
+    fn strip_height(layout: &Layout, monitor: &Monitor, compact: bool) -> f32 {
+        let ctx = egui::Context::default();
+        theme::install_fonts(&ctx);
+        let mut top = 0.;
+        // The second pass uses the panel size remembered from the first, as the app does.
+        for _ in 0..2 {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1240., 820.))),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                overview(ctx, layout, monitor, compact, None);
+                top = ctx.available_rect().top();
+            });
+        }
+        top
+    }
+
+    #[test]
+    fn the_strip_holds_its_place_until_the_first_sample() {
+        let mut layout = Layout::default();
+        let mut monitor = Monitor::default();
+        // The height of a row of cards plus the panel margins.
+        for compact in [false, true] {
+            let cards = band_height(compact) + 8.;
+            assert_eq!(strip_height(&layout, &monitor, compact), cards);
+        }
+        // A failed provider, or a machine without sensors, gives the space back.
+        monitor.unavailable = true;
+        assert_eq!(strip_height(&layout, &monitor, false), 0.);
+        monitor.unavailable = false;
+        monitor.dashboard.samples = 1;
+        assert_eq!(strip_height(&layout, &monitor, false), 0.);
+        // With every sensor tile off there is nothing to wait for.
+        monitor.dashboard.samples = 0;
+        for group in Group::ALL {
+            layout.set(Tile::Sensor(group), false);
+        }
+        assert_eq!(strip_height(&layout, &monitor, false), 0.);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 All notable changes to `hogwatch` are documented in this file.
 
-## [0.3.0] - Unreleased
+## [0.3.0] - 2026-12-18
 
 ### Names
 - Groups started through a wrapper such as `timeout`, `nice`, `env`, `nohup` or `sudo` are named after the command they run, so `timeout 3600 ffmpeg -i in.mkv out.mp4` shows as `ffmpeg` instead of `timeout`. The wrapper's row reads `timeout · ffmpeg`. Roles, alerts and End are unchanged.
@@ -26,6 +26,7 @@ All notable changes to `hogwatch` are documented in this file.
 - Fixed Claude Code detection for the native installer, which runs each release from `…/claude/versions/<version>`. On macOS and Linux those sessions appeared as plain processes named after the version. They now form Claude Code agent groups with their child processes.
 
 ### Dashboards and automation
+- The desktop holds the sensor strip's place until the first reading arrives, so the process table no longer moves down just after the window opens. Without any sensor source the space closes.
 - Added network and disk I/O (**F8**, `--io`): throughput down and up and read and write first, then per-interface packets, utilization, errors and drops, per-disk operations, latency, busy time and queue depth, gateway and DNS round trips with loss, p95 and jitter, TCP retransmissions and Wi-Fi signal and rates. Network and Disk tiles join the dashboard, the Situation Room shows the network totals, and `hogwatch-tui --io --jsonl N` streams the same numbers. Latency probes are the only traffic Hogwatch sends, run only while asked, and are opt-in on the dashboard. No per-connection data, addresses of this machine, SSIDs, MACs or serial numbers are read.
 - Added the **F9** Memory page in both apps: RAM, file cache, kernel memory, commit, each pagefile or swap area with paging, cache and compression rates, and memory per graphics adapter, with history. A new **Paging** tile shows paging throughput and hard faults, and `hogwatch-tui --memory --jsonl N` logs the same figures. Nothing needs elevated rights.
 - Integrated window controls into the desktop toolbar, including Hardware and Situation Room. Use `--native-frame` for system decorations.
