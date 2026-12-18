@@ -8,6 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
+mod demo;
 #[cfg(target_os = "linux")]
 mod linux;
 mod machine;

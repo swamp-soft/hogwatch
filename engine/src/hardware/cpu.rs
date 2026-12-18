@@ -6,8 +6,14 @@ use super::Cache;
 use super::{Cpu, clean};
 use std::sync::OnceLock;
 
+static NAME: OnceLock<String> = OnceLock::new();
+
+/// Show `name` instead of this machine's processor. Only works before the first use.
+pub fn preset_brand(name: &str) {
+    let _ = NAME.set(name.into());
+}
+
 pub fn brand() -> &'static str {
-    static NAME: OnceLock<String> = OnceLock::new();
     NAME.get_or_init(|| {
         #[cfg(target_arch = "x86_64")]
         if leaf(0x8000_0000, 0)[0] >= 0x8000_0004 {
