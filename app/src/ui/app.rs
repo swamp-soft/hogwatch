@@ -4505,6 +4505,28 @@ mod interaction_tests {
     }
 
     #[test]
+    fn f8_and_f9_pages_exclude_each_other() {
+        let mut rig = Rig::new();
+        rig.key(Key::F8, Modifiers::NONE);
+        assert!(rig.app.io.open && !rig.app.memory_open);
+        rig.key(Key::F9, Modifiers::NONE);
+        assert!(
+            rig.app.memory_open && !rig.app.io.open,
+            "F9 replaces the I/O page"
+        );
+        rig.key(Key::F8, Modifiers::NONE);
+        assert!(
+            rig.app.io.open && !rig.app.memory_open,
+            "F8 replaces the Memory page"
+        );
+        rig.key(Key::Escape, Modifiers::NONE);
+        assert!(
+            !rig.app.io.open && !rig.app.memory_open,
+            "Esc returns to the dashboard"
+        );
+    }
+
+    #[test]
     fn dialogs_keep_keyboard_focus_on_their_buttons() {
         if !cfg!(windows) {
             return;

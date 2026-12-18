@@ -498,8 +498,8 @@ impl Layout {
             .filter(|t| self.enabled(*t) && t.resource_available(f))
     }
 
-    /// Turns resource and sensor tiles on or off together. The I/O tiles count as resources;
-    /// the latency tile keeps its own choice, because it sends traffic.
+    /// Turns resource and sensor tiles on or off together. Paging and the I/O tiles count as
+    /// resources; the latency tile keeps its own choice, because it sends traffic.
     pub fn preset(&mut self, resources: bool, sensors: bool) {
         for item in Tile::all().filter(|t| !t.opt_in()) {
             self.set(
@@ -753,7 +753,14 @@ mod tests {
         }
         let mut layout = Layout::default();
         assert!(!layout.enabled(Tile::Latency), "latency stays opt-in");
+        layout.preset(false, false);
+        for t in [Tile::Paging, Tile::Network, Tile::Disk] {
+            assert!(!layout.enabled(t), "{t:?} follows the resources preset");
+        }
         layout.preset(true, true);
+        for t in [Tile::Paging, Tile::Network, Tile::Disk] {
+            assert!(layout.enabled(t), "{t:?} follows the resources preset");
+        }
         assert!(
             !layout.enabled(Tile::Latency),
             "a preset never turns probes on"

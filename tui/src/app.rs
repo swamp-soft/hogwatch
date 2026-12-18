@@ -3553,17 +3553,17 @@ fn _agent_label(k: hogwatch_core::AgentKind) -> &'static str {
 /// Footer key hints in display order, each with a priority: lower numbers stay longest as the
 /// terminal narrows. Quit always stays; the page keys F7 to F9 come next.
 const FOOTER_KEYS: [(&str, u8); 13] = [
-    ("F2 Config", 4),
-    ("F3 Displays", 5),
-    ("F4 Setup", 3),
+    ("F2 Config", 5),
+    ("F3 Displays", 6),
+    ("F4 Setup", 4),
     ("F5 Agents", 2),
     ("F6 Specs", 2),
     ("F7 Room", 1),
     ("F8 I/O", 1),
     ("F9 Memory", 1),
     ("s Sensors", 3),
-    ("/ Filter", 6),
-    ("d Inspect", 6),
+    ("/ Filter", 7),
+    ("d Inspect", 7),
     ("? Help", 2),
     ("q Quit", 0),
 ];
@@ -3579,7 +3579,7 @@ fn footer_keys(w: u16) -> String {
             .collect();
         format!(" {}", shown.join("  "))
     };
-    (0..=6u8)
+    (0..=7u8)
         .rev()
         .map(line)
         .find(|l| l.chars().count() <= usize::from(w))
@@ -3609,6 +3609,43 @@ mod click_tests {
             footer_keys(200).contains("d Inspect"),
             "a wide footer shows every key"
         );
+        assert!(
+            footer_keys(80).contains("s Sensors"),
+            "80 columns keep the sensors key"
+        );
+    }
+
+    #[test]
+    fn io_and_memory_pages_exclude_each_other_and_memory_stops_io_work() {
+        let (tx, _) = mpsc::channel();
+        let mut app = TuiApp::new(
+            Arc::new(Mutex::new(None)),
+            tx,
+            &Settings::default(),
+            ThemeRegistry::load(),
+        );
+        app.layout = Layout::default();
+        app.layout.set(Tile::Latency, true);
+        app.hide_room();
+        app.sensors.open = false;
+        app.open_io();
+        assert_eq!(
+            app.io_demand(),
+            (true, true),
+            "the I/O page counts and probes"
+        );
+        app.show_memory();
+        assert!(app.memory_open && !app.io.open, "F9 replaces the I/O page");
+        assert_eq!(
+            app.io_demand(),
+            (false, false),
+            "the Memory page covers the tiles, so no counters and no probes"
+        );
+        app.open_io();
+        assert!(
+            app.io.open && !app.memory_open,
+            "F8 replaces the Memory page"
+        );
     }
 
     #[test]
@@ -3621,7 +3658,7 @@ mod click_tests {
             ThemeRegistry::load(),
         );
         app.layout = Layout::default();
-        for tile in Tile::all().chain([Tile::Latency]) {
+        for tile in Tile::all() {
             app.layout.set(tile, true);
         }
         app.hide_room();
