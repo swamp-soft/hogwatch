@@ -2,7 +2,7 @@
 
 [Home](../README.md) · [First run](START.md) · [Monitoring](MONITORING.md) · [Queue walkthrough](QUEUE.md) · [Themes](../themes/README.md)
 
-[Displays](#display-map-and-placement) · [Situation Room](#situation-room) · [Hardware](#hardware-specifications) · [Sensors](#hardware-sensors) · [Commands](#usage) · [Queue](#agent-workspace-and-local-queue) · [JSONL](#jsonl-and-privacy) · [Keys](#keyboard-shortcuts)
+[Displays](#display-map-and-placement) · [Situation Room](#situation-room) · [Hardware](#hardware-specifications) · [Sensors](#hardware-sensors) · [I/O](#network-and-disk-io) · [Commands](#usage) · [Queue](#agent-workspace-and-local-queue) · [JSONL](#jsonl-and-privacy) · [Keys](#keyboard-shortcuts)
 
 ## Platform coverage
 
@@ -22,7 +22,7 @@ title bar and borders.
 
 ## Choose a dashboard
 
-In the terminal, press **F5** for [agents and task slots](#agent-workspace-and-local-queue) or **F7** for the [Situation Room](#situation-room). Both apps have **F4** for sensor setup and **F6** for [hardware specifications](#hardware-specifications).
+In the terminal, press **F5** for [agents and task slots](#agent-workspace-and-local-queue) or **F7** for the [Situation Room](#situation-room). Both apps have **F4** for sensor setup, **F6** for [hardware specifications](#hardware-specifications) and **F8** for [network and disk I/O](#network-and-disk-io).
 
 The default view combines process groups, resource usage and live hardware tiles. Click a sensor tile to inspect its channels. A wide window keeps the process table beside the sensor details. A narrow window opens the selected sensor group in the detail view.
 
@@ -133,6 +133,39 @@ hogwatch-tui --sensors --interval 1 --jsonl 60 > sensors.jsonl
 
 Each object has `seq`, completion time `ts_unix_ms`, `helper`, `helper_board` and a `sensors` array. The array can be empty. The helper status is `not_applicable` on Linux and macOS. On a Mac, `thermal_state` can be populated even with an empty `sensors` array. On a virtual machine, `virtual_machine` holds the nullable `vendor` and `product` the firmware or hypervisor reports, such as `Amazon EC2` and an instance type. The field is absent on physical hardware. Each channel has a source-specific `id`, `source`, `name`, `group`, `unit` (`celsius`, `rpm` or `watts`), `value`, nullable provider limits `high` and `critical`, and a provider `alarm` flag. Device names can identify hardware. Local aliases and RPM alert preferences stay out of the raw export.
 
+## Network and disk I/O
+
+Press **F8**, click the **I/O** button or a Network or Disk tile, or start with `hogwatch --io` or `hogwatch-tui --io`. **Esc** returns to the dashboard. The page leads with throughput: network down and up in bits per second, and disk read and write in bytes per second.
+
+- **Network.** One row per interface that is up, except loopback: down and up rates, packets per second, utilization of the link speed, link speed, MTU, and errors and drops since the page opened. Virtual adapters, VPN tunnels and switch ports are listed and dimmed. Their traffic repeats what a physical interface carries, so totals count physical interfaces only. An adapter that has never carried a byte is hidden.
+- **Disks.** One row per physical disk: read and write bytes and operations per second, average latency per operation, busy time and queue depth. Windows reads the disk performance counters of `\.\PhysicalDriveN` with a handle that has no read or write access. Linux reads `/proc/diskstats` for whole disks and skips partitions, loop, RAM and zram devices. macOS reads the IOKit block storage statistics, which have no busy time or queue depth. The model comes from the device's product name.
+- **Latency.** Round trip, loss, p95 and jitter (the RFC 3550 smoothed difference between consecutive round trips) over the last 60 probes to the default gateway and the first DNS resolver. A VPN's next hop often never answers, so the gateway is the local router's when another route has one. Add up to six targets of your own on the page: an IP address or a host name. In the terminal **a** adds one, **Tab** picks one and **x** removes it. Targets are saved in `dashboard.json`.
+- **TCP.** Segments sent, the share retransmitted, resets sent, established connections reset and failed connection attempts, per second, for the whole machine. macOS counts resets only together with SYN and FIN, so it shows no resets-sent figure.
+- **Wi-Fi.** Signal in dBm, rates, channel, band and PHY. Windows uses the WLAN service and falls back to the adapter's link speeds where location access is off. Linux asks nl80211 the way `iw dev <name> link` does, without root. macOS uses CoreWLAN.
+
+**Probes are the only traffic Hogwatch sends.** Each target gets one 32-byte ICMP echo a second, with a one-second timeout, and only while the I/O page is open, the **Latency** tile shows, or an `--io` export runs. They stop when you leave the page, another view covers it, or you turn the tile off. The Latency tile is off until you turn it on with **F2**. Windows uses the ICMP helper API. Linux and macOS use unprivileged ICMP sockets. Where Linux refuses them (`net.ipv4.ping_group_range`), a TCP handshake to port 53 (resolver) or 80 (others) measures the round trip, and the page labels it TCP.
+
+**Privacy.** Hogwatch reads no per-connection, per-process or remote-address network data, and no SSID, BSSID, MAC address, serial number, volume label or path. The gateway and resolver appear as "gateway" and "DNS resolver"; their addresses are never shown or exported. Only a target you typed appears as typed. Interface names are the adapter names you see in the OS, which you may have customized.
+
+Stream the same numbers as NDJSON:
+
+```text
+hogwatch-tui --io --interval 1 --jsonl 60 > io.jsonl
+hogwatch-tui --io --no-probes --jsonl 60 > io.jsonl     Counters only, no probe traffic
+```
+
+Each object starts with `seq`, `ts_unix_ms`, `interval_ms` and `totals`: `net_rx_bps`, `net_tx_bps` (bits per second, physical interfaces), `disk_read_bps`, `disk_write_bps` (bytes per second) and `disk_read_iops`, `disk_write_iops`. Then:
+
+| Field | Contents |
+|---|---|
+| `network` | `name`, `media` (`ethernet`, `wifi`, `cellular`, `tunnel`, `virtual`, `other`), `virtual`, `mtu`, `link_bps`, `rx_bps`, `tx_bps`, `rx_pps`, `tx_pps`, `rx_errors`, `tx_errors`, `rx_drops`, `tx_drops` (during the interval) and `utilization_pct` |
+| `disks` | `device`, `model`, `kind` (bus), `read_bps`, `write_bps`, `read_iops`, `write_iops`, `read_latency_ms`, `write_latency_ms`, `busy_pct`, `queue_depth` |
+| `probes` | `label`, `role` (`gateway`, `dns_resolver`, `custom`), `method` (`icmp` or `tcp`), `sent`, `received`, `loss_pct`, `rtt_ms` with `last`, `min`, `avg`, `max`, `p95`, and `jitter_ms`. Absent with `--no-probes`. |
+| `tcp` | `out_segs_per_s`, `retrans_per_s`, `retrans_pct`, `resets_sent_per_s`, `estab_resets_per_s`, `attempt_fails_per_s` |
+| `wifi` | `interface`, `signal_dbm`, `quality_pct`, `rx_mbps`, `tx_mbps`, `channel`, `band`, `phy` |
+
+Rates need two samples, so the stream waits one interval before its first object. A value the OS doesn't report is `null`. Counter wraps are handled; a counter reset skips that interval.
+
 ## Process grouping
 
 The most complete detection rules run on Windows. Group names and ownership are inferred from available process metadata.
@@ -185,6 +218,7 @@ hogwatch --room --fullscreen         Full-screen Situation Room
 hogwatch --display-settings          Open the display map and window placement controls
 hogwatch --configure                 Configure dashboard tiles and startup
 hogwatch --sensors                   Inspect hardware readings and trends
+hogwatch --io                        Network and disk throughput, latency, TCP and Wi-Fi (F8)
 hogwatch --theme oled                Launch with a built-in or custom theme (e.g. oled, nord, daylight)
 hogwatch --list-themes               List all built-in and custom themes
 hogwatch --export-theme oled f.ini   Write a commented custom theme template based on `oled`
@@ -210,6 +244,8 @@ hogwatch-tui --configure             Edit dashboard preferences
 hogwatch-tui --display-view          Inspect a display snapshot
 hogwatch-tui --displays              Display details and predicted placements as JSON
 hogwatch-tui --sensors               Inspect sensor channels
+hogwatch-tui --io                    Network and disk throughput, latency, TCP and Wi-Fi (F8)
+hogwatch-tui --io --jsonl 60         Stream 60 NDJSON I/O samples (add --no-probes for no traffic)
 hogwatch-tui --sensor-setup          Inspect available providers and gaps
 hogwatch-tui --agent-view            Open live agents, capacity and local tasks
 hogwatch-tui --room                  Open the terminal Situation Room
@@ -371,6 +407,7 @@ duckdb -c "COPY (SELECT * FROM read_json_auto('trace.jsonl')) TO 'trace.parquet'
 | Hardware specifications | `F6` | `F6` or `--hardware-view` |
 | Situation Room / full screen | `R` / `F11` | `F7` or `--room`, terminal controls full screen |
 | Hardware sensors | `S` | `s` |
+| Network and disk I/O | `F8` or `--io` | `F8` or `--io`; `a` add target, `Tab` pick, `x` remove, `r` reset |
 | Filter (name, cmdline, path, group subtitle, flag, PID) | `Ctrl+F` | `/` or `Ctrl+F` |
 | Navigate rows | `↑` / `↓` | `↑` / `↓`, `j` / `k`, `PgUp` / `PgDn`, `Home` / `End` |
 | Select / expand / collapse group | Click selects; chevron, double-click, `→` / `←` / `Enter` expand and collapse | Click selects; chevron, double-click, `→` / `l`, `←` / `h`, `Enter` |

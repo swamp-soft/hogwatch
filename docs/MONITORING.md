@@ -45,6 +45,14 @@ Apple's [thermal state](https://developer.apple.com/documentation/foundation/pro
 
 **Memory and storage.** Check the source for a DIMM data rate or timing. Configured speed alone cannot establish active timings. SMART, TRIM and health fields depend on what the storage interface exposes. An unavailable field cannot establish drive health.
 
+## Watch network and disk throughput
+
+Press **F8** for the I/O page. The headline shows network down and up and disk read and write. Below it, each interface, disk and latency target has its own row with rates, operations per second and a trend. Totals count physical interfaces only, because a VPN or virtual switch repeats the traffic its physical interface carries.
+
+Turn on the **Latency** tile with **F2** to keep the gateway and DNS round trips on the dashboard. It is off by default because it sends one small ICMP echo a second to each target. Nothing else Hogwatch does sends traffic. A rising p95 or any loss to the gateway points at the local link or Wi-Fi; the same pattern only on the resolver points further out.
+
+Hogwatch never reads which programs talk to which hosts, the addresses of this machine, network names, access point or hardware addresses, or disk serial numbers and paths. The gateway and resolver stay labelled by role. See [Network and disk I/O](REFERENCE.md#network-and-disk-io) for the export fields.
+
 ## Understand the numbers
 
 | Reading | Interpretation |
