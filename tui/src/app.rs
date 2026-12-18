@@ -672,6 +672,14 @@ impl TuiApp {
             }
             return;
         }
+        if self.memory_open {
+            match kind {
+                MouseKind::WheelUp => self.memory_key(Key::Up),
+                MouseKind::WheelDown => self.memory_key(Key::Down),
+                _ => {}
+            }
+            return;
+        }
         if self.kill.is_some() {
             match kind {
                 MouseKind::WheelUp => self.kill_scroll = self.kill_scroll.saturating_sub(2),

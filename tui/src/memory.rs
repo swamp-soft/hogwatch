@@ -41,6 +41,23 @@ fn height(s: &Snapshot, sec: &Section) -> u16 {
     u16::try_from(body + usize::from(sec.note.is_some()) + 2).unwrap_or(u16::MAX)
 }
 
+/// The furthest the page scrolls, in rows of sections: the first row from which every remaining
+/// row fits in `room` lines. Scrolling further would only empty the page. A last row taller than
+/// the page can still be reached.
+fn max_scroll(heights: &[u16], room: u16) -> usize {
+    let mut first = heights.len();
+    let mut used = 0u16;
+    while first > 0 {
+        let next = used.saturating_add(heights[first - 1]);
+        if next > room {
+            break;
+        }
+        used = next;
+        first -= 1;
+    }
+    first.min(heights.len().saturating_sub(1))
+}
+
 fn keys(w: u16) -> &'static str {
     if w < 60 {
         " Esc Back  ↑↓ Scroll  q Quit"
@@ -105,31 +122,42 @@ impl TuiApp {
         let sections = view::sections(&s);
         let cols = columns(r.w);
         let rows: Vec<&[Section]> = sections.chunks(cols).collect();
-        self.memory_scroll = self.memory_scroll.min(rows.len().saturating_sub(1));
+        let heights: Vec<u16> = rows
+            .iter()
+            .map(|row| row.iter().map(|sec| height(&s, sec)).max().unwrap_or(4))
+            .collect();
+        self.memory_scroll = self.memory_scroll.min(max_scroll(&heights, body.h));
         let w = body.w / cols as u16;
         let mut y = body.y;
+        let mut hidden = 0;
         for (n, row) in rows.iter().enumerate().skip(self.memory_scroll) {
             let left = body.bottom().saturating_sub(y);
             if left < 4 {
-                let more = format!(" ↓ {} more  ", rows.len() - n);
-                let x = r.right().saturating_sub(more.chars().count() as u16);
-                c.text_elided(
-                    x,
-                    footer.y,
-                    r.right() - x,
-                    &more,
-                    Style::new(t.warn, t.panel),
-                );
+                hidden = rows.len() - n;
                 break;
             }
-            let need = row.iter().map(|sec| height(&s, sec)).max().unwrap_or(4);
-            let h = need.min(left);
+            let h = heights[n].min(left);
             for (i, sec) in row.iter().enumerate() {
                 let x = body.x + i as u16 * w;
                 let bw = if i + 1 == cols { body.right() - x } else { w };
                 section(c, Rect::new(x, y, bw, h), &s, sec, t);
             }
+            if h < heights[n] {
+                hidden = rows.len() - n;
+                break;
+            }
             y += h;
+        }
+        if hidden > 0 {
+            let more = format!(" ↓ {hidden} more  ");
+            let x = r.right().saturating_sub(more.chars().count() as u16);
+            c.text_elided(
+                x,
+                footer.y,
+                r.right() - x,
+                &more,
+                Style::new(t.warn, t.panel),
+            );
         }
     }
 }
@@ -230,7 +258,7 @@ mod tests {
     use hogwatch_engine::{settings::Settings, theme::ThemeRegistry};
 
     use super::*;
-    use crate::term::{Event, Modifiers};
+    use crate::term::{Event, Modifiers, MouseKind};
 
     fn frame() -> Frame {
         let detail = Detail {
@@ -308,6 +336,14 @@ mod tests {
         }
         press(&mut app, Key::Down);
         assert_eq!(app.memory_scroll, 1);
+        let wheel = |app: &mut TuiApp, kind| app.handle_event(Event::Mouse { x: 5, y: 5, kind });
+        wheel(&mut app, MouseKind::WheelUp);
+        assert_eq!(
+            app.memory_scroll, 0,
+            "the wheel scrolls the page, not the hidden table"
+        );
+        wheel(&mut app, MouseKind::LeftClick);
+        assert!(app.memory_open && app.kill.is_none());
         press(&mut app, Key::Delete);
         assert!(app.kill.is_none(), "process actions are off on this page");
         press(&mut app, Key::Esc);
@@ -322,6 +358,14 @@ mod tests {
         let ram = &sections[0];
         // Borders, headline, meter, a two-row chart, four rows.
         assert_eq!(height(s, ram), 2 + 1 + 1 + 2 + ram.rows.len() as u16);
+        assert_eq!(max_scroll(&[10, 10, 10], 40), 0, "everything fits");
+        assert_eq!(max_scroll(&[10, 10, 10], 25), 1, "the last two fit");
+        assert_eq!(
+            max_scroll(&[10, 30], 20),
+            1,
+            "a tall last row is still reachable"
+        );
+        assert_eq!(max_scroll(&[], 20), 0);
         assert_eq!(columns(80), 1);
         assert_eq!(columns(120), 2);
         assert_eq!(columns(200), 3);

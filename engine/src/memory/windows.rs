@@ -58,6 +58,25 @@ impl Query {
         // SAFETY: the query handle is open and owned by `self`.
         unsafe { PdhCollectQueryData(self.0) == 0 }
     }
+
+    /// The formatted value of a single-instance counter of this query from the last collection,
+    /// or `None` when PDH has no valid value yet (a rate before its second collection) or the
+    /// value is not a finite, non-negative number. Borrowing the query keeps its counters alive.
+    fn value(&self, counter: PDH_HCOUNTER) -> Option<f64> {
+        let mut v = PDH_FMT_COUNTERVALUE::default();
+        let fmt = PDH_FMT(PDH_FMT_DOUBLE.0 | PDH_FMT_NOCAP100);
+        // SAFETY: the counter was added to this live query; `v` is a live, correctly sized
+        // out-struct.
+        if unsafe { PdhGetFormattedCounterValue(counter, fmt, None, &mut v) } != 0 {
+            return None;
+        }
+        if v.CStatus != PDH_CSTATUS_VALID_DATA && v.CStatus != PDH_CSTATUS_NEW_DATA {
+            return None;
+        }
+        // SAFETY: PDH_FMT_DOUBLE was requested, so the double member is the one PDH wrote.
+        let x = unsafe { v.Anonymous.doubleValue };
+        (x.is_finite() && x >= 0.).then_some(x)
+    }
 }
 
 impl Drop for Query {
@@ -65,24 +84,6 @@ impl Drop for Query {
         // SAFETY: closes the query this value opened; its counters are freed with it.
         unsafe { PdhCloseQuery(self.0) };
     }
-}
-
-/// The formatted value of a single-instance counter from the last collection, or `None` when PDH
-/// has no valid value yet (a rate before its second collection) or the value is not a finite,
-/// non-negative number.
-fn value(counter: PDH_HCOUNTER) -> Option<f64> {
-    let mut v = PDH_FMT_COUNTERVALUE::default();
-    let fmt = PDH_FMT(PDH_FMT_DOUBLE.0 | PDH_FMT_NOCAP100);
-    // SAFETY: the counter belongs to a live query; `v` is a live, correctly sized out-struct.
-    if unsafe { PdhGetFormattedCounterValue(counter, fmt, None, &mut v) } != 0 {
-        return None;
-    }
-    if v.CStatus != PDH_CSTATUS_VALID_DATA && v.CStatus != PDH_CSTATUS_NEW_DATA {
-        return None;
-    }
-    // SAFETY: PDH_FMT_DOUBLE was requested, so the double member is the one PDH wrote.
-    let x = unsafe { v.Anonymous.doubleValue };
-    (x.is_finite() && x >= 0.).then_some(x)
 }
 
 /// Where a counter's value goes.
@@ -217,10 +218,8 @@ impl Collector {
             ),
             None => (Vec::new(), None, None),
         };
-        if let Some(q) = &query {
-            // Prime the rate counters so the first real collection already has an interval.
-            q.collect();
-        }
+        // No priming collection here: the first `collect` primes the rate counters and reports
+        // sizes only, as on Linux and macOS, so no rate over a near-zero interval reaches history.
         Self {
             query,
             counters,
@@ -243,7 +242,7 @@ impl Collector {
         {
             let page = self.page as f64;
             for &(counter, sink) in &self.counters {
-                let Some(v) = value(counter) else {
+                let Some(v) = q.value(counter) else {
                     continue;
                 };
                 match sink {
@@ -316,10 +315,10 @@ impl Collector {
                 )
             };
             if status.0 == STATUS_INFO_LENGTH_MISMATCH {
-                let want = (needed as usize).max(cap * 2);
-                if want > MAX_BYTES {
+                if needed as usize > MAX_BYTES || cap >= MAX_BYTES {
                     return Vec::new();
                 }
+                let want = (needed as usize).max(cap * 2).min(MAX_BYTES);
                 self.pagefile_buf.resize(want.div_ceil(8), 0);
                 continue;
             }
@@ -337,10 +336,13 @@ impl Collector {
     }
 
     fn gpus(&mut self, used: &BTreeMap<u64, (Option<u64>, Option<u64>)>) -> Vec<GpuMemory> {
+        // Re-enumerate when the counters name an adapter DXGI did not list (hot-plug, driver
+        // update) or stop naming one it did (an unplugged external GPU).
         let unknown = used
             .keys()
             .any(|l| self.adapters.iter().all(|a| a.luid != *l));
-        if unknown && self.adapters_at.elapsed() >= ADAPTER_REFRESH {
+        let gone = !used.is_empty() && self.adapters.iter().any(|a| !used.contains_key(&a.luid));
+        if (unknown || gone) && self.adapters_at.elapsed() >= ADAPTER_REFRESH {
             self.adapters = enumerate_adapters();
             self.adapters_at = Instant::now();
         }
@@ -436,7 +438,7 @@ fn parse_pagefiles(buf: &[u64], valid: usize, page: u64) -> Vec<Swap> {
         out.push(Swap {
             label,
             size: u64::from(rec.total_size).saturating_mul(page),
-            used: u64::from(rec.total_in_use).saturating_mul(page),
+            used: u64::from(rec.total_in_use.min(rec.total_size)).saturating_mul(page),
             peak: Some(u64::from(rec.peak_usage).saturating_mul(page)),
         });
         match rec.next_entry_offset as usize {
@@ -540,7 +542,7 @@ mod tests {
             &[
                 (r"\??\C:\pagefile.sys", 4096, 1024, 2048),
                 (r"\??\d:\swap\pagefile.sys", 256, 0, 0),
-                (r"\Device\HarddiskVolume9\pagefile.sys", 1, 1, 1),
+                (r"\Device\HarddiskVolume9\pagefile.sys", 1, 3, 9),
             ],
             &mut buf,
         );
@@ -552,6 +554,8 @@ mod tests {
         assert_eq!(files[0].peak, Some(8 << 20));
         assert_eq!(files[1].label, "D:");
         assert_eq!(files[2].label, "pagefile 3", "no drive letter, no path");
+        assert_eq!(files[2].used, 4096, "use never exceeds the size");
+        assert_eq!(files[2].peak, Some(9 * 4096), "a peak can outlive a shrink");
     }
 
     #[test]
@@ -601,14 +605,19 @@ mod tests {
     #[test]
     fn live_counters_and_pagefiles_are_sane() {
         let mut c = Collector::new();
-        std::thread::sleep(Duration::from_millis(250));
         let mem = crate::sys::mem_stats();
+        let first = c.collect(&mem);
+        assert_eq!(
+            first.rates.faults, None,
+            "the first collection only primes the rates"
+        );
+        std::thread::sleep(Duration::from_millis(250));
         let d = c.collect(&mem);
         // Every desktop has a standby list; it may legitimately be zero only on a tiny VM.
         assert!(d.cache.contains_key("standby"), "{:?}", d.cache);
         assert!(d.rates.faults.is_some(), "{:?}", d.rates);
         for s in &d.swap {
-            assert!(s.used <= s.size.max(s.used), "{s:?}");
+            assert!(s.used <= s.size, "{s:?}");
             assert!(s.label.len() <= 12, "{s:?}");
         }
         let mut snap = Snapshotter::default();

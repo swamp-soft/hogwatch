@@ -275,10 +275,11 @@ fn commit(s: &Snapshot) -> Section {
         kind: Kind::Memory,
         title: "Commit".into(),
         value: bytes(c.used),
+        // Unclamped: Linux can commit past its limit when overcommit is allowed.
         detail: format!(
             "of {} limit · {:.0}%",
             bytes(c.limit),
-            share(c.used, c.limit).unwrap_or(0.) * 100.
+            c.used as f64 / c.limit.max(1) as f64 * 100.
         ),
         meter: share(c.used, c.limit),
         charts: vec![Chart {
@@ -559,6 +560,24 @@ mod tests {
         );
         assert_eq!(s[5].meter, Some(0.25));
         assert_eq!(s[5].charts[0].series, series::gpu_dedicated(0));
+    }
+
+    #[test]
+    fn overcommit_reads_past_one_hundred_percent_with_a_full_meter() {
+        let mut s = snapshot();
+        s.detail.commit = Some(Commit {
+            used: 60 << 30,
+            limit: 40 << 30,
+        });
+        let commit = &sections(&s)[3];
+        assert!(commit.detail.ends_with("150%"), "{}", commit.detail);
+        assert_eq!(commit.meter, Some(1.0));
+        assert!(
+            commit
+                .rows
+                .iter()
+                .any(|(l, v)| l == "Headroom" && v == "0 MB")
+        );
     }
 
     #[test]

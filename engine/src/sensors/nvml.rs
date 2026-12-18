@@ -275,11 +275,13 @@ impl Queries {
                 let Ok(name) = CStr::from_bytes_until_nul(&label) else {
                     continue;
                 };
-                out.push((
-                    crate::fmt::sanitize_meta(&name.to_string_lossy(), 96),
-                    mem.used,
-                    mem.total,
-                ));
+                let name = crate::fmt::sanitize_meta(&name.to_string_lossy(), 96);
+                let name = if name.is_empty() {
+                    format!("NVIDIA GPU {index}")
+                } else {
+                    name
+                };
+                out.push((name, mem.used, mem.total));
             }
         }
         out

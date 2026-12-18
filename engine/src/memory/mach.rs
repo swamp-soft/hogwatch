@@ -109,7 +109,10 @@ pub(crate) fn accelerator(
     let shared_used = stat("In use system memory");
     let used = stat("vramUsedBytes");
     let free = stat("vramFreeBytes");
-    let dedicated_total = used.zip(free).and_then(|(u, f)| u.checked_add(f));
+    let dedicated_total = used
+        .zip(free)
+        .and_then(|(u, f)| u.checked_add(f))
+        .filter(|&t| t > 0);
     (shared_used.is_some() || used.is_some()).then(|| GpuMemory {
         name,
         dedicated_used: used,
@@ -202,6 +205,9 @@ mod tests {
         .unwrap();
         assert_eq!(amd.dedicated_total, Some(8 << 30));
         assert_eq!(amd.shared_total, None);
+        let empty =
+            accelerator("idle".into(), None, |k| k.starts_with("vram").then_some(0)).unwrap();
+        assert_eq!(empty.dedicated_total, None, "a zero-sized pool is no pool");
         assert!(accelerator("none".into(), Some(1), |_| None).is_none());
     }
 }

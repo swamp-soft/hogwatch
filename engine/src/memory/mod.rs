@@ -190,7 +190,8 @@ pub fn label(key: &str) -> &str {
 }
 
 impl Detail {
-    /// The headline cache size: `cached`, else the sum of the parts this platform reports.
+    /// The headline cache size, the `cached` entry. Never a sum of the parts, which overlap on
+    /// some platforms (Linux dirty and writeback pages are also page cache).
     pub fn cached(&self) -> Option<u64> {
         self.cache.get("cached").copied()
     }
@@ -384,14 +385,14 @@ impl History {
         }
         let mut live = Vec::with_capacity(points.len());
         for (key, value) in points {
-            let Some(v) = value.filter(|v| v.is_finite()) else {
+            let Some(v) = value.map(|v| v as f32).filter(|v| v.is_finite()) else {
                 continue;
             };
             let h = self.series.entry(key.clone()).or_default();
             if h.len() == HISTORY {
                 h.pop_front();
             }
-            h.push_back(v as f32);
+            h.push_back(v);
             live.push(key);
         }
         self.series.retain(|k, _| live.contains(k));
@@ -434,13 +435,21 @@ struct ExportFrame<'a> {
 /// Stream `n` memory samples as NDJSON, one per `interval`. The collector is primed first, so
 /// every object carries rates over a full interval. No process or file names.
 pub fn stream_jsonl(n: usize, interval: Duration, mut output: impl Write) -> io::Result<()> {
+    if n == 0 {
+        return Ok(());
+    }
     let interval = interval.max(Duration::from_millis(100));
     let mut collector = Collector::new();
-    let _ = collector.collect(&crate::sys::mem_stats(), export_compressed());
+    let mut compression = CompressionStore::default();
+    let _ = collector.collect(&crate::sys::mem_stats(), compression.bytes());
+    let mut last = Instant::now();
     for i in 0..n {
-        let start = Instant::now();
         std::thread::sleep(interval);
-        let detail = collector.collect(&crate::sys::mem_stats(), export_compressed());
+        let detail = collector.collect(&crate::sys::mem_stats(), compression.bytes());
+        // The rates cover the time between two collections, so report exactly that.
+        let now = Instant::now();
+        let interval_ms = now.saturating_duration_since(last).as_millis() as u64;
+        last = now;
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -450,7 +459,7 @@ pub fn stream_jsonl(n: usize, interval: Duration, mut output: impl Write) -> io:
             &ExportFrame {
                 seq: i + 1,
                 ts_unix_ms: ts,
-                interval_ms: start.elapsed().as_millis() as u64,
+                interval_ms,
                 detail: &detail,
             },
         )?;
@@ -460,17 +469,25 @@ pub fn stream_jsonl(n: usize, interval: Duration, mut output: impl Write) -> io:
     Ok(())
 }
 
-/// The export has no sampler snapshot, so Windows takes its own to size the compression store.
-#[cfg(windows)]
-fn export_compressed() -> Option<u64> {
-    let mut snap = crate::sys::ntproc::Snapshotter::default();
-    snap.refresh().ok()?;
-    compressed_bytes(&snap)
+/// The export has no sampler snapshot, so on Windows it keeps one process snapshot, reused across
+/// samples, to size the compression store. Other platforms read compressed memory directly.
+#[derive(Default)]
+struct CompressionStore {
+    #[cfg(windows)]
+    snap: crate::sys::ntproc::Snapshotter,
 }
 
-#[cfg(not(windows))]
-fn export_compressed() -> Option<u64> {
-    None
+impl CompressionStore {
+    #[cfg(windows)]
+    fn bytes(&mut self) -> Option<u64> {
+        self.snap.refresh().ok()?;
+        compressed_bytes(&self.snap)
+    }
+
+    #[cfg(not(windows))]
+    fn bytes(&mut self) -> Option<u64> {
+        None
+    }
 }
 
 /// Format a byte rate with the decimal prefixes used for throughput (`kB/s`, `MB/s`, `GB/s`).
@@ -625,6 +642,30 @@ mod tests {
         assert!(json["rates"]["page_out_bytes"].is_null());
         let text = json.to_string();
         assert!(!text.contains('\\') && !text.contains("pagefile"), "{text}");
+    }
+
+    #[test]
+    fn export_streams_one_object_per_sample_with_rates_over_the_measured_interval() {
+        let mut out = Vec::new();
+        stream_jsonl(2, Duration::from_millis(100), &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let objects: Vec<serde_json::Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(objects.len(), 2, "{text}");
+        assert_eq!(objects[1]["seq"], 2);
+        for o in &objects {
+            assert!(o["interval_ms"].as_u64().unwrap() >= 100, "{o}");
+            assert!(o["ram"]["total"].as_u64().unwrap() > 0, "{o}");
+            assert!(
+                o["rates"]["faults"].is_number(),
+                "primed, so rates from the first object: {o}"
+            );
+        }
+        let mut none = Vec::new();
+        stream_jsonl(0, Duration::from_millis(100), &mut none).unwrap();
+        assert!(none.is_empty());
     }
 
     #[test]

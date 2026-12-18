@@ -97,7 +97,7 @@ fn card(ui: &mut Ui, s: &Snapshot, section: &Section, width: f32) {
         .inner_margin(Margin::symmetric(14, 12))
         .show(ui, |ui| {
             // Margins and the stroke, so the card is exactly `width` wide.
-            let inner = width - 30.;
+            let inner = (width - 30.).max(0.);
             ui.set_width(inner);
             ui.spacing_mut().item_spacing = vec2(6., 3.);
             ui.horizontal(|ui| {

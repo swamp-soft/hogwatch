@@ -114,9 +114,10 @@ fn adapters() -> Vec<Adapter> {
                 if !responds(&device, sel!(registryID)) {
                     return None;
                 }
-                // SAFETY: every element implements MTLDevice. `name` is a nonnull NSString at
-                // +0; `registryID` returns uint64_t (checked above, macOS 10.13 and later).
-                let name: Retained<NSString> = unsafe { msg_send![&*device, name] };
+                // SAFETY: every element implements MTLDevice. `name` returns an NSString at +0,
+                // declared nonnull; a nil from a misbehaving driver becomes None rather than a
+                // panic. `registryID` returns uint64_t (checked above, macOS 10.13 and later).
+                let name: Option<Retained<NSString>> = unsafe { msg_send![&*device, name] };
                 // SAFETY: as above.
                 let registry: u64 = unsafe { msg_send![&*device, registryID] };
                 let unified = responds(&device, sel!(hasUnifiedMemory))
@@ -131,7 +132,7 @@ fn adapters() -> Vec<Adapter> {
                     })
                     .filter(|&b| b > 0);
                 Some(Adapter {
-                    name: crate::hardware::clean(&name.to_string())?,
+                    name: crate::hardware::clean(&name?.to_string())?,
                     registry,
                     unified_limit: limit,
                 })
@@ -187,10 +188,13 @@ fn statistics(registry: u64, key: &CFString) -> Option<CFDictionary> {
 /// A non-negative integer value of `dict`.
 fn number(dict: &CFDictionary, key: &str) -> Option<u64> {
     let key = CFString::new(key);
-    let value = dict.find(key.as_CFTypeRef())?;
+    let value = *dict.find(key.as_CFTypeRef())?;
+    if value.is_null() {
+        return None;
+    }
     // SAFETY: the dictionary holds a live object for the key while `dict` lives. The get rule
     // adds a reference that CFType releases.
-    let value = unsafe { CFType::wrap_under_get_rule(*value) };
+    let value = unsafe { CFType::wrap_under_get_rule(value) };
     u64::try_from(value.downcast::<CFNumber>()?.to_i64()?).ok()
 }
 
