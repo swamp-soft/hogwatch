@@ -157,6 +157,8 @@ pub struct HogApp {
     io_page: super::iostats::Page,
     /// The Memory page (F9) covers the dashboard.
     memory_open: bool,
+    /// Every number is invented, so nothing reads this machine.
+    demo: bool,
     setup: hogwatch_engine::sensors::setup::Setup,
     specs: hogwatch_engine::hardware::Inspector,
     qa: Option<super::qa::Qa>,
@@ -227,6 +229,7 @@ impl HogApp {
             io: Default::default(),
             io_page: Default::default(),
             memory_open: false,
+            demo: false,
             setup: Default::default(),
             specs: Default::default(),
             qa: None,
@@ -425,6 +428,15 @@ impl HogApp {
         Some((dx, dy))
     }
 
+    /// Show invented sensors and I/O beside the frames [`hogwatch_engine::demo::run`] publishes.
+    pub fn with_demo(mut self) -> Self {
+        hogwatch_engine::hardware::preset_brand(hogwatch_engine::demo::CPU);
+        self.sensors.dashboard = hogwatch_engine::sensors::Dashboard::demo();
+        self.io.dashboard = hogwatch_engine::iostats::Dashboard::demo();
+        self.demo = true;
+        self
+    }
+
     pub fn with_qa(
         mut self,
         path: std::path::PathBuf,
@@ -528,7 +540,10 @@ impl HogApp {
             for &g in order.iter().take(2) {
                 self.expanded.insert(f.groups[g].key);
             }
-            if let Some(a) = f.alerts.iter().find(|a| a.severity >= Severity::Warn) {
+            if self.demo {
+                // Documentation shows the table, with the first agent open and nothing selected.
+                self.expanded = HashSet::from([f.groups[0].key]);
+            } else if let Some(a) = f.alerts.iter().find(|a| a.severity >= Severity::Warn) {
                 self.expanded.insert(f.groups[a.group].key);
                 if let Some(p) = a.proc_ {
                     self.selected = Some(Sel::Proc(f.procs[p].pid, f.procs[p].create_time));
@@ -707,6 +722,7 @@ impl eframe::App for HogApp {
                 return;
             }
         }
+        let sampling = !self.demo && !self.paused && !self.minimized;
         let enabled = self.sensors.open
             || self.specs.page.is_some()
             || self.setup.is_open()
@@ -717,13 +733,13 @@ impl eframe::App for HogApp {
             || (self.layout.needs_sensors()
                 && (!self.room.open || self.layout.panel(Panel::Hardware)));
         let interval = Duration::from_secs_f32(self.interval);
-        self.sensors
-            .tick(interval, self.paused || self.minimized, enabled);
+        // Demo data stays as it is: an idle monitor keeps its numbers.
+        self.sensors.tick(interval, !sampling, enabled || self.demo);
         self.setup.poll(&self.sensors.dashboard);
         if self.setup.pending() {
             ctx.request_repaint_after(Duration::from_millis(150));
         }
-        if enabled && !self.paused && !self.minimized {
+        if enabled && sampling {
             ctx.request_repaint_after(
                 self.sensors
                     .next_poll(Duration::from_secs_f32(self.interval)),
@@ -742,12 +758,12 @@ impl eframe::App for HogApp {
         let io_probe = page || (!covered && !self.room.open && self.layout.needs_probes());
         self.io.tick(
             interval,
-            self.paused || self.minimized,
-            io_enabled,
+            !sampling,
+            io_enabled || self.demo,
             io_probe,
             self.layout.probe_targets(),
         );
-        if io_enabled && !self.paused && !self.minimized {
+        if io_enabled && sampling {
             ctx.request_repaint_after(self.io.next_poll(interval));
         }
         if self.specs.page.is_some() {

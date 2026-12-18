@@ -17,6 +17,12 @@
 
 Hogwatch groups processes by the app, game or AI agent that started them. Follow a build across its child processes, check temperatures and power, or estimate whether a second job will fit. The desktop and terminal use the same sampler.
 
+<p align="center">
+  <img src="docs/images/dashboard.png" width="900" alt="The dashboard: CPU, memory, GPU, network, disk and sensor tiles, three alerts, and a Claude Code group open to show the build it started">
+</p>
+
+<p align="center"><sub>Screenshots use example data.</sub></p>
+
 ## What it shows
 
 | | |
@@ -31,6 +37,10 @@ Hogwatch groups processes by the app, game or AI agent that started them. Follow
 | **Displays** | A map of your monitors with refresh rate, color depth and connector. Choose where each Hogwatch window opens. |
 
 On Windows you can end a process, its tree or several groups at once. Hogwatch lists every target first and checks each one again before ending it. Linux and macOS views are read-only. Some readings depend on the platform, and Hogwatch says why one is missing.
+
+<p align="center">
+  <img src="docs/images/situation-room.png" width="900" alt="The Situation Room: resource charts, agents, other workloads, logical processors, alerts and hardware readings on one screen">
+</p>
 
 ## First run
 

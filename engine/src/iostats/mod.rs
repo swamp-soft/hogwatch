@@ -16,6 +16,7 @@ use serde::Serialize;
 
 #[cfg(any(target_os = "macos", test))]
 mod bsd;
+mod demo;
 mod disk;
 #[cfg(any(target_os = "linux", test))]
 mod linux;

@@ -5,6 +5,7 @@ pub mod bench;
 pub mod cli;
 pub mod clipboard;
 pub mod dashboard;
+pub mod demo;
 pub mod displays;
 pub mod export;
 pub mod fmt;

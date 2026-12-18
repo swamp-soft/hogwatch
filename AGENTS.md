@@ -35,6 +35,7 @@ hogwatch/
 │       ├── sensors/       # Read-only temperature, RPM and watt providers and channel history
 │       ├── iostats/       # Network, disk, latency probe, TCP and Wi-Fi counters per platform (F8)
 │       ├── memory/        # System memory detail: cache, kernel, commit, swap, GPU memory, paging rates
+│       ├── demo.rs        # Invented data for README screenshots (--qa-demo)
 │       ├── dashboard.rs   # Shared tiles, availability, pins, aliases and local RPM warnings
 │       ├── displays/      # Read-only display inventory, model labels, placement and --displays JSON
 │       ├── report.rs      # Bounded agent JSON reports and readiness checks (--agents)
@@ -149,6 +150,13 @@ cargo build --locked --release --workspace
 .\target\release\hogwatch-tui.exe --display-view --tui-shot target\displays.txt --tui-size 80x24
 .\target\release\hogwatch-tui.exe --agents --no-sensors --top 1
 .\target\release\hogwatch-tui.exe --sensors --jsonl 1
+```
+
+README screenshots live in `docs/images/` and show invented data only. `--qa-demo` with `--qa-shot` replaces every reading, setting and device name with the data in [`engine/src/demo.rs`](engine/src/demo.rs). It never starts a collector. Retake them after a visible change to the dashboard or the Situation Room, then compress the PNGs:
+
+```powershell
+.\target\release\hogwatch.exe --dashboard --qa-demo --qa-shot target\dashboard.png --qa-size 1440x960
+.\target\release\hogwatch.exe --room --qa-demo --qa-shot target\room.png --qa-size 1600x900
 ```
 
 In an isolated session, capture `--display-settings` at 1240×820 and 720×520. To review another layout, add `--qa-displays FILE` with a single UTF-8 `--displays` report and `--qa-shot`. The harness labels recorded data and never places a window from file coordinates. On Windows, `cargo test --locked -p hogwatch hidden_window_matches_monitor_plans -- --ignored` checks native bounds without showing a window.

@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use eframe::egui;
 use hogwatch_engine::dashboard::{Layout, Start};
+use hogwatch_engine::demo;
 use hogwatch_engine::displays::{Destination, Inventory, Position};
 use hogwatch_engine::model::Frame;
 use hogwatch_engine::sampler;
@@ -94,7 +95,13 @@ fn main() -> eframe::Result {
         ensure_console();
         std::process::exit(i32::from(hogwatch_engine::report::run(&args)));
     }
-    let mut settings = Settings::load();
+    // Invented data gets default settings too, so captures come out the same everywhere.
+    let qa_demo = args.iter().any(|arg| arg == "--qa-demo");
+    let mut settings = if qa_demo {
+        Settings::default()
+    } else {
+        Settings::load()
+    };
     let registry = ThemeRegistry::load();
     let mut bench_n: Option<usize> = None;
     let mut dump = false;
@@ -205,6 +212,7 @@ fn main() -> eframe::Result {
                 i += 2;
                 continue;
             }
+            "--qa-demo" => {}
             "--qa-displays" if qa_displays.is_none() => {
                 qa_displays =
                     Some(args.get(i + 1).cloned().unwrap_or_else(|| {
@@ -306,6 +314,9 @@ fn main() -> eframe::Result {
         i += 1;
     }
 
+    if qa_demo && (qa_shot.is_none() || specs.is_some() || sensor_setup) {
+        cli_error("--qa-demo requires --qa-shot and a dashboard, room, sensor, I/O or memory view");
+    }
     if qa_displays.is_some() && (!display_settings || qa_shot.is_none()) {
         cli_error("--qa-displays requires --display-settings and --qa-shot");
     }
@@ -440,7 +451,11 @@ fn main() -> eframe::Result {
         return cli_output(|out| bench::run(n, dump, out));
     }
 
-    let layout = Layout::load();
+    let layout = if qa_demo {
+        Layout::default()
+    } else {
+        Layout::load()
+    };
     let start = if dashboard || specs.is_some() {
         Start::Dashboard
     } else if room {
@@ -542,7 +557,17 @@ fn main() -> eframe::Result {
             let iv = Duration::from_secs_f32(settings.interval);
             let handle = std::thread::Builder::new()
                 .name("sampler".into())
-                .spawn(move || sampler::run(slot2, rx, move || ctx.request_repaint(), iv))
+                .spawn(move || {
+                    if qa_demo {
+                        let publish = |frame| {
+                            let frame = Some(Arc::new(frame));
+                            *slot2.lock().unwrap_or_else(|e| e.into_inner()) = frame;
+                            ctx.request_repaint();
+                        };
+                        return demo::run(publish, &rx);
+                    }
+                    sampler::run(slot2, rx, move || ctx.request_repaint(), iv)
+                })
                 .expect("spawn sampler thread");
             let mut app = ui::HogApp::new(slot, tx, handle, settings, registry, layout, plan);
             app.start_view(start);
@@ -562,6 +587,9 @@ fn main() -> eframe::Result {
                 app.display_settings(replay);
             } else if configure {
                 app.configure();
+            }
+            if qa_demo {
+                app = app.with_demo();
             }
             Ok(Box::new(match qa_shot {
                 Some(p) => app.with_qa(p, qa_hold, qa_panel),
