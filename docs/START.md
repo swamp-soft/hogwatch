@@ -58,6 +58,12 @@ The PATH change lasts for this shell. Launch **Hogwatch** from Finder to try the
 
 ## Windows
 
+With [Scoop](https://scoop.sh), one command installs both programs and checks the download:
+
+```powershell
+scoop install https://raw.githubusercontent.com/swamp-soft/hogwatch/main/packaging/scoop/hogwatch.json
+```
+
 For a portable installation, use PowerShell in the download folder. Extract into an empty directory. Windows release archives are unsigned, so SmartScreen may prompt on first run; if you prefer, use the [source build](#build-from-source).
 
 ```powershell

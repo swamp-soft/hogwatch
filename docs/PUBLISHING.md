@@ -21,13 +21,14 @@ Reviewed 2026-12-18 for 0.3.0. [RUSTSEC-2026-0192](https://rustsec.org/advisorie
 
 Template: [`packaging/scoop/hogwatch.json`](../packaging/scoop/hogwatch.json)
 
-1. Replace `<SHA256_FROM_RELEASE>` with the release zip SHA-256.
-2. Add `hogwatch.json` to your Scoop bucket (or open a PR to `ScoopInstaller/Extras`).
-3. Users install with:
+1. After each release, update the version, the download URL and the SHA-256, then merge to `main`.
+2. Users install straight from the manifest, and `scoop update hogwatch` follows it:
 
 ```powershell
-scoop install hogwatch
+scoop install https://raw.githubusercontent.com/swamp-soft/hogwatch/main/packaging/scoop/hogwatch.json
 ```
+
+3. A shorter `scoop install hogwatch` needs a bucket, such as a PR to `ScoopInstaller/Extras`.
 
 ## 3. Windows Package Manager (Winget)
 
@@ -36,7 +37,7 @@ Templates (multi-file manifest format accepted by `winget-pkgs`):
 - [`packaging/winget/hogwatch.hogwatch.locale.en-US.yaml`](../packaging/winget/hogwatch.hogwatch.locale.en-US.yaml)
 - [`packaging/winget/hogwatch.hogwatch.installer.yaml`](../packaging/winget/hogwatch.hogwatch.installer.yaml)
 
-1. Replace `<SHA256_FROM_RELEASE>` with the release zip SHA-256.
+1. Update the version, the download URL and the SHA-256, then run `winget validate --manifest packaging\winget`.
 2. Submit the three files under `manifests/h/hogwatch/hogwatch/<version>/` in `microsoft/winget-pkgs` (or via `wingetcreate submit`).
 3. Users install with:
 
@@ -48,7 +49,7 @@ winget install hogwatch.hogwatch
 
 Templates: [`packaging/chocolatey/hogwatch.nuspec`](../packaging/chocolatey/hogwatch.nuspec) and [`tools/chocolateyinstall.ps1`](../packaging/chocolatey/tools/chocolateyinstall.ps1)
 
-1. Replace `<SHA256_FROM_RELEASE>` in `tools/chocolateyinstall.ps1` with the release zip SHA-256.
+1. Update the version in `hogwatch.nuspec`, and the download URL and SHA-256 in `tools/chocolateyinstall.ps1`.
 2. Pack and test locally:
 
 ```powershell
