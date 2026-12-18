@@ -8,6 +8,8 @@ mod configure;
 mod displays;
 #[path = "iostats.rs"]
 mod iostats;
+#[path = "memory.rs"]
+mod memory;
 #[path = "room.rs"]
 mod room;
 #[path = "sensor_setup.rs"]
@@ -165,6 +167,9 @@ pub struct TuiApp {
     editor: Option<configure::Editor>,
     screens: Option<displays::Screen>,
     sensor_scroll: usize,
+    /// The Memory page (F9) and its first visible row of sections.
+    memory_open: bool,
+    memory_scroll: usize,
     setup: hogwatch_engine::sensors::setup::Setup,
     agents: Option<agents::Screen>,
     room: Option<room::Room>,
@@ -239,6 +244,8 @@ impl TuiApp {
             io: Default::default(),
             io_page: Default::default(),
             sensor_scroll: 0,
+            memory_open: false,
+            memory_scroll: 0,
             setup: Default::default(),
             agents: None,
             reviewing_helper: false,
@@ -533,9 +540,27 @@ impl TuiApp {
             self.configure();
             return;
         }
+        if key == Key::F(9) || self.memory_open && key == Key::Esc {
+            if self.memory_open {
+                self.memory_open = false;
+            } else {
+                self.show_memory();
+            }
+            return;
+        }
+        if self.memory_open
+            && !matches!(
+                key,
+                Key::Char('q' | 'Q' | 'p' | 'P' | 'i' | ' ' | 's' | 'S')
+            )
+        {
+            self.memory_key(key);
+            return;
+        }
         if matches!(key, Key::Char('s' | 'S')) && !mods.ctrl || self.sensors.open && key == Key::Esc
         {
             self.io.open = false;
+            self.memory_open = false;
             self.sensors.toggle();
             self.sensor_scroll = 0;
             return;
@@ -672,6 +697,14 @@ impl TuiApp {
             match kind {
                 MouseKind::WheelUp => self.sensor_scroll = self.sensor_scroll.saturating_sub(3),
                 MouseKind::WheelDown => self.sensor_scroll = self.sensor_scroll.saturating_add(3),
+                _ => {}
+            }
+            return;
+        }
+        if self.memory_open {
+            match kind {
+                MouseKind::WheelUp => self.memory_key(Key::Up),
+                MouseKind::WheelDown => self.memory_key(Key::Down),
                 _ => {}
             }
             return;
@@ -1451,6 +1484,10 @@ impl TuiApp {
             self.draw_sensors(c, Rect::new(ox, oy, w, h));
             return;
         }
+        if self.memory_open {
+            self.draw_memory(c, Rect::new(ox, oy, w, h));
+            return;
+        }
         let Some(f) = self.frame.clone() else {
             let msg = "Taking the first samples…";
             let x = ox + w.saturating_sub(msg.len() as u16) / 2;
@@ -1476,7 +1513,7 @@ impl TuiApp {
 
         // 2. Telemetry cards (4 across, 2×2, or 1-row compact bar).
         let use_compact_cards = self.compact_cards || h < 27 || w < 72;
-        let n = self.layout.resources(&f).count();
+        let n = self.layout.cards(&f).count();
         let cards_h: u16 = if n == 0 {
             0
         } else if use_compact_cards {
@@ -1742,9 +1779,14 @@ impl TuiApp {
         let busy_cores = f.cpu * f.logical_cpus as f32;
         let gpu_ok = f.gpu.available;
 
-        let count = self.layout.resources(f).count() as u16;
+        let count = self.layout.cards(f).count() as u16;
         let enabled =
             |(tile, _): &(Tile, _)| self.layout.enabled(*tile) && tile.resource_available(f);
+        let paging = f
+            .memory
+            .as_deref()
+            .map(hogwatch_engine::memory::view::paging_tile)
+            .unwrap_or_default();
         if r.h <= 1 {
             c.fill_rect(r, ' ', Style::new(self.theme.text, self.theme.bg));
             let cell_w = r.w / count;
@@ -1794,9 +1836,11 @@ impl TuiApp {
                     f.gpu.vram_used as f32 / f.gpu.vram_total.max(1) as f32,
                     self.theme.vram,
                 ),
+                ("PAGE", paging.value.clone(), paging.level, self.theme.warn),
             ];
             for (i, (_, (lbl, val, frac, col))) in Tile::RESOURCES
                 .into_iter()
+                .chain(Tile::EXTRAS)
                 .zip(segs.iter())
                 .filter(enabled)
                 .enumerate()
@@ -1837,7 +1881,7 @@ impl TuiApp {
             return;
         }
 
-        let per_row: u16 = if r.h >= 8 { 2 } else { count };
+        let per_row: u16 = if r.h >= 8 { count.div_ceil(2) } else { count };
         let card_h = r.h / count.div_ceil(per_row);
         let card_w = r.w / per_row;
         struct TuiCard<'a> {
@@ -1901,9 +1945,18 @@ impl TuiApp {
                 hist: &f.history.vram,
                 cores: None,
             },
+            TuiCard {
+                title: "● PAGING",
+                val: paging.value.clone(),
+                sub: paging.detail.clone(),
+                col: self.theme.warn,
+                hist: &paging.history,
+                cores: None,
+            },
         ];
         for (i, (_, sp)) in Tile::RESOURCES
             .into_iter()
+            .chain(Tile::EXTRAS)
             .zip(specs.iter())
             .filter(|(t, _)| self.layout.enabled(*t) && t.resource_available(f))
             .enumerate()
@@ -3068,22 +3121,16 @@ impl TuiApp {
             " {} marked  ·  Del/x End marked  ·  X with children  ·  Ins mark  ·  Esc clear",
             self.marks.len()
         );
-        let keys = if !self.marks.is_empty() {
-            marked.as_str()
-        } else if r.w < 56 {
-            " F5 Agents  F6 Specs  F7 Room  F8 I/O  ?  q Quit"
-        } else if r.w < 76 {
-            " F4 Setup  F5 Agents  F6 Specs  F7 Room  F8 I/O  ? Help  q Quit"
-        } else if r.w < 111 {
-            " F2 Config  F3 Displays  F4 Setup  F5 Agents  F6 Specs  F7 Room  F8 I/O  s Sensors  ?"
+        let keys = if self.marks.is_empty() {
+            footer_keys(r.w)
         } else {
-            " F2 Config  F3 Displays  F4 Setup  F5 Agents  F6 Specs  F7 Room  F8 I/O  s Sensors  / Filter  d Inspect  ? Help  q Quit"
+            marked
         };
         c.text_elided(
             r.x,
             r.y,
             r.w,
-            keys,
+            &keys,
             Style::new(self.theme.text3, self.theme.panel),
         );
         if let Some((msg, _, ok)) = &self.toast {
@@ -3270,6 +3317,7 @@ impl TuiApp {
             ("F6", "CPU, GPU, board, memory and disk specs"),
             ("F7", "Situation Room and live metrics"),
             ("F8", "I/O: network and disk throughput, latency"),
+            ("F9", "Memory: RAM, cache, commit, paging, GPU memory"),
             (
                 "F2 / ,  ·  s  ·  d  ·  z  ·  a / A",
                 "Configure · Sensors · Inspect · Compact · Alerts",
@@ -3502,9 +3550,111 @@ fn _agent_label(k: hogwatch_core::AgentKind) -> &'static str {
     agent_name(k)
 }
 
+/// Footer key hints in display order, each with a priority: lower numbers stay longest as the
+/// terminal narrows. Quit always stays; the page keys F7 to F9 come next.
+const FOOTER_KEYS: [(&str, u8); 13] = [
+    ("F2 Config", 4),
+    ("F3 Displays", 5),
+    ("F4 Setup", 3),
+    ("F5 Agents", 2),
+    ("F6 Specs", 2),
+    ("F7 Room", 1),
+    ("F8 I/O", 1),
+    ("F9 Memory", 1),
+    ("s Sensors", 3),
+    ("/ Filter", 6),
+    ("d Inspect", 6),
+    ("? Help", 2),
+    ("q Quit", 0),
+];
+
+/// The dashboard footer for a width: the most key hints that fit, in display order. Below the
+/// width of the shortest set the shortest set is returned and the caller elides it.
+fn footer_keys(w: u16) -> String {
+    let line = |max: u8| {
+        let shown: Vec<&str> = FOOTER_KEYS
+            .iter()
+            .filter(|(_, p)| *p <= max)
+            .map(|(text, _)| *text)
+            .collect();
+        format!(" {}", shown.join("  "))
+    };
+    (0..=6u8)
+        .rev()
+        .map(line)
+        .find(|l| l.chars().count() <= usize::from(w))
+        .unwrap_or_else(|| line(0))
+}
+
 #[cfg(test)]
 mod click_tests {
     use super::*;
+
+    #[test]
+    fn the_footer_keeps_f8_and_f9_and_fits_every_width() {
+        let shortest = footer_keys(0);
+        for w in 0..=200u16 {
+            let keys = footer_keys(w);
+            let n = keys.chars().count();
+            assert!(n <= usize::from(w) || keys == shortest, "{w}: {keys}");
+            assert!(keys.contains("q Quit"), "{w}: {keys}");
+            if w >= 36 {
+                assert!(
+                    keys.contains("F8 I/O") && keys.contains("F9 Memory"),
+                    "{w}: {keys}"
+                );
+            }
+        }
+        assert!(
+            footer_keys(200).contains("d Inspect"),
+            "a wide footer shows every key"
+        );
+    }
+
+    #[test]
+    fn every_tile_on_renders_cards_the_io_row_and_the_footer() {
+        let (tx, _) = mpsc::channel();
+        let mut app = TuiApp::new(
+            Arc::new(Mutex::new(None)),
+            tx,
+            &Settings::default(),
+            ThemeRegistry::load(),
+        );
+        app.layout = Layout::default();
+        for tile in Tile::all().chain([Tile::Latency]) {
+            app.layout.set(tile, true);
+        }
+        app.hide_room();
+        app.sensors.open = false;
+        let mut f = Frame {
+            logical_cpus: 4,
+            groups: vec![group(1), group(2)],
+            ..Frame::default()
+        };
+        f.mem.phys_total = 32 << 30;
+        f.gpu.available = true;
+        f.gpu.vram_total = 8 << 30;
+        f.memory = Some(Default::default());
+        app.load_qa_frame(Arc::new(f));
+        assert_eq!(
+            app.layout.cards(app.frame.as_ref().unwrap()).count(),
+            5,
+            "CPU, Memory, GPU, VRAM and Paging"
+        );
+        for (w, h) in [(80, 24), (132, 40)] {
+            let mut c = Canvas::new(w, h);
+            app.render(&mut c);
+            let text = c.to_plain_text();
+            // Narrow terminals abbreviate tile titles (NET, DISK, LAT, PAGE for PAGING).
+            let upper = text.to_uppercase();
+            for want in ["NET", "DISK", "LAT", "PAG"] {
+                assert!(upper.contains(want), "{w}x{h} lacks {want}:\n{text}");
+            }
+            for want in ["F8 I/O", "F9 Memory"] {
+                assert!(text.contains(want), "{w}x{h} lacks {want}:\n{text}");
+            }
+        }
+    }
 
     fn group(key: u64) -> Group {
         Group {

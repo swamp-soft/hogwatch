@@ -179,9 +179,17 @@ enum Owner {
     System,
 }
 
+/// System-wide memory detail, collected only when a caller asks for it.
+#[derive(Debug)]
+struct MemoryDetail {
+    collector: crate::memory::Collector,
+    history: crate::memory::History,
+}
+
 #[derive(Debug)]
 pub struct Sampler {
     snap: Snapshotter,
+    memory: Option<MemoryDetail>,
     cores: CoreSampler,
     cpu_total: CpuTotal,
     gpu: Option<GpuSampler>,
@@ -221,6 +229,7 @@ impl Sampler {
         let logical_cpus = crate::sys::logical_cpus();
         Self {
             snap: Snapshotter::default(),
+            memory: None,
             cores: CoreSampler::default(),
             cpu_total: CpuTotal::default(),
             gpu: GpuSampler::new(),
@@ -256,6 +265,17 @@ impl Sampler {
             group_flags_buf: Vec::with_capacity(4),
             per_core_buf: Vec::with_capacity(logical_cpus as usize),
         }
+    }
+
+    /// Also collect system-wide memory detail each tick and publish it in [`Frame::memory`]. The
+    /// window app, the terminal UI and `--bench` turn this on; one-shot commands do not.
+    #[must_use]
+    pub fn with_memory(mut self) -> Self {
+        self.memory = Some(MemoryDetail {
+            collector: crate::memory::Collector::new(),
+            history: crate::memory::History::default(),
+        });
+        self
     }
 
     /// Take one full sample and build a `Frame`. The first call primes the rate counters and returns `None`.
@@ -482,6 +502,18 @@ impl Sampler {
             }
             h.push_back(v);
         }
+        // Memory detail too, from the same `MemStats` and process snapshot.
+        let tmem = Instant::now();
+        let memory = self.memory.as_mut().map(|m| {
+            #[cfg(windows)]
+            let compressed = crate::memory::compressed_bytes(&self.snap);
+            #[cfg(not(windows))]
+            let compressed = None;
+            let detail = m.collector.collect(&mem, compressed);
+            m.history.record(&detail);
+            detail
+        });
+        let memory_cost = tmem.elapsed();
 
         // Fast background exit: update group CPU history without building any UI structs.
         if !build_frame {
@@ -760,7 +792,14 @@ impl Sampler {
             gpu_cost,
             snap_cost,
             hung_cost,
+            memory_cost,
             unattributed,
+            memory: memory.zip(self.memory.as_ref()).map(|(detail, m)| {
+                Arc::new(crate::memory::Snapshot {
+                    detail,
+                    history: m.history.publish(),
+                })
+            }),
         })
     }
 }
@@ -1229,7 +1268,7 @@ pub fn run(
     notify: impl Fn(),
     mut interval: Duration,
 ) {
-    let mut s = Sampler::new();
+    let mut s = Sampler::new().with_memory();
     let _ = s.sample();
     std::thread::sleep(Duration::from_millis(250));
     let mut next = Instant::now();

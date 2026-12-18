@@ -228,7 +228,7 @@ impl Drop for GpuSampler {
 }
 
 /// Calls `f(instance_name, value)` for every valid item of a wildcard counter. Returns bytes used.
-fn for_each_item(
+pub(crate) fn for_each_item(
     counter: PDH_HCOUNTER,
     fmt: PDH_FMT,
     buf: &mut Vec<u64>,
@@ -307,7 +307,7 @@ fn parse_pid(name: &str) -> Option<u32> {
 }
 
 /// "…luid_0x00000000_0x000127C6…" -> 0x00000000_000127C6
-fn parse_luid(name: &str) -> Option<u64> {
+pub(crate) fn parse_luid(name: &str) -> Option<u64> {
     let i = name.find("luid_0x")?;
     let rest = &name[i + 7..];
     let hi = u32::from_str_radix(rest.get(..8)?, 16).ok()?;

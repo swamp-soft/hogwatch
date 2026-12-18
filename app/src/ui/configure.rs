@@ -273,6 +273,14 @@ impl Editor {
                     "Sends probes".into(),
                     "Round trip and loss to the gateway and DNS resolver. One small probe a second each, only while shown.".into(),
                 ),
+                Tile::Paging => {
+                    let t = f
+                        .memory
+                        .as_deref()
+                        .map(hogwatch_engine::memory::view::paging_tile)
+                        .unwrap_or_default();
+                    (t.value, t.detail)
+                }
                 Tile::Sensor(g) => {
                     match self.layout.selected(d, g) {
                         Some(c) => {

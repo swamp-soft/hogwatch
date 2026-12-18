@@ -2,7 +2,7 @@
 
 [Home](../README.md) · [First run](START.md) · [Monitoring](MONITORING.md) · [Queue walkthrough](QUEUE.md) · [Themes](../themes/README.md)
 
-[Displays](#display-map-and-placement) · [Situation Room](#situation-room) · [Hardware](#hardware-specifications) · [Sensors](#hardware-sensors) · [I/O](#network-and-disk-io) · [Commands](#usage) · [Queue](#agent-workspace-and-local-queue) · [JSONL](#jsonl-and-privacy) · [Keys](#keyboard-shortcuts)
+[Displays](#display-map-and-placement) · [Situation Room](#situation-room) · [Hardware](#hardware-specifications) · [Sensors](#hardware-sensors) · [I/O](#network-and-disk-io) · [Memory](#memory) · [Commands](#usage) · [Queue](#agent-workspace-and-local-queue) · [JSONL](#jsonl-and-privacy) · [Keys](#keyboard-shortcuts)
 
 ## Platform coverage
 
@@ -22,7 +22,7 @@ title bar and borders.
 
 ## Choose a dashboard
 
-In the terminal, press **F5** for [agents and task slots](#agent-workspace-and-local-queue) or **F7** for the [Situation Room](#situation-room). Both apps have **F4** for sensor setup, **F6** for [hardware specifications](#hardware-specifications) and **F8** for [network and disk I/O](#network-and-disk-io).
+In the terminal, press **F5** for [agents and task slots](#agent-workspace-and-local-queue) or **F7** for the [Situation Room](#situation-room). Both apps have **F4** for sensor setup, **F6** for [hardware specifications](#hardware-specifications), **F8** for [network and disk I/O](#network-and-disk-io) and **F9** for [memory](#memory).
 
 The default view combines process groups, resource usage and live hardware tiles. Click a sensor tile to inspect its channels. A wide window keeps the process table beside the sensor details. A narrow window opens the selected sensor group in the detail view.
 
@@ -166,6 +166,43 @@ Each object starts with `seq`, `ts_unix_ms`, `interval_ms` and `totals`: `net_rx
 
 Rates need two samples, so the stream waits one interval before its first object. A value the OS doesn't report is `null`. Counter wraps are handled; a counter reset skips that interval.
 
+## Memory
+
+Press **F9**, click the **Paging** tile, or run `hogwatch --memory` or `hogwatch-tui --memory`. **F9** or **Esc** returns to the dashboard. The page shows machine-wide memory: RAM, file cache, kernel memory, commit, pagefiles or swap with paging rates, and memory per graphics adapter, each with up to 300 samples of history. Nothing needs elevated rights. Rates cover the last interval. A rate stays empty until the second sample, after a counter reset, and where the OS has no such counter. Sizes use the same binary units as the rest of Hogwatch. Throughput uses decimal `kB/s`, `MB/s` and `GB/s`.
+
+The **Paging** dashboard tile shows paging reads plus writes per second, with direction, operations and hard faults below. Hide it in **Configure** (**F2**). The Situation Room has no Paging panel.
+
+| Area | Windows | Linux | macOS |
+|---|---|---|---|
+| Cache | Standby and modified lists (Task Manager's *Cached*) and the system cache working set. Cache faults, copy-read hit ratio, lazy-writer writeback, logical file reads and writes | `Cached` plus `Buffers`, with dirty, writeback and shared memory. Reads into the cache (`pgpgin`), writeback (`nr_written`) and newly dirtied pages | File-backed and purgeable pages. File page-ins and page-outs, object cache hit ratio |
+| Compressed | Working set of the Memory Compression process | Zswap pool | Pages the compressor occupies |
+| Kernel | Paged and non-paged pool and driver code | Slab, kernel stacks and page tables | Wired memory |
+| Commit | Commit charge and limit | `Committed_AS` and `CommitLimit` | None. macOS has no commit limit |
+| Paging | Size, use and peak of each pagefile by drive letter. Page reads and writes as operations and bytes. Memory-mapped files count too, and every page read is a hard fault | Swap areas as `partition N` or `file N`. Pages swapped in and out as bytes, major faults, zswap stores and loads | One swap pool from `vm.swapusage`. Compressed pages swapped in and out, compressions and decompressions. File page-ins count as hard faults |
+| GPU memory | Dedicated and shared use of each adapter across all processes, against the sizes DXGI reports | AMDGPU VRAM and GTT, NVIDIA NVML VRAM | `IOAccelerator` statistics: unified memory the GPU uses on Apple silicon, against Metal's working-set limit, and VRAM on Macs with AMD graphics |
+
+Not every counter exists everywhere. Linux counts swapped pages, not I/O operations, so its paging operation rates are null. Only Windows has system-wide logical file I/O and cache faults. Windows reads into the cache arrive as paging reads, so `cache_fill_bytes` is null there.
+
+Log memory with one JSON object per sample, independent of the process stream. The first object already carries rates over a full interval.
+
+```text
+hogwatch-tui --memory --interval 1 --jsonl 60 > memory.jsonl
+```
+
+| Field | Meaning |
+|---|---|
+| `seq`, `ts_unix_ms`, `interval_ms` | Sample number from 1, completion time in Unix milliseconds, and the measured interval the rates cover |
+| `ram` | `total`, `available` and `used` bytes |
+| `cache` | Bytes by part. `cached` is the headline. Platform parts are `standby`, `modified` and `system_working_set` on Windows, `buffers`, `page_cache`, `dirty`, `writeback` and `shared` on Linux, and `file_backed` and `purgeable` on macOS |
+| `compressed` | Bytes, or null |
+| `kernel` | Bytes by part: `paged_pool`, `nonpaged_pool` and `drivers`, or `slab`, `kernel_stack` and `page_tables`, or `wired` |
+| `commit` | `used` and `limit` bytes, or null |
+| `swap` | Array of `label` (a drive letter such as `C:`, `partition 1`, `file 1` or `swap`), `size`, `used` and nullable `peak` bytes |
+| `gpus` | Array of `name` and nullable `dedicated_used`, `dedicated_total`, `shared_used` and `shared_total` bytes |
+| `rates` | Per second, each nullable: `faults`, `hard_faults`, `page_in_ops`, `page_in_bytes`, `page_out_ops`, `page_out_bytes`, `cache_faults`, `cache_hit_ratio` (0 to 1), `cache_fill_bytes`, `writeback_bytes`, `dirtied_bytes`, `file_read_bytes`, `file_write_bytes`, `file_read_ops`, `file_write_ops`, `compressions`, `decompressions` |
+
+The export holds no process names, file paths or user names. Pagefile and swap paths are reduced to a drive letter or a kind and number. Adapter names are the models `--hardware` already reports.
+
 ## Process grouping
 
 The most complete detection rules run on Windows. Group names and ownership are inferred from available process metadata.
@@ -219,6 +256,7 @@ hogwatch --display-settings          Open the display map and window placement c
 hogwatch --configure                 Configure dashboard tiles and startup
 hogwatch --sensors                   Inspect hardware readings and trends
 hogwatch --io                        Network and disk throughput, latency, TCP and Wi-Fi (F8)
+hogwatch --memory                    Inspect RAM, cache, commit, paging and GPU memory
 hogwatch --theme oled                Launch with a built-in or custom theme (e.g. oled, nord, daylight)
 hogwatch --list-themes               List all built-in and custom themes
 hogwatch --export-theme oled f.ini   Write a commented custom theme template based on `oled`
@@ -246,6 +284,8 @@ hogwatch-tui --displays              Display details and predicted placements as
 hogwatch-tui --sensors               Inspect sensor channels
 hogwatch-tui --io                    Network and disk throughput, latency, TCP and Wi-Fi (F8)
 hogwatch-tui --io --jsonl 60         Stream 60 NDJSON I/O samples (add --no-probes for no traffic)
+hogwatch-tui --memory                Inspect RAM, cache, commit, paging and GPU memory
+hogwatch-tui --memory --jsonl 60     Stream 60 NDJSON memory samples to stdout
 hogwatch-tui --sensor-setup          Inspect available providers and gaps
 hogwatch-tui --agent-view            Open live agents, capacity and local tasks
 hogwatch-tui --room                  Open the terminal Situation Room
@@ -408,6 +448,7 @@ duckdb -c "COPY (SELECT * FROM read_json_auto('trace.jsonl')) TO 'trace.parquet'
 | Situation Room / full screen | `R` / `F11` | `F7` or `--room`, terminal controls full screen |
 | Hardware sensors | `S` | `s` |
 | Network and disk I/O | `F8` or `--io` | `F8` or `--io`; `a` add target, `Tab` pick, `x` remove, `r` reset |
+| Memory | `F9` or `--memory` | `F9` or `--memory` |
 | Filter (name, cmdline, path, group subtitle, flag, PID) | `Ctrl+F` | `/` or `Ctrl+F` |
 | Navigate rows | `↑` / `↓` | `↑` / `↓`, `j` / `k`, `PgUp` / `PgDn`, `Home` / `End` |
 | Select / expand / collapse group | Click selects; chevron, double-click, `→` / `←` / `Enter` expand and collapse | Click selects; chevron, double-click, `→` / `l`, `←` / `h`, `Enter` |

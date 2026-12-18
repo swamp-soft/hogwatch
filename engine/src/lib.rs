@@ -11,6 +11,7 @@ pub mod fmt;
 pub mod hardware;
 pub mod iostats;
 pub mod kill;
+pub mod memory;
 pub mod model;
 pub mod onboarding;
 pub mod queue;

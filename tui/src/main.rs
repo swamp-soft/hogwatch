@@ -52,6 +52,7 @@ OPTIONS:
   --io                   Open I/O (F8): network and disk throughput, latency. With --jsonl,
                          stream totals, interfaces, disks, probes, TCP and Wi-Fi
   --no-probes            With --io --jsonl, send no latency probes (counters only)
+  --memory               Open the Memory page (F9) or use with --jsonl to log memory
   --configure            Choose dashboard tiles and review sensor availability
   --jsonl <N>            Stream N process snapshots as NDJSON to stdout (for DuckDB/Parquet)
   --tui-shot <PATH>      Capture a live TUI frame to PATH (UTF-8 text) and exit
@@ -62,7 +63,7 @@ OPTIONS:
 
 KEYS (inside TUI):
   ↑/↓ j/k Nav   ←/→ Expand/Collapse   / Filter   1-7 Tabs   c/m/g/v/n Sort
-  F2 Configure  F3 Displays  F4 Sensor setup  F5 Agents  F6 Specs  F7 Room  F8 I/O  s Sensors  p Theme   d Inspect   Space Pause   z Compact   ? Help   q Quit
+  F2 Configure  F3 Displays  F4 Sensor setup  F5 Agents  F6 Specs  F7 Room  F8 I/O  F9 Memory  s Sensors  p Theme   d Inspect   Space Pause   z Compact   ? Help   q Quit
 ";
 
 enum Mode {
@@ -117,6 +118,7 @@ fn main() -> ExitCode {
     let mut sensors = false;
     let mut io = false;
     let mut no_probes = false;
+    let mut memory = false;
     let mut configure = false;
     let mut display_view = false;
     let mut sensor_setup = false;
@@ -147,6 +149,7 @@ fn main() -> ExitCode {
             "--sensors" => sensors = true,
             "--io" => io = true,
             "--no-probes" => no_probes = true,
+            "--memory" => memory = true,
             "--configure" => configure = true,
             "--display-view" => display_view = true,
             "--sensor-setup" => sensor_setup = true,
@@ -288,6 +291,7 @@ fn main() -> ExitCode {
         && (views > 1
             || sensors
             || io
+            || memory
             || bench_n.is_some()
             || jsonl_n.is_some()
             || list_themes
@@ -300,12 +304,16 @@ fn main() -> ExitCode {
         eprintln!("error: use --sensors alone, with --jsonl, or with --tui-shot");
         return ExitCode::from(2);
     }
-    if io && (sensors || bench_n.is_some() || list_themes || export_theme.is_some()) {
+    if io && (sensors || memory || bench_n.is_some() || list_themes || export_theme.is_some()) {
         eprintln!("error: use --io alone, with --jsonl, or with --tui-shot");
         return ExitCode::from(2);
     }
     if no_probes && !(io && jsonl_n.is_some()) {
         eprintln!("error: --no-probes requires --io --jsonl <N>");
+        return ExitCode::from(2);
+    }
+    if memory && (sensors || bench_n.is_some() || list_themes || export_theme.is_some()) {
+        eprintln!("error: use --memory alone, with --jsonl, or with --tui-shot");
         return ExitCode::from(2);
     }
     let mode_count = usize::from(bench_n.is_some())
@@ -378,6 +386,7 @@ fn main() -> ExitCode {
     let launch = Launch {
         sensors,
         io,
+        memory,
         configure,
         display_view,
         sensor_setup,
@@ -389,7 +398,9 @@ fn main() -> ExitCode {
         Mode::Bench { n, dump } => cli_output(|out| bench::run(n, dump, out)),
         Mode::Jsonl { n } => cli_output(|out| {
             let iv = Duration::from_secs_f32(settings.interval);
-            if sensors {
+            if memory {
+                hogwatch_engine::memory::stream_jsonl(n, iv, out)
+            } else if sensors {
                 hogwatch_engine::sensors::stream_jsonl(n, iv, out)
             } else if io {
                 let layout = hogwatch_engine::dashboard::Layout::load();
@@ -412,6 +423,7 @@ fn main() -> ExitCode {
 struct Launch {
     sensors: bool,
     io: bool,
+    memory: bool,
     configure: bool,
     display_view: bool,
     sensor_setup: bool,
@@ -435,6 +447,9 @@ impl Launch {
         app.sensors.open |= self.sensors;
         if self.io {
             app.open_io();
+        }
+        if self.memory {
+            app.show_memory();
         }
         if self.configure {
             app.configure();
@@ -461,7 +476,7 @@ fn run_shot(
     registry: ThemeRegistry,
     launch: Launch,
 ) -> ExitCode {
-    let mut s = Sampler::new();
+    let mut s = Sampler::new().with_memory();
     let _ = s.sample();
     std::thread::sleep(Duration::from_millis(350));
     let mut last = None;

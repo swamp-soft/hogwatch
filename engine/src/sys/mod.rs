@@ -125,6 +125,7 @@ pub fn mem_stats() -> MemStats {
         commit_total: pi.CommitTotal as u64 * page,
         commit_limit: pi.CommitLimit as u64 * page,
         system_cache: pi.SystemCache as u64 * page,
+        kernel_paged: (pi.KernelPaged as u64).saturating_mul(page),
         kernel_nonpaged: pi.KernelNonpaged as u64 * page,
         handles: pi.HandleCount,
         processes: pi.ProcessCount,

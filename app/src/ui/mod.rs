@@ -3,6 +3,7 @@ pub(crate) mod chrome;
 mod configure;
 mod displays;
 mod iostats;
+mod memory;
 pub mod qa;
 mod room;
 mod sensor_setup;

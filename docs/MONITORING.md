@@ -60,6 +60,7 @@ Hogwatch never reads which programs talk to which hosts, the addresses of this m
 | Process CPU | One busy logical CPU is one core in JSON. The desktop can show a share of machine capacity. |
 | Process memory | Windows uses private working set. Linux uses anonymous RSS. macOS prefers physical footprint and falls back to resident size. |
 | Mac available memory | Estimate from free and inactive pages, capped at physical RAM. macOS can reclaim or compress memory differently. Process `commit` is `null`. |
+| Paging and hard faults | Sustained paging reads with many hard faults mean the machine is short of RAM. Brief bursts are normal when a program starts or a file is mapped. **F9** shows the pagefile or swap, cache and commit behind them. See [Memory](REFERENCE.md#memory). |
 | GPU usage | Windows can report per-process data. Linux can supply adapter totals with compatible drivers. The Mac provider reports identity only. |
 | Missing values | Check availability and freshness before making scheduling decisions. Treat `null` as unknown. |
 

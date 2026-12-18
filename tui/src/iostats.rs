@@ -182,6 +182,7 @@ impl TuiApp {
     /// only while the page or the Latency tile shows: they are the only traffic Hogwatch sends.
     pub(super) fn io_demand(&self) -> (bool, bool) {
         let shown = !self.sensors.open
+            && !self.memory_open
             && self.specs.reader.page.is_none()
             && self.agents.is_none()
             && self.screens.is_none()
@@ -206,6 +207,7 @@ impl TuiApp {
     /// Opens the I/O page in place of the process table or the sensors.
     pub fn open_io(&mut self) {
         self.io.open = true;
+        self.memory_open = false;
         self.sensors.open = false;
         self.io_page.scroll = 0;
     }

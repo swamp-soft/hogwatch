@@ -12,6 +12,8 @@ pub struct MemStats {
     pub commit_total: u64,
     pub commit_limit: u64,
     pub system_cache: u64,
+    /// Paged pool, Windows only.
+    pub kernel_paged: u64,
     pub kernel_nonpaged: u64,
     pub handles: u32,
     pub processes: u32,
@@ -208,8 +210,13 @@ pub struct Frame {
     pub gpu_cost: Duration,
     pub snap_cost: Duration,
     pub hung_cost: Duration,
+    /// Of which: system-wide memory detail (zero when the sampler does not collect it).
+    pub memory_cost: Duration,
     /// CPU (cores) not charged to any process: interrupts, DPCs, sampling skew. Clamped at 0.
     pub unattributed: f32,
+    /// System-wide memory detail and its history, when the sampler collects it
+    /// ([`crate::sampler::Sampler::with_memory`]).
+    pub memory: Option<Arc<crate::memory::Snapshot>>,
 }
 
 pub const HISTORY: usize = 300;
