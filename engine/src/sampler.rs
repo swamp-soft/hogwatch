@@ -1733,6 +1733,98 @@ mod tests {
     }
 
     #[test]
+    fn a_timeout_wrapped_run_is_grouped_and_titled_as_its_command() {
+        // Git Bash: timeout → timeout (MSYS exec) → solver, after the starting shell exited.
+        let git = r"C:\Users\me\scoop\apps\git\2.56.0.2\usr\bin\timeout.exe";
+        let exe = r"D:\sim\target\release\solver.exe";
+        let run = "timeout 5400 D:/sim/target/release/solver.exe relief D:/sim/models/wing.bin";
+        let direct = "D:/sim/target/release/solver.exe relief D:/sim/models/wing.bin";
+        let procs = [
+            (33820u32, 24124u32, "timeout.exe", git, run),
+            (36588, 33820, "timeout.exe", git, run),
+            (30288, 36588, "solver.exe", exe, direct),
+        ];
+        let mut tracked = HashMap::new();
+        let mut keys = Vec::new();
+        let mut roles = Vec::new();
+        for (pid, ppid, image, exe, cmdline) in procs {
+            let class = classify(&ProcFacts {
+                pid,
+                parent_pid: ppid,
+                image,
+                exe_path: Some(exe),
+                cmdline: Some(cmdline),
+                session_id: 1,
+                system_root: None,
+            });
+            roles.push(class.role);
+            keys.push((pid, 1));
+            tracked.insert(
+                (pid, 1),
+                Tracked {
+                    image: Arc::from(image),
+                    exe: Some(Arc::from(exe)),
+                    cmdline: Some(Arc::from(cmdline)),
+                    label: Arc::from(class.label.as_str()),
+                    app_name: Arc::from(class.app_name.as_str()),
+                    class,
+                    static_flags: Vec::new(),
+                    last_cpu: 0,
+                    cpu_now: 0.0,
+                    hung_since: None,
+                    checkpoints: VecDeque::new(),
+                    seen: 1,
+                },
+            );
+        }
+        // The wrappers stay plain processes, so the outer timeout is the app root as before.
+        assert_eq!(roles, [Role::Plain; 3]);
+        let parent = [None, Some(0), Some(1)];
+        let mut memo = vec![None; roles.len()];
+        let mut chain = Vec::new();
+        let owners: Vec<Owner> = (0..roles.len())
+            .map(|i| resolve_owner(i, &roles, &parent, &mut memo, &mut chain))
+            .collect();
+        assert_eq!(owners, [Owner::App(0); 3]);
+        let raws: Vec<RawLite> = procs
+            .iter()
+            .map(|&(pid, ppid, ..)| RawLite {
+                pid,
+                ppid,
+                create_time: 1,
+                cpu_time: 0,
+                ws: 0,
+                pws: 0,
+                commit: 0,
+                handles: 0,
+                threads: 1,
+                session: 1,
+                io_available: true,
+                handles_available: true,
+                io_r: 0,
+                io_w: 0,
+            })
+            .collect();
+        let (key, kind) = group_key(owners[0], &keys, &raws, &tracked);
+        let group = new_group(
+            key,
+            kind,
+            owners[0],
+            &keys,
+            &raws,
+            &tracked,
+            &mut ClaudeSessions::new(),
+        );
+        assert_eq!(&*group.title, "solver");
+        assert_eq!(&*tracked[&keys[0]].label, "timeout · solver");
+        // A run started without the wrapper lands in the same group.
+        assert_eq!(
+            group_key(Owner::App(2), &keys, &raws, &tracked),
+            (key, kind)
+        );
+    }
+
+    #[test]
     fn live_sample_produces_consistent_frame() {
         let mut s = Sampler::new();
         assert!(s.sample().is_none(), "first sample primes");

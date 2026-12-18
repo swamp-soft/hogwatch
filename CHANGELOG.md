@@ -4,6 +4,9 @@ All notable changes to `hogwatch` are documented in this file.
 
 ## [0.3.0] - Unreleased
 
+### Names
+- Groups started through a wrapper such as `timeout`, `nice`, `env`, `nohup` or `sudo` are named after the command they run, so `timeout 3600 ffmpeg -i in.mkv out.mp4` shows as `ffmpeg` instead of `timeout`. The wrapper's row reads `timeout · ffmpeg`. Roles, alerts and End are unchanged.
+
 ### Clicks and keys
 - A click on a group selects it. Its chevron, a double-click, **Enter** or **→** opens it, in the window and the terminal UI.
 - A right-click selects the row before acting on it. In the terminal UI it opens Inspect instead of an End confirmation, and it does nothing on pills, tabs and headers.
