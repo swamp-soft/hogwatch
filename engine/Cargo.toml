@@ -63,7 +63,7 @@ features = [
 core-foundation = "0.9.4"
 libc = "0.2"
 mach2 = "0.8.1"
-core-graphics = "0.23.2"
+core-graphics = "0.25.0"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSProcessInfo", "NSString", "NSArray"] }
 objc2-core-wlan = { version = "0.3.2", default-features = false, features = ["std", "CWWiFiClient", "CWInterface", "CWChannel", "CoreWLANTypes"] }
