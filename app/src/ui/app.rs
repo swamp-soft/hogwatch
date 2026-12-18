@@ -152,6 +152,9 @@ pub struct HogApp {
     dock: Option<hogwatch_engine::sensors::Group>,
     sensor_focus: Option<String>,
     pub sensors: hogwatch_engine::sensors::Monitor,
+    /// Network and disk counters and latency probes: the I/O page (F8) and tiles.
+    pub io: hogwatch_engine::iostats::Monitor,
+    io_page: super::iostats::Page,
     setup: hogwatch_engine::sensors::setup::Setup,
     specs: hogwatch_engine::hardware::Inspector,
     qa: Option<super::qa::Qa>,
@@ -219,6 +222,8 @@ impl HogApp {
             editor: None,
             dock: None,
             sensors: Default::default(),
+            io: Default::default(),
+            io_page: Default::default(),
             setup: Default::default(),
             specs: Default::default(),
             qa: None,
@@ -255,6 +260,26 @@ impl HogApp {
     pub fn sensor_setup(&mut self) {
         self.room.lock();
         self.setup.open();
+    }
+
+    /// Opens the I/O page in place of the process table, sensors or the Situation Room.
+    pub fn open_io(&mut self) {
+        self.io.open = true;
+        self.sensors.open = false;
+        self.dock = None;
+        if self.room.open {
+            self.room.open(false);
+        }
+    }
+
+    /// Saves layout edits made outside the Configure dialog. QA runs never write settings.
+    fn save_layout(&mut self, original: &Layout) {
+        if self.qa.is_some() {
+            return;
+        }
+        if let Err(e) = self.layout.save_edits(original) {
+            self.set_toast(format!("Could not save layout. {e}"), false);
+        }
     }
 
     pub fn configure(&mut self) {
@@ -646,7 +671,7 @@ impl eframe::App for HogApp {
             return;
         };
 
-        if !self.sensors.open && !self.room.open {
+        if !self.sensors.open && !self.room.open && !self.io.open {
             self.ensure_rows(&f);
         }
         self.shortcuts(ctx, &f);
@@ -690,6 +715,24 @@ impl eframe::App for HogApp {
                 self.sensors
                     .next_poll(Duration::from_secs_f32(self.interval)),
             );
+        }
+        // Counters run for the page and for tiles on the process dashboard. Probes run only while
+        // the page or the Latency tile shows: they are the only traffic Hogwatch sends.
+        // The Situation Room shows the network totals, never the probes. A page or dialog
+        // drawn over the I/O page stops its probes until the page shows again.
+        let covered = self.sensors.open || self.specs.page.is_some() || self.editor.is_some();
+        let page = self.io.open && !covered && !self.room.open;
+        let io_enabled = page || (!covered && self.layout.needs_io());
+        let io_probe = page || (!covered && !self.room.open && self.layout.needs_probes());
+        self.io.tick(
+            interval,
+            self.paused || self.minimized,
+            io_enabled,
+            io_probe,
+            self.layout.probe_targets(),
+        );
+        if io_enabled && !self.paused && !self.minimized {
+            ctx.request_repaint_after(self.io.next_poll(interval));
         }
         if self.specs.page.is_some() {
             super::specs::show(ctx, &mut self.specs, &f, &self.sensors, self.paused);
@@ -777,8 +820,41 @@ impl eframe::App for HogApp {
             );
             return;
         }
+        if self.io.open {
+            use super::iostats::Action;
+            match super::iostats::show(
+                ctx,
+                &mut self.io,
+                &self.layout,
+                &mut self.io_page,
+                self.paused,
+            ) {
+                Action::Stay => {}
+                Action::Add(target) => {
+                    let original = self.layout.clone();
+                    match self.layout.add_probe_target(&target) {
+                        Ok(()) => {
+                            self.io_page.draft.clear();
+                            self.io_page.error = None;
+                            self.save_layout(&original);
+                        }
+                        Err(why) => self.io_page.error = Some(why.into()),
+                    }
+                }
+                Action::Remove(index) => {
+                    let original = self.layout.clone();
+                    self.layout.remove_probe_target(index);
+                    self.save_layout(&original);
+                }
+            }
+            self.toast_overlay(ctx);
+            return;
+        }
         self.cards(ctx, &f);
         let compact = self.compact_cards || ctx.content_rect().height() < 740.;
+        if super::iostats::overview(ctx, &self.layout, &self.io, compact) && self.kill.is_none() {
+            self.open_io();
+        }
         if let Some((group, id)) = super::sensors::overview(
             ctx,
             &self.layout,
@@ -839,6 +915,7 @@ impl HogApp {
             || self.management.is_some()
             || self.room.open
             || self.sensors.open
+            || self.io.open
             || self.specs.page.is_some()
             || self.setup.is_open()
     }
@@ -860,6 +937,10 @@ impl HogApp {
             paused: self.paused,
             fullscreen: ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)),
             theme_name: &self.active_theme.name,
+            io: self
+                .layout
+                .enabled(Tile::Network)
+                .then_some(&self.io.dashboard),
         };
         let action = self.room.show(ctx, view);
         if let Some(panel) = self.qa.as_ref().and_then(|qa| qa.panel) {
@@ -936,6 +1017,14 @@ impl HogApp {
         }
         if self.kill.is_none() && self.editor.is_none() && ctx.input(|i| i.key_pressed(Key::F6)) {
             self.show_specs(hogwatch_engine::hardware::Page::Overview);
+            return;
+        }
+        if self.kill.is_none() && self.editor.is_none() && ctx.input(|i| i.key_pressed(Key::F8)) {
+            if self.io.open {
+                self.io.open = false;
+            } else {
+                self.open_io();
+            }
             return;
         }
         if self.kill.is_none() && self.qa.is_none() && ctx.input(|i| i.key_pressed(Key::F4)) {
@@ -1018,6 +1107,7 @@ impl HogApp {
         {
             self.room.open(!self.room.open);
             self.sensors.open = false;
+            self.io.open = false;
             self.dock = None;
             return;
         }
@@ -1051,6 +1141,7 @@ impl HogApp {
             && ctx.input(|i| i.modifiers.is_none() && i.key_pressed(Key::S))
         {
             self.dock = None;
+            self.io.open = false;
             self.sensors.toggle();
             return;
         }
@@ -1058,7 +1149,11 @@ impl HogApp {
             self.sensors.toggle();
             return;
         }
-        if cmd_f && !self.sensors.open {
+        if self.io.open && esc && !wants_kb {
+            self.io.open = false;
+            return;
+        }
+        if cmd_f && !self.sensors.open && !self.io.open {
             self.focus_filter = true;
         }
         if cmd_t {
@@ -1306,7 +1401,23 @@ impl HogApp {
                     .clicked()
                 {
                     self.dock = None;
+                    self.io.open = false;
                     self.sensors.toggle();
+                }
+                if bar
+                    .button(
+                        Io,
+                        if w >= 900. { "I/O" } else { "" },
+                        self.io.open,
+                        "Network and disk throughput, latency (F8)",
+                    )
+                    .clicked()
+                {
+                    if self.io.open {
+                        self.io.open = false;
+                    } else {
+                        self.open_io();
+                    }
                 }
                 let label = if w >= 1010. {
                     "Situation Room"
@@ -1632,7 +1743,7 @@ impl HogApp {
                 Tile::Cpu => Page::Cpu,
                 Tile::Memory => Page::Memory,
                 Tile::Gpu | Tile::Vram => Page::Gpu,
-                Tile::Sensor(_) => Page::Overview,
+                Tile::Sensor(_) | Tile::Network | Tile::Disk | Tile::Latency => Page::Overview,
             });
         }
     }

@@ -42,6 +42,7 @@ OPTIONS:
   --hardware-view [PAGE] Open F6. overview, cpu, gpu, board, memory, storage
   --displays            Report connected displays and window placements as JSON
   --sensors             Open hardware detail with live readings and history
+  --io                  Open the I/O page: network and disk throughput, latency (F8)
   --sensor-setup        Review sensor sources and optional helper access (F4)
   --queue <ACTION>      Coordinate tasks locally. See --queue --help
   --configure           Choose dashboard tiles and review sensor availability
@@ -98,6 +99,7 @@ fn main() -> eframe::Result {
     let mut dump = false;
     let mut sensors = false;
     let mut sensor_setup = false;
+    let mut io = false;
     let mut specs = None;
     let mut configure = false;
     let mut dashboard = false;
@@ -173,6 +175,7 @@ fn main() -> eframe::Result {
             }
             "--dump" => dump = true,
             "--sensors" => sensors = true,
+            "--io" => io = true,
             "--sensor-setup" => sensor_setup = true,
             "--configure" => configure = true,
             "--display-settings" => {
@@ -328,6 +331,7 @@ fn main() -> eframe::Result {
         && (dashboard
             || room
             || sensors
+            || io
             || configure
             || display_settings
             || launch_tui
@@ -337,13 +341,13 @@ fn main() -> eframe::Result {
     {
         cli_error("--hardware-view opens a dedicated desktop view");
     }
-    if [dashboard, room, sensors]
+    if [dashboard, room, sensors, io]
         .into_iter()
         .filter(|v| *v)
         .count()
         > 1
     {
-        cli_error("Choose only one of --dashboard, --room or --sensors");
+        cli_error("Choose only one of --dashboard, --room, --sensors or --io");
     }
     if (room && configure && !display_settings)
         || ((dashboard || room || fullscreen)
@@ -351,7 +355,7 @@ fn main() -> eframe::Result {
     {
         cli_error("--dashboard, --room and --fullscreen require a compatible desktop view");
     }
-    if configure && (sensors || bench_n.is_some() || list_themes || export_theme.is_some()) {
+    if configure && (sensors || io || bench_n.is_some() || list_themes || export_theme.is_some()) {
         cli_error(
             "--configure opens dashboard preferences and cannot be combined with another mode",
         );
@@ -396,6 +400,8 @@ fn main() -> eframe::Result {
                     cmd.arg("--sensor-setup");
                 } else if sensors {
                     cmd.arg("--sensors");
+                } else if io {
+                    cmd.arg("--io");
                 }
                 if let Some(t) = &theme_override {
                     cmd.arg("--theme").arg(t);
@@ -532,6 +538,9 @@ fn main() -> eframe::Result {
                 .expect("spawn sampler thread");
             let mut app = ui::HogApp::new(slot, tx, handle, settings, registry, layout, plan);
             app.start_view(start);
+            if io {
+                app.open_io();
+            }
             if sensor_setup {
                 app.sensor_setup();
             }

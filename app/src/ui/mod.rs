@@ -2,6 +2,7 @@ mod app;
 pub(crate) mod chrome;
 mod configure;
 mod displays;
+mod iostats;
 pub mod qa;
 mod room;
 mod sensor_setup;

@@ -148,7 +148,7 @@ impl Board<'_, '_> {
                 format!("{} dedicated", fmt::bytes(gpu.vram_total)),
                 &f.history.vram,
             ),
-            Tile::Sensor(_) => return,
+            Tile::Sensor(_) | Tile::Network | Tile::Disk | Tile::Latency => return,
         };
         let short = r.height() / k < 150.;
         p.rect(

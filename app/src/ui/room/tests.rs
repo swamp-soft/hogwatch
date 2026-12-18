@@ -105,6 +105,7 @@ fn management_requires_unlock_and_a_stable_selection() {
                             paused: false,
                             fullscreen: false,
                             theme_name: "midnight",
+                            io: None,
                         },
                     );
                 },
@@ -201,6 +202,7 @@ fn idle_agent_panel_yields_to_workloads_unless_explicitly_requested_alone() {
                         paused: false,
                         fullscreen: false,
                         theme_name: "midnight",
+                        io: None,
                     },
                 );
             },

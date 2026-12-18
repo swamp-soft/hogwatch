@@ -9,6 +9,7 @@ pub mod displays;
 pub mod export;
 pub mod fmt;
 pub mod hardware;
+pub mod iostats;
 pub mod kill;
 pub mod model;
 pub mod onboarding;
