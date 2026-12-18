@@ -382,7 +382,7 @@ def package(meta, output):
                 raise ValueError(f"Broken packaged README link: {link}")
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         archive.replace(output / archive.name)
-        (output / f"{archive.name}.sha256").write_text(f"{digest}  {archive.name}\n", "ascii")
+        (output / f"{archive.name}.sha256").write_bytes(f"{digest}  {archive.name}\n".encode("ascii"))
         print(f"{digest}  {archive.name}")
 
 
