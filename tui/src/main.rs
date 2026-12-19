@@ -8,12 +8,13 @@ mod app;
 mod canvas;
 mod term;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use hogwatch_engine::export;
+use hogwatch_engine::model::Frame;
 use hogwatch_engine::sampler::{self, Sampler};
 use hogwatch_engine::settings::{Settings, is_valid_interval};
 use hogwatch_engine::theme::{ThemeRegistry, sanitize_theme_id};
@@ -58,6 +59,7 @@ OPTIONS:
   --tui-shot <PATH>      Capture a live TUI frame to PATH (UTF-8 text) and exit
   --tui-size <WxH>       Dimensions for --tui-shot (default: 132x38)
   --ansi                 With --tui-shot, include 24-bit ANSI TrueColor escapes
+  --qa-demo              With --tui-shot, show invented data instead of this machine
   -h, --help             Print this help and exit
   -V, --version          Print version and exit
 
@@ -110,7 +112,13 @@ fn main() -> ExitCode {
     if args.iter().any(|a| a == "--agents") {
         return ExitCode::from(hogwatch_engine::report::run(&args));
     }
-    let mut settings = Settings::load();
+    // Invented data gets default settings too, so captures come out the same everywhere.
+    let qa_demo = args.iter().any(|arg| arg == "--qa-demo");
+    let mut settings = if qa_demo {
+        Settings::default()
+    } else {
+        Settings::load()
+    };
     let registry = ThemeRegistry::load();
     let mut bench_n: Option<usize> = None;
     let mut jsonl_n: Option<usize> = None;
@@ -172,6 +180,7 @@ fn main() -> ExitCode {
             }
             "--dump" => dump = true,
             "--ansi" => shot_ansi = true,
+            "--qa-demo" => {}
             "--list-themes" => list_themes = true,
             "--theme" => {
                 let Some(val) = args.get(i + 1) else {
@@ -335,6 +344,19 @@ fn main() -> ExitCode {
         eprintln!("error: --ansi and --tui-size require --tui-shot <PATH>");
         return ExitCode::from(2);
     }
+    if qa_demo
+        && (shot_path.is_none()
+            || configure
+            || display_view
+            || sensor_setup
+            || agent_view
+            || specs.is_some())
+    {
+        eprintln!(
+            "error: --qa-demo requires --tui-shot and a dashboard, room, sensor, I/O or memory view"
+        );
+        return ExitCode::from(2);
+    }
 
     if list_themes {
         return cli_output(|out| cli::list_themes(out, &registry));
@@ -415,7 +437,20 @@ fn main() -> ExitCode {
                 export::stream_jsonl(n, iv, out)
             }
         }),
-        Mode::Shot { path, w, h, ansi } => run_shot(path, w, h, ansi, &settings, registry, launch),
+        Mode::Shot { path, w, h, ansi } => {
+            let shot = if qa_demo {
+                demo_shot(&settings, registry, launch)
+            } else {
+                live_shot(&settings, registry, launch)
+            };
+            match shot {
+                Ok(app) => write_shot(&path, w, h, ansi, app),
+                Err(error) => {
+                    eprintln!("error: {error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Mode::Interactive => run_interactive(&settings, registry, launch),
     }
 }
@@ -467,48 +502,57 @@ impl Launch {
     }
 }
 
-fn run_shot(
-    path: PathBuf,
-    w: u16,
-    h: u16,
-    ansi: bool,
+fn shot_app(frame: Frame, settings: &Settings, registry: ThemeRegistry) -> TuiApp {
+    let (tx, _rx) = mpsc::channel();
+    let mut app = TuiApp::new(Arc::new(Mutex::new(None)), tx, settings, registry);
+    app.load_qa_frame(Arc::new(frame));
+    app
+}
+
+/// The view with the data the README screenshots use. Starts no collector.
+fn demo_shot(
     settings: &Settings,
     registry: ThemeRegistry,
     launch: Launch,
-) -> ExitCode {
+) -> Result<TuiApp, String> {
+    // The example frame carries the desktop's own cost. The terminal's is smaller.
+    let mut frame = hogwatch_engine::demo::frame(1);
+    frame.self_mem = 9 << 20;
+    frame.sample_cost = Duration::from_micros(8900);
+    frame.snap_cost = Duration::from_micros(6100);
+    frame.gpu_cost = Duration::from_micros(1800);
+    let mut app = shot_app(frame, settings, registry).with_demo();
+    launch.apply(&mut app);
+    Ok(app)
+}
+
+fn live_shot(
+    settings: &Settings,
+    registry: ThemeRegistry,
+    launch: Launch,
+) -> Result<TuiApp, String> {
     let mut s = Sampler::new().with_memory();
     let _ = s.sample();
     std::thread::sleep(Duration::from_millis(350));
     let mut last = None;
     for _ in 0..4 {
         if let Some(f) = s.sample() {
-            last = Some(Arc::new(f));
+            last = Some(f);
         }
         std::thread::sleep(Duration::from_millis(250));
     }
-    let Some(frame) = last else {
-        eprintln!("error: failed to capture live frame");
-        return ExitCode::FAILURE;
-    };
-    let slot = Arc::new(Mutex::new(None));
-    let (tx, _rx) = mpsc::channel();
-    let mut app = TuiApp::new(slot, tx, settings, registry);
-    app.load_qa_frame(frame);
+    let frame = last.ok_or("failed to capture live frame")?;
+    let mut app = shot_app(frame, settings, registry);
     launch.apply(&mut app);
-    if app.needs_sensors()
-        && let Err(error) = app.sensors.capture()
-    {
-        eprintln!("error: {error}");
-        return ExitCode::FAILURE;
+    if app.needs_sensors() {
+        app.sensors.capture().map_err(|e| e.to_string())?;
     }
-    if let Err(error) = app.capture_io() {
-        eprintln!("error: {error}");
-        return ExitCode::FAILURE;
-    }
-    if let Err(error) = app.wait_specs() {
-        eprintln!("error: {error}");
-        return ExitCode::FAILURE;
-    }
+    app.capture_io().map_err(|e| e.to_string())?;
+    app.wait_specs().map_err(|e| e.to_string())?;
+    Ok(app)
+}
+
+fn write_shot(path: &Path, w: u16, h: u16, ansi: bool, mut app: TuiApp) -> ExitCode {
     let mut canvas = Canvas::new(w, h);
     app.render(&mut canvas);
     let content = if ansi {
@@ -516,7 +560,7 @@ fn run_shot(
     } else {
         canvas.to_plain_text()
     };
-    if let Err(e) = std::fs::write(&path, content) {
+    if let Err(e) = std::fs::write(path, content) {
         eprintln!("error writing {}: {e}", path.display());
         return ExitCode::FAILURE;
     }

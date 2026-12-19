@@ -71,3 +71,8 @@ objc2-core-wlan = { version = "0.3.2", default-features = false, features = ["st
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
 x11rb = { version = "0.14.0", features = ["randr"] }
+
+# The web demo. eframe already uses the same clock.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+web-time = "1"
+js-sys = "0.3"

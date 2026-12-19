@@ -1,10 +1,11 @@
 //! Read-only hardware telemetry. Providers are opened lazily on a dedicated thread.
 //! Process sampling, rendering, and shutdown never wait for sensor I/O.
+use crate::clock::{Instant, SystemTime, UNIX_EPOCH};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::sync::mpsc::{self, Receiver, SyncSender};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde::Serialize;
 
@@ -26,6 +27,13 @@ use linux::Provider;
 pub(crate) mod windows;
 #[cfg(windows)]
 use windows::Provider;
+#[cfg(target_arch = "wasm32")]
+#[derive(Default)]
+struct Provider;
+#[cfg(target_arch = "wasm32")]
+impl Provider {
+    fn collect(&mut self, _: &mut Batch) {}
+}
 
 const LIMIT: usize = 256;
 const HISTORY: usize = 120;
@@ -373,7 +381,7 @@ impl Dashboard {
                     .into(),
             ]
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             [
                 "No readings from Linux hardware drivers".into(),
@@ -414,11 +422,11 @@ impl Dashboard {
         match self.helper {
             #[cfg(target_os = "macos")]
             HelperStatus::NotApplicable => Some("macOS did not return a thermal state."),
-            #[cfg(target_os = "linux")]
+            #[cfg(not(any(windows, target_os = "macos")))]
             HelperStatus::NotApplicable if self.channels.is_empty() => {
                 Some("A virtual machine or container may hide the host’s sensors.")
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(not(any(windows, target_os = "macos")))]
             HelperStatus::NotApplicable if missing => {
                 Some("Sensor coverage depends on the available Linux hardware drivers.")
             }

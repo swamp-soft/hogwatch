@@ -254,6 +254,7 @@ pub fn install_fonts(ctx: &egui::Context) {
     let dir = std::path::PathBuf::from("/usr/share/fonts/truetype/dejavu");
     #[cfg(target_os = "macos")]
     let dir = std::path::PathBuf::from("/System/Library/Fonts/Supplemental");
+    #[cfg(not(target_arch = "wasm32"))]
     let mut load = |key: &str, file: &str| -> bool {
         match std::fs::read(dir.join(file)) {
             Ok(bytes) => {
@@ -264,6 +265,24 @@ pub fn install_fonts(ctx: &egui::Context) {
             }
             Err(_) => false,
         }
+    };
+    // A page cannot read the visitor's fonts. Selawik has the same metrics as Segoe UI.
+    #[cfg(target_arch = "wasm32")]
+    let (ui, sb, mono_ok) = {
+        for (key, bytes) in [
+            (
+                "segoe",
+                &include_bytes!("../../../web/fonts/selawk.ttf")[..],
+            ),
+            (
+                "segoe-sb",
+                include_bytes!("../../../web/fonts/selawksb.ttf"),
+            ),
+        ] {
+            let data = Arc::new(FontData::from_static(bytes));
+            fonts.font_data.insert(key.to_owned(), data);
+        }
+        (true, true, false)
     };
     #[cfg(target_os = "linux")]
     let (ui, sb, mono_ok) = (
@@ -323,6 +342,13 @@ pub fn install_fonts(ctx: &egui::Context) {
 pub fn apply_visuals(ctx: &egui::Context, t: &Theme) {
     set_active(t);
     let p = pal();
+    // egui keeps a style for light and one for dark, and follows the system between them. Pin the
+    // one this theme fills in, or a system that is or turns light shows egui's own colors.
+    ctx.set_theme(if t.light {
+        egui::Theme::Light
+    } else {
+        egui::Theme::Dark
+    });
     let mut v = if t.light {
         Visuals::light()
     } else {
@@ -438,6 +464,27 @@ pub(super) fn headless(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colors_survive_the_system_switching_between_light_and_dark() {
+        let ctx = egui::Context::default();
+        let frame = |system| {
+            let input = egui::RawInput {
+                system_theme: Some(system),
+                ..Default::default()
+            };
+            headless(&ctx, input, |_| {});
+            ctx.global_style().visuals.panel_fill
+        };
+        frame(egui::Theme::Dark);
+        let theme = hogwatch_engine::theme::ThemeRegistry::load()
+            .resolve("oled")
+            .clone();
+        apply_visuals(&ctx, &theme);
+        let dark = frame(egui::Theme::Dark);
+        assert_eq!(dark, bg());
+        assert_eq!(frame(egui::Theme::Light), dark);
+    }
 
     #[test]
     fn install_fonts_and_all_builtin_themes_apply_cleanly() {

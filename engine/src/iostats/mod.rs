@@ -6,11 +6,12 @@
 //! MAC, serial number, volume label or path. Probe targets are named by role. Only a target the
 //! user typed appears as typed. Probes are the only traffic Hogwatch sends: one small echo per
 //! second per target, and only while a view or an export is asking for samples.
+use crate::clock::{Instant, SystemTime, UNIX_EPOCH};
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, SyncSender};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde::Serialize;
 
@@ -31,6 +32,7 @@ mod unix;
 #[cfg(windows)]
 mod windows;
 
+pub use demo::Demo;
 pub use disk::Disk;
 pub use net::{Interface, Media, Tcp, Wifi};
 pub use probe::{Health, Method, Role, Snapshot as Probe};

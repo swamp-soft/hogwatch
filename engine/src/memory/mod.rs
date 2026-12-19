@@ -11,10 +11,11 @@
 //! The sampler thread owns one [`Collector`] and publishes a [`Snapshot`] with each frame. The
 //! `--memory --jsonl` export owns its own collector and reports [`Detail`] objects.
 
+use crate::clock::{Instant, SystemTime, UNIX_EPOCH};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Write};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde::Serialize;
 
@@ -36,6 +37,20 @@ use linux as platform;
 use macos as platform;
 #[cfg(windows)]
 use windows as platform;
+#[cfg(target_arch = "wasm32")]
+mod platform {
+    #[derive(Debug)]
+    pub struct Collector;
+
+    impl Collector {
+        pub fn new() -> Self {
+            Self
+        }
+        pub fn collect(&mut self, _: &super::MemStats) -> super::Detail {
+            super::Detail::default()
+        }
+    }
+}
 
 #[cfg(target_os = "macos")]
 pub(crate) use mach::VmCounts;

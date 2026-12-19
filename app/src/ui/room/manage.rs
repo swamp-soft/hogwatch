@@ -118,7 +118,7 @@ fn processes(ui: &mut Ui, f: &Frame, group: usize, members: &[usize], height: f3
         .font(theme::semibold(18.))
         .color(theme::text()),
     );
-    ui.label(if cfg!(windows) {
+    ui.label(if hogwatch_engine::WINDOWS {
         "Frozen snapshot. Choose an exact PID to review. Ending a process requires a second confirmation."
     } else {
         "Frozen snapshot. Process management is read-only on this platform."
@@ -402,7 +402,7 @@ impl Cooling {
             .auto_shrink([false,true]).show(ui,|ui| {
                 if self.controllers.is_empty() {
                     ui.strong("No supported cooling controller found in the standard install folders.");
-                    ui.label(if cfg!(windows) {
+                    ui.label(if hogwatch_engine::WINDOWS {
                         "Use firmware controls or a supported app such as Fan Control, Argus Monitor or AMD Software."
                     } else {
                         "Use firmware controls or the CoolerControl desktop app."

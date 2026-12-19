@@ -225,6 +225,8 @@ impl Inventory {
         let mut inventory = linux::probe();
         #[cfg(target_os = "macos")]
         let mut inventory = macos::probe();
+        #[cfg(target_arch = "wasm32")]
+        let mut inventory = crate::demo::displays();
         inventory.displays.sort_by_key(|d| d.number);
         for d in &mut inventory.displays {
             d.normalize();

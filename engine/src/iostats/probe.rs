@@ -4,11 +4,12 @@
 //! keeps asking for samples. A target is the default gateway, the first DNS resolver (both are
 //! already contacted by this machine) or an address the user typed. Results stay in a rolling
 //! 60-probe window.
+use crate::clock::Instant;
 use std::collections::{BTreeMap, VecDeque};
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::Serialize;
 

@@ -177,7 +177,7 @@ fn missing_reason(g: Group, _: &Dashboard) -> &'static str {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn missing_reason(g: Group, _: &Dashboard) -> &'static str {
     match g {
         Group::CpuPower => "No CPU power yet. Check hwmon or access to two powercap samples.",
@@ -317,6 +317,8 @@ impl Layout {
     /// Apply only fields edited since this window took its snapshot. A room,
     /// dashboard and terminal can all be open with different snapshots.
     pub fn save_edits(&mut self, original: &Self) -> io::Result<()> {
+        #[cfg(target_arch = "wasm32")]
+        return Ok(()); // The demo keeps changes until the page closes.
         let dir = config_dir().ok_or_else(|| io::Error::other("No settings folder"))?;
         let mut latest = match std::fs::File::open(dir.join("dashboard.json")) {
             Ok(file) => crate::read_small_text(file)

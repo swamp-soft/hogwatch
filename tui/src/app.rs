@@ -290,6 +290,17 @@ impl TuiApp {
         self.cmd.take();
     }
 
+    /// Use default tiles with invented sensors and I/O (used for `--qa-demo`).
+    pub fn with_demo(mut self) -> Self {
+        self.layout = Layout::default();
+        self.sensors.open = false;
+        self.room = None;
+        self.sensors.dashboard = hogwatch_engine::sensors::Dashboard::demo();
+        self.io.dashboard = hogwatch_engine::iostats::Dashboard::demo().0;
+        hogwatch_engine::hardware::preset_brand(hogwatch_engine::demo::CPU);
+        self
+    }
+
     /// Seed a frame directly (used for `--tui-shot` QA capture).
     pub fn load_qa_frame(&mut self, f: Arc<Frame>) {
         let mut order: Vec<usize> = (0..f.groups.len()).collect();

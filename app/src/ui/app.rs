@@ -1,11 +1,12 @@
 //! The hogwatch desktop window: header, responsive telemetry cards, collapsible/scrollable attention
 //! strip, cached virtualized process tree table, detail drawer, and async PID-reuse-safe kill modal.
 
+use hogwatch_engine::clock::Instant;
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, Id, Key, Margin, Order, Rect, RichText, ScrollArea,
@@ -158,7 +159,8 @@ pub struct HogApp {
     /// The Memory page (F9) covers the dashboard.
     memory_open: bool,
     /// Every number is invented, so nothing reads this machine.
-    demo: bool,
+    /// Where invented I/O comes from, when this window shows invented data.
+    demo: Option<hogwatch_engine::iostats::Demo>,
     setup: hogwatch_engine::sensors::setup::Setup,
     specs: hogwatch_engine::hardware::Inspector,
     qa: Option<super::qa::Qa>,
@@ -168,7 +170,7 @@ impl HogApp {
     pub fn new(
         slot: Arc<Mutex<Option<Arc<Frame>>>>,
         cmd: Sender<Command>,
-        sampler_thread: JoinHandle<()>,
+        sampler_thread: Option<JoinHandle<()>>,
         settings: Settings,
         themes: ThemeRegistry,
         layout: Layout,
@@ -179,7 +181,7 @@ impl HogApp {
         Self {
             slot,
             cmd: Some(cmd),
-            sampler_thread: Some(sampler_thread),
+            sampler_thread,
             kill_tx,
             kill_rx,
             frame: None,
@@ -229,7 +231,7 @@ impl HogApp {
             io: Default::default(),
             io_page: Default::default(),
             memory_open: false,
-            demo: false,
+            demo: None,
             setup: Default::default(),
             specs: Default::default(),
             qa: None,
@@ -433,9 +435,54 @@ impl HogApp {
     pub fn with_demo(mut self) -> Self {
         hogwatch_engine::hardware::preset_brand(hogwatch_engine::demo::CPU);
         self.sensors.dashboard = hogwatch_engine::sensors::Dashboard::demo();
-        self.io.dashboard = hogwatch_engine::iostats::Dashboard::demo();
-        self.demo = true;
+        let (io, source) = hogwatch_engine::iostats::Dashboard::demo();
+        self.io.dashboard = io;
+        self.demo = Some(source);
         self
+    }
+
+    /// Open a page by name for the web demo, closing whatever was open.
+    #[cfg(target_arch = "wasm32")]
+    pub fn demo_page(&mut self, page: &str) {
+        self.specs.page = None;
+        self.editor = None;
+        self.kill = None;
+        self.management = None;
+        self.memory_open = false;
+        self.io.open = false;
+        self.tab = Tab::All;
+        self.start_view(match page {
+            "room" => Start::Room,
+            "sensors" => Start::Sensors,
+            "agents" => Start::Agents,
+            _ => Start::Dashboard,
+        });
+        // The Agents page opens on a process tree. The others start folded.
+        let first = hogwatch_engine::demo::frame(1).groups[0].key;
+        self.expanded = (page == "agents").then_some(first).into_iter().collect();
+        self.expanded_gen += 1;
+        match page {
+            "io" => self.open_io(),
+            "memory" => self.show_memory(),
+            "hardware" => self.show_specs(hogwatch_engine::hardware::Page::Overview),
+            "displays" => self.display_settings(None),
+            "configure" => self.configure(),
+            _ => {}
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn demo_theme(&mut self, ctx: &egui::Context, id: &str) {
+        self.select_theme(ctx, id);
+    }
+
+    /// Move the invented sensors and I/O to `step` seconds into the web demo.
+    #[cfg(target_arch = "wasm32")]
+    pub fn demo_step(&mut self, step: usize) {
+        self.sensors.dashboard.demo_step(step);
+        if let Some(source) = &mut self.demo {
+            source.advance(&mut self.io.dashboard);
+        }
     }
 
     pub fn with_qa(
@@ -510,7 +557,7 @@ impl HogApp {
         self.prune_multi(f);
         let sels = self.multi.clone();
         let plan = kill_plan_many(f, &picks_of(f, &sels), tree);
-        if !cfg!(windows) {
+        if !hogwatch_engine::WINDOWS {
             self.set_toast("Process management is read-only on this platform", false);
         } else if plan.targets.is_empty() {
             self.set_toast("Nothing selected can be ended (protected or exited)", false);
@@ -541,7 +588,7 @@ impl HogApp {
             for &g in order.iter().take(2) {
                 self.expanded.insert(f.groups[g].key);
             }
-            if self.demo {
+            if self.demo.is_some() {
                 // Documentation shows the table, with the first agent open and nothing selected.
                 self.expanded = HashSet::from([f.groups[0].key]);
             } else if let Some(a) = f.alerts.iter().find(|a| a.severity >= Severity::Warn) {
@@ -722,7 +769,7 @@ impl eframe::App for HogApp {
                 return;
             }
         }
-        let sampling = !self.demo && !self.paused && !self.minimized;
+        let sampling = self.demo.is_none() && !self.paused && !self.minimized;
         let enabled = self.sensors.open
             || self.specs.page.is_some()
             || self.setup.is_open()
@@ -734,7 +781,8 @@ impl eframe::App for HogApp {
                 && (!self.room.open || self.layout.panel(Panel::Hardware)));
         let interval = Duration::from_secs_f32(self.interval);
         // Demo data stays as it is: an idle monitor keeps its numbers.
-        self.sensors.tick(interval, !sampling, enabled || self.demo);
+        self.sensors
+            .tick(interval, !sampling, enabled || self.demo.is_some());
         self.setup.poll(&self.sensors.dashboard);
         if self.setup.pending() {
             ctx.request_repaint_after(Duration::from_millis(150));
@@ -759,7 +807,7 @@ impl eframe::App for HogApp {
         self.io.tick(
             interval,
             !sampling,
-            io_enabled || self.demo,
+            io_enabled || self.demo.is_some(),
             io_probe,
             self.layout.probe_targets(),
         );
@@ -3743,7 +3791,7 @@ fn multi_menu(ui: &mut Ui, n: usize) -> Option<bool> {
     let read_only = "Process management is read-only on this platform";
     if ui
         .add_enabled(
-            cfg!(windows),
+            hogwatch_engine::WINDOWS,
             egui::Button::new("End selected…").shortcut_text("Del"),
         )
         .on_disabled_hover_text(read_only)
@@ -3754,7 +3802,7 @@ fn multi_menu(ui: &mut Ui, n: usize) -> Option<bool> {
     }
     if ui
         .add_enabled(
-            cfg!(windows),
+            hogwatch_engine::WINDOWS,
             egui::Button::new("End selected and their children…").shortcut_text("Shift+Del"),
         )
         .on_disabled_hover_text(read_only)
@@ -3926,7 +3974,7 @@ fn proc_detail(ui: &mut Ui, f: &Frame, i: usize, close: &mut bool) -> Option<Det
         ),
         ("Running for", fmt::age(p.age_secs), None),
         (
-            if cfg!(windows) {
+            if hogwatch_engine::WINDOWS {
                 "Threads · handles"
             } else {
                 "Threads · FDs"
@@ -3954,7 +4002,7 @@ fn proc_detail(ui: &mut Ui, f: &Frame, i: usize, close: &mut bool) -> Option<Det
             None,
         ),
         (
-            if cfg!(windows) {
+            if hogwatch_engine::WINDOWS {
                 "RAM private"
             } else if cfg!(target_os = "macos") {
                 "Footprint / RSS"
@@ -3968,7 +4016,7 @@ fn proc_detail(ui: &mut Ui, f: &Frame, i: usize, close: &mut bool) -> Option<Det
             ("Resident size", fmt::bytes(p.working_set), None)
         } else {
             (
-                if cfg!(windows) {
+                if hogwatch_engine::WINDOWS {
                     "Commit · working set"
                 } else {
                     "Anon + swap · RSS"
@@ -4127,7 +4175,7 @@ fn group_detail(
                         fmt::cpu_pct(g.cpu_avg_10m, f.logical_cpus),
                         fmt::memory_detail(g.mem, g.commit),
                         fmt::pct(g.gpu),
-                        if !cfg!(windows) {"—".into()} else if g.vram_unknown { format!("{} + unknown", fmt::bytes(g.vram)) } else { fmt::bytes(g.vram) }
+                        if !hogwatch_engine::WINDOWS {"—".into()} else if g.vram_unknown { format!("{} + unknown", fmt::bytes(g.vram)) } else { fmt::bytes(g.vram) }
                     ))
                     .color(theme::text2()),
                 );
@@ -4298,7 +4346,7 @@ mod interaction_tests {
             let mut app = HogApp::new(
                 Arc::new(Mutex::new(Some(f.clone()))),
                 tx,
-                std::thread::spawn(|| {}),
+                None,
                 settings,
                 ThemeRegistry::load(),
                 layout,
@@ -4475,8 +4523,8 @@ mod interaction_tests {
         rig.app.selected = Some(Sel::Proc(p.pid, p.create_time));
         rig.key(Key::Delete, Modifiers::NONE);
         // Process management is read-only off Windows, where Delete only explains why.
-        assert_eq!(rig.app.kill.is_some(), cfg!(windows));
-        if !cfg!(windows) {
+        assert_eq!(rig.app.kill.is_some(), hogwatch_engine::WINDOWS);
+        if !hogwatch_engine::WINDOWS {
             return;
         }
         assert_eq!(rig.app.kill.as_ref().unwrap().orphan_children, 1);
@@ -4494,7 +4542,7 @@ mod interaction_tests {
 
     #[test]
     fn cancel_wins_over_y_and_a_repeated_y_ends_nothing() {
-        if !cfg!(windows) {
+        if !hogwatch_engine::WINDOWS {
             return;
         }
         let mut rig = Rig::new();
@@ -4552,7 +4600,7 @@ mod interaction_tests {
 
     #[test]
     fn dialogs_keep_keyboard_focus_on_their_buttons() {
-        if !cfg!(windows) {
+        if !hogwatch_engine::WINDOWS {
             return;
         }
         let mut rig = Rig::new();
@@ -4594,7 +4642,7 @@ mod interaction_tests {
             "the details follow the last click"
         );
         rig.key(Key::Delete, Modifiers::NONE);
-        if cfg!(windows) {
+        if hogwatch_engine::WINDOWS {
             let plan = rig.app.kill.as_ref().expect("one combined plan");
             assert!(plan.grouped);
             assert_eq!(plan.title, "End 2 processes in 2 groups?");
@@ -4612,7 +4660,7 @@ mod interaction_tests {
         rig.click_sel(p1, Modifiers::SHIFT);
         assert_eq!(rig.app.multi, vec![Sel::Group(0xa1), p0, p1]);
         rig.key(Key::Delete, Modifiers::NONE);
-        if cfg!(windows) {
+        if hogwatch_engine::WINDOWS {
             let plan = rig.app.kill.as_ref().expect("plan");
             assert_eq!(plan.title, "End 2 processes in Group 0?");
             assert_eq!(rig.plan_pids(), vec![pid0, pid1]);
@@ -4634,7 +4682,7 @@ mod interaction_tests {
         rig.key(Key::Escape, Modifiers::NONE);
         assert_eq!(rig.app.multi.len(), 6, "Esc only closes the menu");
         rig.key(Key::Delete, Modifiers::SHIFT);
-        if cfg!(windows) {
+        if hogwatch_engine::WINDOWS {
             let plan = rig.app.kill.as_ref().expect("plan");
             assert_eq!(plan.title, "End 4 processes in 2 groups?");
             assert_eq!(rig.plan_pids(), vec![pid0, pid1, pid2, pid3]);
@@ -4690,7 +4738,7 @@ mod interaction_tests {
         rig.app.expanded.remove(&0xb2);
         rig.app.expanded_gen += 1;
         rig.key(Key::Delete, Modifiers::NONE);
-        if cfg!(windows) {
+        if hogwatch_engine::WINDOWS {
             assert_eq!(rig.plan_pids(), vec![rig.f.procs[0].pid]);
         }
         assert_eq!(rig.app.multi, vec![p0]);
@@ -4710,7 +4758,7 @@ mod interaction_tests {
         rig.key(Key::A, Modifiers::COMMAND);
         assert_eq!(rig.app.multi.len(), 6, "both groups and their four rows");
         rig.key(Key::Delete, Modifiers::SHIFT);
-        if cfg!(windows) {
+        if hogwatch_engine::WINDOWS {
             let pid = |i: usize| rig.f.procs[i].pid;
             let plan = rig.app.kill.as_ref().expect("group 1 still has targets");
             assert_eq!(rig.plan_pids(), vec![pid(2), pid(3)]);

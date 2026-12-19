@@ -7,7 +7,7 @@ use hogwatch_core::{FlagCode, OwnerKind, Role, ToolKind};
 use crate::model::{MemStats, Proc};
 use crate::sampler::agent_name;
 
-pub const HANDLE_UNIT: &str = if cfg!(windows) {
+pub const HANDLE_UNIT: &str = if crate::WINDOWS {
     "handles"
 } else {
     "visible FDs"
@@ -17,7 +17,7 @@ pub const HANDLE_UNIT: &str = if cfg!(windows) {
 pub fn memory_detail(mem: u64, commit: u64) -> String {
     if cfg!(target_os = "macos") {
         format!("{} footprint/RSS", bytes(mem))
-    } else if cfg!(windows) {
+    } else if crate::WINDOWS {
         format!("{} private · {} commit", bytes(mem), bytes(commit))
     } else {
         format!("{} anon · {} anon + swap", bytes(mem), bytes(commit))
@@ -43,7 +43,7 @@ pub fn memory_capacity(m: &MemStats) -> String {
     }
 }
 
-pub const UNATTRIBUTED: &str = if cfg!(windows) {
+pub const UNATTRIBUTED: &str = if crate::WINDOWS {
     "Interrupts, DPCs and sampling skew (not charged to a process)"
 } else {
     "Kernel time and sampling skew outside process totals"
@@ -177,7 +177,7 @@ pub fn kind_name(k: OwnerKind) -> &'static str {
         OwnerKind::App => "APP",
         OwnerKind::Background => "BACKGROUND",
         OwnerKind::System => {
-            if cfg!(windows) {
+            if crate::WINDOWS {
                 "WINDOWS"
             } else {
                 "LINUX"
@@ -256,6 +256,24 @@ pub fn local_hms() -> String {
     // SAFETY: plain FFI call returning a value by copy.
     let st = unsafe { GetLocalTime() };
     format!("{:02}:{:02}:{:02}", st.wHour, st.wMinute, st.wSecond)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn open_location(_: &str) -> std::io::Result<()> {
+    Err(std::io::Error::other(
+        "This demo has no files. The app opens the folder.",
+    ))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn local_hms() -> String {
+    let now = js_sys::Date::new_0();
+    format!(
+        "{:02}:{:02}:{:02}",
+        now.get_hours(),
+        now.get_minutes(),
+        now.get_seconds()
+    )
 }
 
 #[cfg(unix)]

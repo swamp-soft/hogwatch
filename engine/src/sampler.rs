@@ -5,12 +5,13 @@
 //! static flags (`TempDirExe`, `KnownBadName`, `SuspiciousSpawn`) are evaluated once per process lifetime. Steady-state ticks
 //! reuse scratch buffers, and paused/minimized ticks skip building UI `Frame` allocations altogether.
 
+use crate::clock::{Instant, SystemTime, UNIX_EPOCH};
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use hogwatch_core::{
     AgentKind, Class, Flag, FlagCode, FlagInput, GroupFlagInput, OwnerKind, ProcFacts, Role,
@@ -242,7 +243,7 @@ impl Sampler {
             start: Instant::now(),
             last: None,
             tick: 0,
-            self_pid: std::process::id(),
+            self_pid: crate::own_pid(),
             logical_cpus,
             #[cfg(windows)]
             system_root: Some(crate::sys::system_root()),
@@ -352,7 +353,7 @@ impl Sampler {
                                 !ntproc::is_kernel_image_label(p.ppid, p.session_id, &image, path)
                             });
                     }
-                    #[cfg(unix)]
+                    #[cfg(not(windows))]
                     let (image, d) = (self.interner.intern(&p.name), details::query(p));
                     let facts = ProcFacts {
                         pid: p.pid,
@@ -364,7 +365,7 @@ impl Sampler {
                         system_root: self.system_root.as_deref(),
                     };
                     let class = classify(&facts);
-                    #[cfg(unix)]
+                    #[cfg(not(windows))]
                     let class = crate::sys::platform_role(p, class);
                     let mut static_flags = Vec::new();
                     static_process_flags(&facts, &mut static_flags);
@@ -1898,7 +1899,7 @@ mod tests {
         let me = f
             .procs
             .iter()
-            .find(|p| p.pid == std::process::id())
+            .find(|p| p.pid == crate::own_pid())
             .expect("self");
         assert!(me.mem > 0);
         // A sandboxed macOS session can omit launchd from libproc entirely.

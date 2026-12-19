@@ -1,7 +1,8 @@
 //! On-demand JSON for desktop placement and display-state monitoring.
 //! Never open a UI, select a display mode or probe the process table here.
+use crate::clock::{Instant, SystemTime, UNIX_EPOCH};
 use std::io::{self, Write};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use super::{Destination, Inventory, Position, SCHEMA};
 use crate::dashboard::Layout;

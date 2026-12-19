@@ -25,7 +25,7 @@ pub fn initial(mut viewport: egui::ViewportBuilder, plan: Plan) -> egui::Viewpor
 #[derive(Debug)]
 pub struct Pending {
     plan: Plan,
-    restored_at: Option<std::time::Instant>,
+    restored_at: Option<hogwatch_engine::clock::Instant>,
 }
 
 impl Pending {
@@ -61,7 +61,7 @@ impl Pending {
                 if max {
                     ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
                 }
-                self.restored_at = Some(std::time::Instant::now());
+                self.restored_at = Some(hogwatch_engine::clock::Instant::now());
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(35));
             return Ok(false);
@@ -69,7 +69,7 @@ impl Pending {
         let p = self.plan;
         #[cfg(windows)]
         native::place(frame, p)?;
-        #[cfg(unix)]
+        #[cfg(not(windows))]
         {
             let _ = frame;
             let scale = if cfg!(target_os = "macos") {

@@ -144,7 +144,7 @@ impl Inventory {
                 s.put(&d.device, format!("{model}{size}"));
             }
             if !overview {
-                if cfg!(windows) {
+                if crate::WINDOWS {
                     for (fs, state) in [
                         ("NTFS", self.storage.ntfs_delete_notify),
                         ("ReFS", self.storage.refs_delete_notify),

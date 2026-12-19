@@ -79,6 +79,8 @@ pub fn config_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".config")));
+    #[cfg(target_arch = "wasm32")]
+    let base: Option<PathBuf> = None;
     base.map(|p| p.join("hogwatch"))
 }
 
