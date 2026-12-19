@@ -2,16 +2,28 @@
 //! snapshot. Collecting telemetry never launches anything. The separately
 //! confirmed interactive action lives in `sensors::setup`.
 use super::super::{Batch, BoardProbe, Group, HelperStatus, Reading};
+use crate::sys::details::OwnedProcess;
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::fs::OpenOptions;
 use std::io::{self, Read};
 use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::{ERROR_PIPE_BUSY, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, ERROR_PIPE_BUSY, HANDLE};
+use windows::Win32::Security::{
+    GetLengthSid, GetTokenInformation, IsValidSid, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
+    TokenElevation, TokenUser,
+};
 use windows::Win32::Storage::FileSystem::SECURITY_ANONYMOUS;
-use windows::Win32::System::Pipes::{GetNamedPipeServerSessionId, PeekNamedPipe};
+use windows::Win32::System::Pipes::{
+    GetNamedPipeServerProcessId, GetNamedPipeServerSessionId, PeekNamedPipe,
+};
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 
 const SOURCE: &str = "Hogwatch / LHM";
 const MAX_BYTES: usize = 65536;
@@ -35,6 +47,18 @@ struct Channel<'a> {
     name: String,
     kind: &'a str,
     value: f32,
+}
+
+fn channel_group(kind: &str, value: f32) -> Option<Group> {
+    let (group, range) = match kind {
+        "cpu" => (Group::Cpu, -100.0..=250.0),
+        "board" => (Group::Board, -100.0..=250.0),
+        "fan" => (Group::Fan, 0.0..=200_000.0),
+        "cpu_power" => (Group::CpuPower, 0.0..=100_000.0),
+        "power" => (Group::Power, 0.0..=100_000.0),
+        _ => return None,
+    };
+    (value.is_finite() && range.contains(&value)).then_some(group)
 }
 
 pub(super) fn collect(batch: &mut Batch) -> HelperStatus {
@@ -123,7 +147,316 @@ fn apply_extras(
     memory.timing_source = Some("AMD UMC / PawnIO");
 }
 
+struct Token(HANDLE);
+
+impl Drop for Token {
+    fn drop(&mut self) {
+        // SAFETY: this object owns the token handle returned by OpenProcessToken and closes it once.
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+fn open_token(process: HANDLE) -> Option<Token> {
+    let mut token = HANDLE::default();
+    // SAFETY: process is a live process or current-process pseudo-handle; token is a valid out-pointer.
+    unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) }.ok()?;
+    Some(Token(token))
+}
+
+fn token_user_sid(token: HANDLE) -> Option<Vec<u8>> {
+    const SID_HEADER: usize = 8;
+    let mut required = 0u32;
+    // SAFETY: token is live; the null zero-length buffer and return-length pointer are valid for
+    // the expected ERROR_INSUFFICIENT_BUFFER query.
+    let first = unsafe { GetTokenInformation(token, TokenUser, None, 0, &mut required) };
+    let Err(error) = first else {
+        return None;
+    };
+    if error.code() != ERROR_INSUFFICIENT_BUFFER.to_hresult()
+        || !(size_of::<TOKEN_USER>() as u32..=4096).contains(&required)
+    {
+        return None;
+    }
+    // u64 storage gives TOKEN_USER and its SID pointer the required alignment.
+    let mut storage = vec![0u64; (required as usize).div_ceil(8)];
+    let mut written = 0u32;
+    // SAFETY: storage is writable for `required` bytes and aligned; written is a valid out-pointer.
+    unsafe {
+        GetTokenInformation(
+            token,
+            TokenUser,
+            Some(storage.as_mut_ptr().cast()),
+            required,
+            &mut written,
+        )
+    }
+    .ok()?;
+    if written < size_of::<TOKEN_USER>() as u32 || written > required {
+        return None;
+    }
+    // SAFETY: storage is aligned for TOKEN_USER and the kernel reported enough valid bytes for it.
+    let user = unsafe { &*storage.as_ptr().cast::<TOKEN_USER>() };
+    let sid = user.User.Sid;
+    if sid.is_invalid() {
+        return None;
+    }
+    let start = (sid.0 as usize).checked_sub(storage.as_ptr() as usize)?;
+    let header_end = start.checked_add(SID_HEADER)?;
+    if header_end > written as usize {
+        return None;
+    }
+    // SAFETY: the fixed SID header was proven to lie inside the returned buffer.
+    let header = unsafe { std::slice::from_raw_parts(sid.0.cast::<u8>(), SID_HEADER) };
+    let length = SID_HEADER.checked_add((header[1] as usize).checked_mul(4)?)?;
+    let end = start.checked_add(length)?;
+    if end > written as usize {
+        return None;
+    }
+    // SAFETY: the complete variable-length SID range was proven inside the live buffer before
+    // either API reads it. IsValidSid also validates the revision and subauthority count.
+    if !unsafe { IsValidSid(sid) }.as_bool() {
+        return None;
+    }
+    // SAFETY: the same validated SID range remains live for this query.
+    if unsafe { GetLengthSid(sid) } as usize != length {
+        return None;
+    }
+    // SAFETY: the complete SID range was checked against the initialized token buffer, which stays
+    // live while the bytes are copied.
+    Some(unsafe { std::slice::from_raw_parts(sid.0.cast::<u8>(), length) }.to_vec())
+}
+
+fn token_elevated(token: HANDLE) -> Option<bool> {
+    let mut elevation = TOKEN_ELEVATION::default();
+    let mut written = 0u32;
+    // SAFETY: token is live, elevation is writable for its exact size, and written is valid.
+    unsafe {
+        GetTokenInformation(
+            token,
+            TokenElevation,
+            Some((&mut elevation as *mut TOKEN_ELEVATION).cast()),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut written,
+        )
+    }
+    .ok()?;
+    (written as usize == size_of::<TOKEN_ELEVATION>()).then_some(elevation.TokenIsElevated != 0)
+}
+
+fn process_identity(process: HANDLE) -> Option<(Vec<u8>, bool)> {
+    let token = open_token(process)?;
+    Some((token_user_sid(token.0)?, token_elevated(token.0)?))
+}
+
+fn identity_accepted(sid: &[u8], elevated: bool, own_sid: Option<&[u8]>) -> bool {
+    elevated && own_sid == Some(sid)
+}
+
+fn own_user_sid() -> Option<&'static [u8]> {
+    static SID: OnceLock<Option<Vec<u8>>> = OnceLock::new();
+    SID.get_or_init(|| {
+        // SAFETY: GetCurrentProcess returns a pseudo-handle that remains valid for this process and
+        // must not be closed; only the separately returned token handle is owned and closed.
+        let process = unsafe { GetCurrentProcess() };
+        let token = open_token(process)?;
+        token_user_sid(token.0)
+    })
+    .as_deref()
+}
+
+fn strip_win_prefix(path: &str) -> &str {
+    path.strip_prefix(r"\\?\")
+        .or_else(|| path.strip_prefix(r"\??\"))
+        .unwrap_or(path)
+}
+
+fn path_byte_eq_icase(a: u8, b: u8) -> bool {
+    let a = if a == b'/' {
+        b'\\'
+    } else {
+        a.to_ascii_lowercase()
+    };
+    let b = if b == b'/' {
+        b'\\'
+    } else {
+        b.to_ascii_lowercase()
+    };
+    a == b
+}
+
+fn paths_equal_icase(a: &str, b: &str) -> bool {
+    let a = strip_win_prefix(a);
+    let b = strip_win_prefix(b);
+    let has_dot_component = |path: &str| {
+        path.split(['\\', '/'])
+            .any(|part| part == "." || part == "..")
+    };
+    !has_dot_component(a)
+        && !has_dot_component(b)
+        && a.len() == b.len()
+        && a.bytes()
+            .zip(b.bytes())
+            .all(|(x, y)| path_byte_eq_icase(x, y))
+}
+
+fn is_helper_image(path: &str) -> bool {
+    strip_win_prefix(path)
+        .rsplit(['\\', '/'])
+        .next()
+        .is_some_and(|name| name.eq_ignore_ascii_case("hogwatch-sensors.exe"))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PairPolicy {
+    Unpaired,
+    Paired(PathBuf),
+    Invalid,
+}
+
+fn pair_policy_for(exe: Option<&Path>, digest: Option<&str>) -> PairPolicy {
+    let Some(digest) = digest else {
+        return PairPolicy::Unpaired;
+    };
+    if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return PairPolicy::Invalid;
+    }
+    let Some(parent) = exe.and_then(Path::parent) else {
+        return PairPolicy::Invalid;
+    };
+    PairPolicy::Paired(parent.join("sensor-helper").join("hogwatch-sensors.exe"))
+}
+
+fn pair_policy() -> PairPolicy {
+    let exe = std::env::current_exe().ok();
+    pair_policy_for(exe.as_deref(), option_env!("HOGWATCH_HELPER_SHA256"))
+}
+
+struct VerifiedProcess {
+    pid: u32,
+    create_time: i64,
+    image: Arc<str>,
+    sid: Vec<u8>,
+    _process: OwnedProcess,
+}
+
+fn verified_process(pid: u32) -> Result<VerifiedProcess, HelperStatus> {
+    let process = OwnedProcess::try_open(pid, PROCESS_QUERY_LIMITED_INFORMATION)
+        .map_err(|_| HelperStatus::Unavailable)?;
+    let create_time = process.create_time().ok_or(HelperStatus::Unavailable)?;
+    let image = process.image_path().ok_or(HelperStatus::Unavailable)?;
+    if !is_helper_image(&image) {
+        return Err(HelperStatus::Unavailable);
+    }
+    match pair_policy() {
+        PairPolicy::Unpaired => {}
+        PairPolicy::Paired(expected) => {
+            let expected = expected.to_str().ok_or(HelperStatus::Unavailable)?;
+            // Conservative by design: compare exact Win32 path text except for case, slash
+            // direction and the Win32 prefix. Dot components and different aliases or 8.3 names
+            // are rejected rather than canonicalized. Setup launches this exact expected path.
+            if !paths_equal_icase(&image, expected) {
+                return Err(HelperStatus::Unavailable);
+            }
+        }
+        PairPolicy::Invalid => return Err(HelperStatus::Unavailable),
+    }
+    let (sid, elevated) = process_identity(process.handle()).ok_or(HelperStatus::Unavailable)?;
+    if !identity_accepted(&sid, elevated, own_user_sid()) {
+        return Err(HelperStatus::Unavailable);
+    }
+    Ok(VerifiedProcess {
+        pid,
+        create_time,
+        image,
+        sid,
+        _process: process,
+    })
+}
+
+fn verify_session(handle: HANDLE, session: u32) -> Result<(), HelperStatus> {
+    let mut server_session = 0;
+    // SAFETY: the caller owns a live pipe handle and the out-pointer is a writable local.
+    unsafe { GetNamedPipeServerSessionId(handle, &mut server_session) }
+        .map_err(|_| HelperStatus::Unavailable)?;
+    if server_session == session {
+        Ok(())
+    } else {
+        Err(HelperStatus::Unavailable)
+    }
+}
+
+fn pipe_server_pid(handle: HANDLE) -> Result<u32, HelperStatus> {
+    let mut pid = 0;
+    // SAFETY: the pipe handle remains live and pid is a writable local.
+    unsafe { GetNamedPipeServerProcessId(handle, &mut pid) }
+        .map_err(|_| HelperStatus::Unavailable)?;
+    Ok(pid)
+}
+
+fn same_lifetime(
+    pid: u32,
+    create_time: i64,
+    other_pid: u32,
+    other_create_time: Option<i64>,
+) -> bool {
+    pid == other_pid && other_create_time == Some(create_time)
+}
+
+impl VerifiedProcess {
+    fn revalidate(&self, handle: HANDLE) -> Result<(), HelperStatus> {
+        let pid = pipe_server_pid(handle)?;
+        if pid != self.pid {
+            return Err(HelperStatus::Unavailable);
+        }
+        let process = OwnedProcess::try_open(pid, PROCESS_QUERY_LIMITED_INFORMATION)
+            .map_err(|_| HelperStatus::Unavailable)?;
+        if !same_lifetime(self.pid, self.create_time, pid, process.create_time()) {
+            return Err(HelperStatus::Unavailable);
+        }
+        let image = process.image_path().ok_or(HelperStatus::Unavailable)?;
+        if !paths_equal_icase(&image, &self.image) {
+            return Err(HelperStatus::Unavailable);
+        }
+        let (sid, elevated) =
+            process_identity(process.handle()).ok_or(HelperStatus::Unavailable)?;
+        if !elevated || sid.as_slice() != self.sid.as_slice() {
+            return Err(HelperStatus::Unavailable);
+        }
+        Ok(())
+    }
+}
+
+/// Accept a pipe only when its server is the elevated same-user helper process. The returned guard
+/// retains the verified lifetime and must remain held until the payload has been revalidated.
+fn verify_server(handle: HANDLE, session: u32) -> Result<VerifiedProcess, HelperStatus> {
+    verify_session(handle, session)?;
+    let server = verified_process(pipe_server_pid(handle)?)?;
+    server.revalidate(handle)?;
+    Ok(server)
+}
+
 fn read_snapshot(path: &str, session: u32) -> Result<Vec<u8>, HelperStatus> {
+    read_snapshot_with_verifier(path, session, |handle, session| {
+        verify_server(handle, session).map(Some)
+    })
+}
+
+/// Payload interoperability only; production collectors never use this session-only verifier.
+#[cfg(test)]
+fn read_snapshot_session_only_for_interop(
+    path: &str,
+    session: u32,
+) -> Result<Vec<u8>, HelperStatus> {
+    read_snapshot_with_verifier(path, session, |handle, session| {
+        verify_session(handle, session).map(|_| None)
+    })
+}
+
+fn read_snapshot_with_verifier(
+    path: &str,
+    session: u32,
+    verify: impl Fn(HANDLE, u32) -> Result<Option<VerifiedProcess>, HelperStatus>,
+) -> Result<Vec<u8>, HelperStatus> {
     let start = Instant::now();
     let mut pipe = loop {
         let result = OpenOptions::new()
@@ -143,11 +476,7 @@ fn read_snapshot(path: &str, session: u32) -> Result<Vec<u8>, HelperStatus> {
         }
     };
     let handle = HANDLE(pipe.as_raw_handle());
-    let mut server = 0;
-    // SAFETY: the file owns this pipe handle for the entire operation.
-    if unsafe { GetNamedPipeServerSessionId(handle, &mut server) }.is_err() || server != session {
-        return Err(HelperStatus::Unavailable);
-    }
+    let server = verify(handle, session)?;
     // A host writes one complete message. Only read bytes already waiting.
     // A slow or abandoned endpoint cannot hold up all the other sensors.
     loop {
@@ -163,11 +492,13 @@ fn read_snapshot(path: &str, session: u32) -> Result<Vec<u8>, HelperStatus> {
             let count = pipe
                 .read(&mut data)
                 .map_err(|_| HelperStatus::Unavailable)?;
-            return if count == data.len() {
-                Ok(data)
-            } else {
-                Err(HelperStatus::Invalid)
-            };
+            if count != data.len() {
+                return Err(HelperStatus::Invalid);
+            }
+            if let Some(server) = &server {
+                server.revalidate(handle)?;
+            }
+            return Ok(data);
         }
         if start.elapsed() >= DEADLINE {
             return Err(HelperStatus::Busy);
@@ -190,13 +521,8 @@ fn decode(bytes: &[u8], batch: &mut Batch) -> HelperStatus {
     let mut ids = HashSet::new();
     let before = batch.readings.len();
     for row in frame.channels {
-        let group = match row.kind {
-            "cpu" => Group::Cpu,
-            "board" => Group::Board,
-            "fan" => Group::Fan,
-            "cpu_power" => Group::CpuPower,
-            "power" => Group::Power,
-            _ => continue,
+        let Some(group) = channel_group(row.kind, row.value) else {
+            continue;
         };
         if !row.id.starts_with('/')
             || row.id.len() > 192
@@ -243,11 +569,142 @@ mod tests {
     use super::*;
 
     #[test]
+    fn helper_image_and_paired_paths_are_exact() {
+        for path in [
+            r"C:\Tools\hogwatch-sensors.exe",
+            r"\\?\C:\Tools\HOGWATCH-SENSORS.EXE",
+            "C:/Tools/hogwatch-sensors.exe",
+        ] {
+            assert!(is_helper_image(path), "{path}");
+        }
+        for path in [
+            r"C:\Tools\other.exe",
+            r"C:\Tools\hogwatch-sensors.exe.backup",
+            r"C:\Tools\hogwatch-sensors.exe\child.exe",
+            "",
+        ] {
+            assert!(!is_helper_image(path), "{path}");
+        }
+        assert!(paths_equal_icase(
+            r"\\?\C:\Tools\sensor-helper\hogwatch-sensors.exe",
+            "c:/tools/SENSOR-HELPER/HOGWATCH-SENSORS.EXE"
+        ));
+        assert!(!paths_equal_icase(
+            r"C:\Tools\hogwatch-sensors.exe",
+            r"C:\Tools\hogwatch-sensors.exe.backup"
+        ));
+    }
+
+    #[test]
+    fn current_process_token_and_identity_policy_are_consistent() {
+        // SAFETY: GetCurrentProcess returns a pseudo-handle that is not closed here.
+        let process = unsafe { GetCurrentProcess() };
+        let (sid, elevated) = process_identity(process).expect("current process token identity");
+        assert!(sid.len() >= 8);
+        assert_eq!(sid.len(), 8 + sid[1] as usize * 4);
+        assert_eq!(own_user_sid(), Some(sid.as_slice()));
+        assert!(identity_accepted(&sid, true, Some(&sid)));
+        assert!(!identity_accepted(&sid, false, Some(&sid)));
+        assert!(!identity_accepted(&sid, true, None));
+        let mut other = sid.clone();
+        *other.last_mut().unwrap() ^= 1;
+        assert!(!identity_accepted(&other, true, Some(&sid)));
+        assert_eq!(
+            elevated,
+            token_elevated(open_token(process).unwrap().0).unwrap()
+        );
+    }
+
+    #[test]
+    fn pair_policy_rejects_invalid_metadata_and_preserves_the_exact_path() {
+        let exe = Path::new(r"C:\Apps\hogwatch.exe");
+        let digest = "a".repeat(64);
+        assert_eq!(
+            pair_policy_for(Some(exe), Some(&digest)),
+            PairPolicy::Paired(PathBuf::from(r"C:\Apps\sensor-helper\hogwatch-sensors.exe"))
+        );
+        assert_eq!(pair_policy_for(Some(exe), None), PairPolicy::Unpaired);
+        assert_eq!(pair_policy_for(None, None), PairPolicy::Unpaired);
+        assert_eq!(pair_policy_for(Some(exe), Some("abc")), PairPolicy::Invalid);
+        assert_eq!(
+            pair_policy_for(Some(exe), Some(&"g".repeat(64))),
+            PairPolicy::Invalid
+        );
+        assert_eq!(pair_policy_for(None, Some(&digest)), PairPolicy::Invalid);
+        for path in [
+            r"C:\Apps\.\sensor-helper\hogwatch-sensors.exe",
+            r"C:\Apps\other\..\sensor-helper\hogwatch-sensors.exe",
+        ] {
+            assert!(!paths_equal_icase(path, path));
+        }
+        assert!(!paths_equal_icase(
+            r"C:\Apps\sensor-helper\hogwatch-sensors.exe",
+            r"C:\Apps\other\..\sensor-helper\hogwatch-sensors.exe"
+        ));
+    }
+
+    #[test]
+    fn process_revalidation_rejects_pid_reuse() {
+        assert!(same_lifetime(42, 100, 42, Some(100)));
+        assert!(!same_lifetime(42, 100, 42, Some(101)));
+        assert!(!same_lifetime(42, 100, 43, Some(100)));
+        assert!(!same_lifetime(42, 100, 42, None));
+    }
+
+    #[test]
+    fn protocol_values_are_finite_and_plausible_for_their_group() {
+        for (kind, value) in [
+            ("cpu", -100.0),
+            ("cpu", -40.0),
+            ("board", 0.0),
+            ("board", 250.0),
+            ("fan", 0.0),
+            ("fan", 200_000.0),
+            ("cpu_power", 0.0),
+            ("power", 100_000.0),
+        ] {
+            assert!(channel_group(kind, value).is_some(), "{kind} {value}");
+        }
+        for (kind, value) in [
+            ("cpu", -100.1),
+            ("board", 250.1),
+            ("fan", -0.1),
+            ("fan", 200_000.1),
+            ("cpu_power", -1.0),
+            ("power", 100_000.1),
+            ("cpu", f32::NAN),
+            ("fan", f32::INFINITY),
+            ("power", f32::NEG_INFINITY),
+            ("control", 20.0),
+        ] {
+            assert!(channel_group(kind, value).is_none(), "{kind} {value}");
+        }
+
+        let mut batch = Batch::default();
+        let payload = br#"{"version":1,"channels":[
+            {"id":"/cpu/temperature/0","kind":"cpu","name":"Below zero","value":-40},
+            {"id":"/cpu/temperature/1","kind":"cpu","name":"Too hot","value":251},
+            {"id":"/fan/0","kind":"fan","name":"Stopped","value":0},
+            {"id":"/fan/1","kind":"fan","name":"Too fast","value":200001},
+            {"id":"/power/0","kind":"power","name":"Too much","value":100001}
+        ]}"#;
+        assert_eq!(decode(payload, &mut batch), HelperStatus::Connected);
+        assert_eq!(batch.readings.len(), 2);
+        assert_eq!(batch.readings[0].value, -40.0);
+        assert_eq!(batch.readings[1].value, 0.0);
+    }
+
+    #[test]
     #[ignore = "build providers/windows in Debug first"]
     fn sensor_host_interop() {
         use std::path::Path;
-        let program = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../providers/windows/bin/Debug/net10.0-windows/win-x64/hogwatch-sensors.exe");
+        let program = std::env::var_os("HOGWATCH_SENSOR_INTEROP_EXE")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                Path::new(env!("CARGO_MANIFEST_DIR")).join(
+                    "../providers/windows/bin/Debug/net10.0-windows/win-x64/hogwatch-sensors.exe",
+                )
+            });
         let mut test = std::process::Command::new(program)
             .arg("--interop-test")
             .spawn()
@@ -259,7 +716,9 @@ mod tests {
         let start = Instant::now();
         for sample in 0..8 {
             let bytes = loop {
-                match read_snapshot(&path, session) {
+                // Payload interoperability only; identity policy is tested separately and production
+                // always uses read_snapshot with the full elevated-process verifier.
+                match read_snapshot_session_only_for_interop(&path, session) {
                     Ok(bytes) => break bytes,
                     Err(HelperStatus::Offline | HelperStatus::Busy)
                         if start.elapsed() < Duration::from_secs(5) =>

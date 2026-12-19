@@ -1,5 +1,6 @@
 # Build the optional local pair. The trusted digest is compiled into both
-# Rust clients. A normal Cargo build requires no .NET SDK or helper.
+# Rust clients and written beside the helper for the manual launcher.
+# A normal Cargo build requires no .NET SDK or helper.
 [CmdletBinding()]
 param()
 $ErrorActionPreference = 'Stop'
@@ -18,7 +19,10 @@ try {
     $program = Join-Path $dest 'hogwatch-sensors.exe'
     & $program --self-test
     if ($LASTEXITCODE) { throw 'Sensor helper self-test failed.' }
-    $env:HOGWATCH_HELPER_SHA256 = (Get-FileHash -LiteralPath $program -Algorithm SHA256).Hash
+    $digest = (Get-FileHash -LiteralPath $program -Algorithm SHA256).Hash.ToLowerInvariant()
+    $digestFile = Join-Path $dest 'hogwatch-sensors.sha256'
+    [System.IO.File]::WriteAllText($digestFile, "$digest`n", [System.Text.Encoding]::ASCII)
+    $env:HOGWATCH_HELPER_SHA256 = $digest
     cargo build --locked --workspace --release
     if ($LASTEXITCODE) { throw 'Building the desktop and terminal failed.' }
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Start-Sensors.ps1') -Destination $release

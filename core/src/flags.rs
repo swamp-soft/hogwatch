@@ -627,67 +627,88 @@ fn check_hung(i: &FlagInput<'_>, t: &Thresholds, out: &mut Vec<Flag>) {
 /// 1. **System image masquerade (`Critical`):** Core Windows binary name (`svchost`, `csrss`, `lsass`,
 ///    `services`, `winlogon`, `smss`, `dwm`, `dllhost`, `conhost`, `explorer`, `msmpeng`, etc.)
 ///    executing from outside `%SystemRoot%` / Windows Defender folders.
-/// 2. **Suspicious LOLBin / obfuscated invocation (`Warn`):** Encoded hidden PowerShell, `mshta`
+/// 2. **Unverifiable protected image (`Warn`):** A core Windows binary or terminal name whose
+///    executable path cannot be read at all. The sampler's `SystemProcessIdInformation` fallback
+///    resolves genuine system processes, so a still-unknown path fails closed instead of being
+///    silently trusted. Kernel pseudo-processes (`System`, `Registry`, `Memory Compression`,
+///    `Secure System`) never match these name lists and stay unflagged.
+/// 3. **Suspicious LOLBin / obfuscated invocation (`Warn`):** Encoded hidden PowerShell, `mshta`
 ///    fetching URLs/scripts, `certutil -urlcache`, `regsvr32 /i:http`, `rundll32 javascript:`, or
 ///    `wscript`/`cscript` executing directly from Temp/Downloads.
 fn check_suspicious_spawn(facts: &ProcFacts<'_>, out: &mut Vec<Flag>) {
     let stem = strip_exe_suffix(facts.image.trim());
 
-    // 1. OS binary masquerade check when `exe_path` is known.
-    if let Some(path) = facts.exe_path {
-        const PROTECTED_OS_IMAGES: &[&str] = &[
-            "svchost",
-            "csrss",
-            "lsass",
-            "services",
-            "winlogon",
-            "wininit",
-            "smss",
-            "dwm",
-            "dllhost",
-            "conhost",
-            "taskhostw",
-            "taskeng",
-            "spoolsv",
-            "explorer",
-            "sihost",
-            "runtimebroker",
-            "msmpeng",
-            "securityhealthservice",
-            "ctfmon",
-            "searchindexer",
-            "fontdrvhost",
-            "msdtc",
-            "dashost",
-            "smartscreen",
-        ];
-        if PROTECTED_OS_IMAGES
-            .iter()
-            .any(|name| stem.eq_ignore_ascii_case(name))
-            && !crate::classify::is_trusted_system_path(path, facts.system_root)
+    const PROTECTED_OS_IMAGES: &[&str] = &[
+        "svchost",
+        "csrss",
+        "lsass",
+        "services",
+        "winlogon",
+        "wininit",
+        "smss",
+        "dwm",
+        "dllhost",
+        "conhost",
+        "taskhostw",
+        "taskeng",
+        "spoolsv",
+        "explorer",
+        "sihost",
+        "runtimebroker",
+        "msmpeng",
+        "securityhealthservice",
+        "ctfmon",
+        "searchindexer",
+        "fontdrvhost",
+        "msdtc",
+        "dashost",
+        "smartscreen",
+    ];
+    const PROTECTED_TERMINAL_IMAGES: &[&str] = &["windowsterminal", "wt", "openconsole"];
+
+    // 1 & 2. OS binary masquerade and unverifiable-path checks.
+    let os_image = PROTECTED_OS_IMAGES
+        .iter()
+        .any(|name| stem.eq_ignore_ascii_case(name));
+    let terminal_image = PROTECTED_TERMINAL_IMAGES
+        .iter()
+        .any(|name| stem.eq_ignore_ascii_case(name));
+    let identity_flag = match facts.exe_path {
+        Some(path)
+            if os_image && !crate::classify::is_trusted_system_path(path, facts.system_root) =>
         {
-            out.push(Flag {
-                severity: Severity::Critical,
-                code: FlagCode::SuspiciousSpawn,
-                reason: "system image name running outside Windows".to_string(),
-            });
-            return;
+            Some((
+                Severity::Critical,
+                "system image name running outside Windows",
+            ))
         }
-        if ["windowsterminal", "wt", "openconsole"]
-            .iter()
-            .any(|name| stem.eq_ignore_ascii_case(name))
-            && !crate::classify::is_trusted_terminal_path(path, facts.system_root)
+        Some(path)
+            if terminal_image
+                && !crate::classify::is_trusted_terminal_path(path, facts.system_root) =>
         {
-            out.push(Flag {
-                severity: Severity::Critical,
-                code: FlagCode::SuspiciousSpawn,
-                reason: "Windows Terminal image name outside Program Files".to_string(),
-            });
-            return;
+            Some((
+                Severity::Critical,
+                "Windows Terminal image name outside Program Files",
+            ))
         }
+        // Fail closed: a protected name with no verifiable path is not silently
+        // trusted. Kernel pseudo-processes never match these lists.
+        None if os_image => Some((Severity::Warn, "system image name with unverifiable path")),
+        None if terminal_image => {
+            Some((Severity::Warn, "terminal image name with unverifiable path"))
+        }
+        _ => None,
+    };
+    if let Some((severity, reason)) = identity_flag {
+        out.push(Flag {
+            severity,
+            code: FlagCode::SuspiciousSpawn,
+            reason: reason.to_string(),
+        });
+        return;
     }
 
-    // 2. High-signal LOLBin & encoded hidden script heuristics.
+    // 3. High-signal LOLBin & encoded hidden script heuristics.
     let Some(cmd) = facts.cmdline else {
         return;
     };
@@ -1613,6 +1634,53 @@ mod tests {
             out.iter()
                 .any(|f| f.code == FlagCode::Hung && f.severity == Severity::Warn)
         );
+    }
+
+    #[test]
+    fn suspicious_spawn_warns_on_unverifiable_protected_names_but_not_pseudo_processes() {
+        const SYSTEM: &str = "system image name with unverifiable path";
+        const TERMINAL: &str = "terminal image name with unverifiable path";
+        for (exe, reason) in [
+            ("svchost.exe", SYSTEM),
+            ("csrss.exe", SYSTEM),
+            ("lsass.exe", SYSTEM),
+            ("dwm.exe", SYSTEM),
+            ("explorer.exe", SYSTEM),
+            ("conhost.exe", SYSTEM),
+            ("spoolsv.exe", SYSTEM),
+            ("MsMpEng.exe", SYSTEM),
+            ("wt.exe", TERMINAL),
+            ("WindowsTerminal.exe", TERMINAL),
+            ("OpenConsole.exe", TERMINAL),
+        ] {
+            let facts = base_facts(exe, None, None);
+            let mut out = Vec::new();
+            static_process_flags(&facts, &mut out);
+            assert_eq!(
+                out,
+                vec![Flag {
+                    severity: Severity::Warn,
+                    code: FlagCode::SuspiciousSpawn,
+                    reason: reason.to_string(),
+                }],
+                "unknown-path {exe}"
+            );
+        }
+
+        // Pseudo-processes and ordinary names with unknown paths stay unflagged.
+        for exe in [
+            "System",
+            "Registry",
+            "Memory Compression",
+            "Secure System",
+            "System Idle Process",
+            "myapp.exe",
+        ] {
+            let facts = base_facts(exe, None, None);
+            let mut out = Vec::new();
+            static_process_flags(&facts, &mut out);
+            assert!(out.is_empty(), "{exe} must not flag, got {out:?}");
+        }
     }
 
     #[test]
