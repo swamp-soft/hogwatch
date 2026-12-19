@@ -1,8 +1,9 @@
 //! Bounded, read-only reports for cooperating schedulers and coding agents.
 //! Never emit command lines, process labels, paths, window or conversation titles.
+use crate::clock::Instant;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use hogwatch_core::{OwnerKind, Role, ToolKind};
 use serde_json::{Value, json};

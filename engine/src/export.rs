@@ -4,8 +4,9 @@
 //! Emits one flat, RFC-8259-escaped JSON object per process per sample so external tools can
 //! convert traces directly to Zstd-compressed columnar Parquet without bloating the live monitor.
 
+use crate::clock::Instant;
 use std::io::{self, BufWriter, Write};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use hogwatch_core::{FlagCode, OwnerKind, Role, Severity, ToolKind};
 

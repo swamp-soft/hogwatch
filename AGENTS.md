@@ -70,6 +70,7 @@ hogwatch/
 │       ├── term.rs        # Shared terminal input vocabulary & platform dispatch
 │       ├── term_windows.rs # Raw Win32 console I/O, mouse, AltGr, panic/Ctrl-C restore
 │       └── term_linux.rs  # Unix terminal input, output and restore (Linux & macOS)
+├── web/                   # The desktop running in a browser with invented data, for tools.swampsoft.com
 ├── providers/windows/     # Optional .NET 10 sensor helper, built and tested separately
 ├── themes/                # Custom theme template (`template.ini`) and theme guide (`README.md`)
 ├── docs/                  # `ARCHITECTURE.md`, `PUBLISHING.md`

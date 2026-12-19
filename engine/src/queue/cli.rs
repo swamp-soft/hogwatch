@@ -1,10 +1,11 @@
 use super::*;
+use crate::clock::Instant;
 use crate::sampler::Sampler;
 use crate::settings::is_valid_interval;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::{self, Write};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub const HELP: &str = "\
 Cooperative local queue. Hogwatch never executes a task.

@@ -222,7 +222,25 @@ pub fn app_icon_for(airceo: bool) -> egui::IconData {
     } else {
         include_bytes!("../../../assets/hogwatch.png")
     };
+    #[cfg(target_arch = "wasm32")]
+    return decode(png).expect("embedded Hogwatch icon");
+    #[cfg(not(target_arch = "wasm32"))]
     eframe::icon_data::from_png_bytes(png).expect("embedded Hogwatch icon")
+}
+
+/// eframe decodes window icons only where there are windows.
+#[cfg(target_arch = "wasm32")]
+fn decode(bytes: &[u8]) -> Option<egui::IconData> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info().ok()?;
+    let mut rgba = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut rgba).ok()?;
+    (info.color_type == png::ColorType::Rgba).then_some(egui::IconData {
+        rgba,
+        width: info.width,
+        height: info.height,
+    })
 }
 
 pub fn app_icon() -> egui::IconData {

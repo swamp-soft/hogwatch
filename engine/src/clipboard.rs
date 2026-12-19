@@ -4,6 +4,7 @@ use std::io;
 
 #[cfg_attr(windows, path = "clipboard/windows.rs")]
 #[cfg_attr(unix, path = "clipboard/linux.rs")]
+#[cfg_attr(target_arch = "wasm32", path = "clipboard/web.rs")]
 mod platform;
 
 pub fn copy(text: &str) -> io::Result<()> {

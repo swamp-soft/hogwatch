@@ -971,6 +971,7 @@ dependencies = [
  "core-foundation 0.10.1",
  "core-graphics 0.25.0",
  "hogwatch-core",
+ "js-sys",
  "libc",
  "mach2",
  "objc2 0.6.5",
@@ -978,6 +979,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "serde",
  "serde_json",
+ "web-time",
  "windows",
  "x11rb 0.14.0",
 ]
@@ -991,6 +993,19 @@ dependencies = [
  "hogwatch-engine",
  "libc",
  "windows",
+]
+
+[[package]]
+name = "hogwatch-web"
+version = "0.3.0"
+dependencies = [
+ "eframe",
+ "hogwatch-core",
+ "hogwatch-engine",
+ "png",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]

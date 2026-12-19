@@ -1,10 +1,11 @@
 //! The lock has a stable name and inode. The data file is atomically
 //! replaced, so read-only observers see a complete revision without locking.
 use super::{Action, Frame, Job, Queue, Rejection, now_ms};
+use crate::clock::Instant;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[derive(Debug, Clone)]
 pub struct Store {
@@ -27,6 +28,7 @@ fn invalid() -> io::Error {
     )
 }
 
+#[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
 fn options() -> OpenOptions {
     let mut file = OpenOptions::new();
     #[cfg(unix)]

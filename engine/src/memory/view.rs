@@ -66,7 +66,7 @@ pub struct PagingTile {
     pub history: Vec<f32>,
 }
 
-const COMPRESSED_LABEL: &str = if cfg!(windows) {
+const COMPRESSED_LABEL: &str = if crate::WINDOWS {
     "Compression store"
 } else if cfg!(target_os = "macos") {
     "Compressor"
@@ -74,9 +74,9 @@ const COMPRESSED_LABEL: &str = if cfg!(windows) {
     "Zswap pool"
 };
 
-const SWAP_TITLE: &str = if cfg!(windows) { "Pagefiles" } else { "Swap" };
+const SWAP_TITLE: &str = if crate::WINDOWS { "Pagefiles" } else { "Swap" };
 
-const PAGING_NOTE: &str = if cfg!(windows) {
+const PAGING_NOTE: &str = if crate::WINDOWS {
     "Counts memory-mapped files as well as pagefiles."
 } else if cfg!(target_os = "macos") {
     "macOS swaps compressed pages. File page-ins count as hard faults."

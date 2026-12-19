@@ -13,7 +13,7 @@ pub(super) struct Controller {
 
 impl Controller {
     pub fn installed() -> Vec<Self> {
-        #[cfg(target_os = "macos")]
+        #[cfg(not(any(windows, target_os = "linux")))]
         let controllers = Vec::new();
         #[cfg(any(windows, target_os = "linux"))]
         let mut controllers = Vec::new();

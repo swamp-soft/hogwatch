@@ -1,10 +1,11 @@
 //! Shared interactive sensor setup. A sample, config file, report or CLI
 //! argument cannot start the helper. Only an explicit UI confirmation can.
 use super::{Dashboard, Group, HelperStatus};
+use crate::clock::Instant;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[cfg(windows)]
 mod windows;
@@ -141,7 +142,7 @@ impl Setup {
             HelperStatus::NotApplicable => {
                 d.hint().unwrap_or("Waiting for the macOS thermal state.")
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(not(any(windows, target_os = "macos")))]
             HelperStatus::NotApplicable => {
                 "Linux reads hwmon, thermal zones, powercap and supported NVIDIA drivers. A VM may hide host sensors."
             }

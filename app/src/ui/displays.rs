@@ -4,11 +4,12 @@ use super::{theme, widgets};
 use eframe::egui::{
     self, Align, Align2, Margin, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
 };
+use hogwatch_engine::clock::Instant;
 use hogwatch_engine::displays::{
     Destination, Display, Inventory, Panel, Plan, Position, Preferences, Rule,
 };
 use std::sync::mpsc::{self, Receiver};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[cfg(test)]
 mod tests;
@@ -59,23 +60,34 @@ impl DisplayView {
         }
         let period = Duration::from_secs(5);
         if force || self.refreshed.is_none_or(|last| last.elapsed() >= period) {
-            let (tx, rx) = mpsc::sync_channel(1);
-            let wake = ctx.clone();
-            let task = std::thread::Builder::new()
-                .name("displays".into())
-                .spawn(move || {
-                    let data = Inventory::probe();
-                    if tx.send(data).is_ok() {
-                        wake.request_repaint();
-                    }
-                });
-            if task.is_ok() {
-                self.inflight = Some(rx);
-            } else {
-                self.unavailable();
+            #[cfg(target_arch = "wasm32")]
+            {
+                self.inventory = Some(Inventory::probe());
+                self.refreshed = Some(Instant::now());
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            self.start(ctx);
         }
         ctx.request_repaint_after(period);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn start(&mut self, ctx: &egui::Context) {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let wake = ctx.clone();
+        let task = std::thread::Builder::new()
+            .name("displays".into())
+            .spawn(move || {
+                let data = Inventory::probe();
+                if tx.send(data).is_ok() {
+                    wake.request_repaint();
+                }
+            });
+        if task.is_ok() {
+            self.inflight = Some(rx);
+        } else {
+            self.unavailable();
+        }
     }
 
     fn unavailable(&mut self) {

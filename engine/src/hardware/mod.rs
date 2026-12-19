@@ -10,13 +10,14 @@ mod view;
 #[cfg(windows)]
 mod windows;
 
+use crate::clock::Instant;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub(crate) use cpu::leaf as cpuid;
 pub use cpu::{brand, preset_brand, short_brand};
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 pub use view::{Page, Section};
 
 const TIMEOUT: Duration = Duration::from_secs(12);
@@ -257,6 +258,14 @@ impl Inspector {
             return;
         }
         self.error = None;
+        #[cfg(target_arch = "wasm32")]
+        return self.accept(crate::demo::hardware());
+        #[cfg(not(target_arch = "wasm32"))]
+        self.start();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn start(&mut self) {
         let (tx, rx) = mpsc::sync_channel(1);
         if std::thread::Builder::new()
             .name("hardware".into())

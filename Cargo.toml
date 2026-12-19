@@ -1,5 +1,5 @@
 [workspace]
-members = ["core", "engine", "app", "tui"]
+members = ["core", "engine", "app", "tui", "web"]
 resolver = "3"
 
 [workspace.package]
@@ -27,3 +27,9 @@ codegen-units = 1
 panic = "abort"
 strip = true
 debug = false
+
+# The browser demo. See web/README.md.
+[profile.web]
+inherits = "release"
+opt-level = "s"
+strip = "debuginfo"

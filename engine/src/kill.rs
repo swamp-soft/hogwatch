@@ -99,16 +99,16 @@ impl KillReport {
 }
 
 pub fn can_kill(p: &Proc) -> bool {
-    cfg!(windows)
+    crate::WINDOWS
         && p.pid > 4
-        && p.pid != std::process::id()
+        && p.pid != crate::own_pid()
         && !matches!(p.role, Role::System | Role::Launcher)
 }
 
 pub fn cannot_kill_reason(p: &Proc) -> &'static str {
-    if !cfg!(windows) {
+    if !crate::WINDOWS {
         "Process management is read-only on this platform"
-    } else if p.pid == std::process::id() {
+    } else if p.pid == crate::own_pid() {
         "Protected: cannot end hogwatch itself"
     } else if p.pid <= 4 || p.role == Role::System {
         "Protected: Windows system process"
@@ -489,7 +489,28 @@ pub fn spawn_kill_worker(
     }
 }
 
-#[cfg(not(windows))]
+/// The web demo drops the invented processes from its next frames.
+#[cfg(target_arch = "wasm32")]
+pub fn spawn_kill_worker(
+    targets: Vec<KillTarget>,
+    report_tx: Sender<KillReport>,
+    sampler_cmd: Option<Sender<Command>>,
+    notify: impl Fn() + Send + 'static,
+) {
+    let _ = report_tx.send(KillReport {
+        requested: targets.len(),
+        already_exited: 0,
+        reused: 0,
+        failed: Vec::new(),
+    });
+    crate::demo::end(targets.iter().map(|t| t.pid));
+    if let Some(cmd) = sampler_cmd {
+        let _ = cmd.send(Command::RefreshNow);
+    }
+    notify();
+}
+
+#[cfg(not(any(windows, target_arch = "wasm32")))]
 pub fn spawn_kill_worker(
     _targets: Vec<KillTarget>,
     report_tx: Sender<KillReport>,

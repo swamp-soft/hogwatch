@@ -572,7 +572,7 @@ fn main() -> eframe::Result {
                     sampler::run(slot2, rx, move || ctx.request_repaint(), iv)
                 })
                 .expect("spawn sampler thread");
-            let mut app = ui::HogApp::new(slot, tx, handle, settings, registry, layout, plan);
+            let mut app = ui::HogApp::new(slot, tx, Some(handle), settings, registry, layout, plan);
             app.start_view(start);
             if io {
                 app.open_io();

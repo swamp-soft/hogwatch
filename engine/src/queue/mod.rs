@@ -6,10 +6,10 @@ mod store;
 #[cfg(test)]
 mod tests;
 
+use crate::clock::{SystemTime, UNIX_EPOCH};
 use crate::model::Frame;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub use capacity::{Available, Capacity, Demand, DemandUpdate, Estimate, SlotComparison};
 pub use cli::{HELP, run};

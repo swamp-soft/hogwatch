@@ -1,7 +1,8 @@
 //! Headless sampler benchmark (`--bench N [--dump]`).
 
+use crate::clock::Instant;
 use std::io::{self, Write};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::model::Group;
 use crate::sampler::Sampler;
