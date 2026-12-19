@@ -214,7 +214,7 @@ fn band_card(
 }
 
 pub(super) fn overview(
-    ctx: &egui::Context,
+    ui: &mut egui::Ui,
     layout: &Layout,
     monitor: &Monitor,
     compact: bool,
@@ -227,14 +227,14 @@ pub(super) fn overview(
     if cards.is_empty() && !pending {
         return None;
     }
-    egui::TopBottomPanel::top("sensor-overview")
+    egui::Panel::top("sensor-overview")
         .show_separator_line(false)
         .frame(
             egui::Frame::new()
                 .fill(theme::bg())
                 .inner_margin(Margin::symmetric(16, 4)),
         )
-        .show(ctx, |ui| {
+        .show(ui, |ui| {
             if cards.is_empty() {
                 pending_band(ui, monitor.status(), compact);
                 return None;
@@ -251,22 +251,22 @@ pub(super) enum DockAction {
 }
 
 pub(super) fn dock(
-    ctx: &egui::Context,
+    ui: &mut egui::Ui,
     group: Group,
     d: &Dashboard,
     layout: &Layout,
     focus: &mut Option<String>,
 ) -> DockAction {
     let mut action = DockAction::Stay;
-    egui::SidePanel::right("sensor-inspector")
+    egui::Panel::right("sensor-inspector")
         .resizable(false)
-        .exact_width(330.)
+        .exact_size(330.)
         .frame(
             egui::Frame::new()
                 .fill(theme::panel())
                 .inner_margin(Margin::symmetric(12, 12)),
         )
-        .show(ctx, |ui| {
+        .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(Tile::Sensor(group).title())
@@ -590,7 +590,7 @@ fn history(ui: &mut egui::Ui, c: &Channel, layout: &Layout) {
 }
 
 pub(super) fn show(
-    ctx: &egui::Context,
+    ui: &mut egui::Ui,
     monitor: &mut Monitor,
     paused: bool,
     focus: &mut Option<String>,
@@ -598,10 +598,11 @@ pub(super) fn show(
     setup: &mut hogwatch_engine::sensors::setup::Setup,
     specs: &mut hogwatch_engine::hardware::Inspector,
 ) {
+    let ctx = &ui.ctx().clone();
     let frame = egui::Frame::new()
         .fill(theme::bg())
         .inner_margin(Margin::symmetric(16, 12));
-    egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
+    egui::CentralPanel::default().frame(frame).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.heading(RichText::new("Hardware sensors").font(theme::semibold(19.)));
             let status = if paused { "Paused" } else { monitor.status() };
@@ -793,9 +794,9 @@ mod tests {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1240., 820.))),
                 ..Default::default()
             };
-            let _ = ctx.run(input, |ctx| {
-                overview(ctx, layout, monitor, compact, None);
-                top = ctx.available_rect().top();
+            let _ = theme::headless(&ctx, input, |ui| {
+                overview(ui, layout, monitor, compact, None);
+                top = ui.available_rect_before_wrap().top();
             });
         }
         top
@@ -840,9 +841,9 @@ mod tests {
                     events,
                     ..Default::default()
                 };
-                ctx.run(input, |ctx| {
+                theme::headless(&ctx, input, |ui| {
                     show(
-                        ctx,
+                        ui,
                         &mut monitor,
                         false,
                         &mut focus,
@@ -851,7 +852,7 @@ mod tests {
                         &mut Default::default(),
                     );
                     if setup.is_open() {
-                        super::super::sensor_setup::dialog(ctx, &monitor, &mut setup, false);
+                        super::super::sensor_setup::dialog(ui.ctx(), &monitor, &mut setup, false);
                     }
                 })
             };

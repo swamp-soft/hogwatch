@@ -26,9 +26,9 @@ pub fn install(cc: &eframe::CreationContext<'_>, system: bool) {
 
 fn frame_id(id: egui::ViewportId) -> Id {
     if id == egui::ViewportId::ROOT {
-        Id::new("window-frame")
+        Id::unique("window-frame")
     } else {
-        Id::new(("window-frame", id))
+        Id::unique(("window-frame", id))
     }
 }
 
@@ -113,7 +113,7 @@ fn client_hits(ui: &mut Ui, drag: [Rect; 2], maximized: bool) {
         if !rect.is_positive() {
             continue;
         }
-        let id = Id::new(("title-drag", i));
+        let id = Id::unique(("title-drag", i));
         let hit = ui.interact(rect, id, Sense::click_and_drag());
         if hit.double_clicked_by(PointerButton::Primary) {
             maximize(ui, maximized);
@@ -175,14 +175,14 @@ pub fn title_bar(
         let enabled = index != 2 || close_disabled_reason.is_none();
         let hit = ui.interact(
             rect,
-            Id::new(("window-command", index)),
+            Id::unique(("window-command", index)),
             if enabled {
                 Sense::click()
             } else {
                 Sense::hover()
             },
         );
-        hit.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+        hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
         let hot = hit.hovered() || hit.has_focus() || hit.is_pointer_button_down_on();
         #[cfg(windows)]
         let hot = hot || (index == 1 && mode.native_hits && windows_frame::over_maximize());
@@ -529,11 +529,11 @@ mod interaction_tests {
                 modifiers: egui::Modifiers::NONE,
             });
         }
-        let out = ctx.run(input, |ctx| {
-            egui::TopBottomPanel::top("frame-test")
-                .exact_height(48.)
+        let mut out = ctx.run_ui(input, |ui| {
+            egui::Panel::top("frame-test")
+                .exact_size(48.)
                 .frame(egui::Frame::NONE)
-                .show(ctx, |ui| {
+                .show(ui, |ui| {
                     let ink = Ink {
                         text: Color32::WHITE,
                         hover: Color32::DARK_GRAY,
@@ -548,7 +548,14 @@ mod interaction_tests {
                     });
                 });
         });
-        out.viewport_output[&ViewportId::ROOT].commands.clone()
+        // Nothing paints in a test, so there is nowhere to upload the fonts to.
+        out.textures_delta.clear();
+        // The first frame also asks the system for its theme. These tests check the buttons.
+        let commands = out.viewport_output[&ViewportId::ROOT].commands.iter();
+        commands
+            .filter(|c| !matches!(c, Cmd::SetTheme(_)))
+            .cloned()
+            .collect()
     }
 
     fn click(ctx: &Context, pos: Pos2, max: bool, full: bool, busy: bool) -> Vec<Cmd> {
@@ -578,7 +585,7 @@ mod interaction_tests {
             let ctx = Context::default();
             ctx.data_mut(|d| {
                 d.insert_temp(
-                    Id::new("window-frame"),
+                    Id::unique("window-frame"),
                     Mode {
                         system,
                         native_hits: false,

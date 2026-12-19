@@ -13,10 +13,6 @@ Before tagging, check the version in `Cargo.toml`, `CHANGELOG.md` and the distri
 
 Only push a version tag when ready to publish. The [release workflow](../.github/workflows/release.yml) requires all four native builds and verified SHA-256 checksums before creating a GitHub release. A branch push never creates a release.
 
-### Font parser maintenance
-
-Reviewed 2026-12-18 for 0.3.0. [RUSTSEC-2026-0192](https://rustsec.org/advisories/RUSTSEC-2026-0192.html) marks `ttf-parser 0.25.1` unmaintained. It comes through `eframe → egui → epaint → ab_glyph → owned_ttf_parser`. The advisory is informational and has no patched version. `eframe` 0.35 needs Rust 1.92, so retain the locked stack while evaluating an upstream migration compatible with Rust 1.88. The GUI uses bundled and local system fonts. Review by 2027-01-14 or before the release after 0.3.0, whichever comes first. Use `cargo tree --locked -i ttf-parser` and review current dependency advisories. CI tracks this temporary exception in [`deny.toml`](../deny.toml) with the same review deadline.
-
 ## 2. Scoop
 
 Template: [`packaging/scoop/hogwatch.json`](../packaging/scoop/hogwatch.json)

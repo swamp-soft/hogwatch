@@ -234,7 +234,7 @@ pub fn app_icon() -> egui::IconData {
 pub fn hog_logo(painter: &Painter, rect: Rect) {
     let ctx = painter.ctx();
     let airceo = super::theme::airceo_logo();
-    let id = egui::Id::new(("hogwatch-logo", airceo));
+    let id = egui::Id::unique(("hogwatch-logo", airceo));
     let existing = ctx.data(|data| data.get_temp::<egui::TextureHandle>(id));
     let texture = existing.unwrap_or_else(|| {
         let icon = app_icon_for(airceo);

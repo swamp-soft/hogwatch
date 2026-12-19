@@ -5,6 +5,7 @@ All notable changes to `hogwatch` are documented in this file.
 ## [Unreleased]
 
 - Updated the Windows, macOS and X11 libraries.
+- Updated the interface library (egui 0.38). Text now goes through a maintained font engine, which replaces the unmaintained `ttf-parser`. Building from source needs Rust 1.95.
 - The Windows `.sha256` file now has Unix line endings, so every version of `sha256sum -c` can read it.
 
 ## [0.3.0] - 2026-12-18

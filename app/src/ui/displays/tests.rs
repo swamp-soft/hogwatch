@@ -69,13 +69,14 @@ fn map_selection_and_placement_use_independent_targets() {
             let screen = Rect::from_min_size(Pos2::ZERO, vec2(w + 36., h + 155.));
             let mut draw = |view: &mut DisplayView, events| {
                 let mut requested = None;
-                let out = ctx.run(
+                let out = theme::headless(
+                    &ctx,
                     RawInput {
                         screen_rect: Some(screen),
                         events,
                         ..Default::default()
                     },
-                    |ctx| {
+                    |ui| {
                         egui::CentralPanel::default()
                             .frame(egui::Frame::NONE.inner_margin(egui::Margin {
                                 left: 18,
@@ -83,7 +84,7 @@ fn map_selection_and_placement_use_independent_targets() {
                                 top: 120,
                                 bottom: 35,
                             }))
-                            .show(ctx, |ui| {
+                            .show(ui, |ui| {
                                 requested = view.show(ui, &mut prefs, room, [900., 675.]);
                             });
                     },

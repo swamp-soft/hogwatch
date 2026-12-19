@@ -37,14 +37,14 @@ pub(super) fn key(ctx: &egui::Context, reader: &mut Inspector) {
 }
 
 pub(super) fn show(
-    ctx: &egui::Context,
+    ui: &mut egui::Ui,
     reader: &mut Inspector,
     frame: &Frame,
     sensors: &Monitor,
     paused: bool,
 ) {
     let Some(mut page) = reader.page else { return };
-    super::title::panel(ctx, "Hardware", |bar| {
+    super::title::panel(ui, "Hardware", |bar| {
         use super::title::Symbol::{Back, Refresh};
         if bar.button(Back, "Back", false, "Back (Esc)").clicked() {
             reader.page = None;
@@ -77,7 +77,7 @@ pub(super) fn show(
     let shell = egui::Frame::new()
         .fill(theme::bg())
         .inner_margin(Margin::symmetric(16, 12));
-    egui::CentralPanel::default().frame(shell).show(ctx, |ui| {
+    egui::CentralPanel::default().frame(shell).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(6., 4.);
             for (i, p) in Page::ALL.into_iter().enumerate() {

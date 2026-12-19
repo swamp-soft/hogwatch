@@ -72,16 +72,17 @@ impl Management {
 
     pub fn show(
         &mut self,
-        ctx: &egui::Context,
+        ui: &mut egui::Ui,
         f: &Frame,
         monitor: &Monitor,
         layout: &mut Layout,
         paused: bool,
         preview: bool,
     ) -> Outcome {
+        let ctx = &ui.ctx().clone();
         let screen = ctx.content_rect();
         let height = (screen.height() - 235.).clamp(180., 520.);
-        let resp = egui::Modal::new(Id::new("room-management"))
+        let resp = egui::Modal::new(Id::unique("room-management"))
             .frame(
                 egui::Frame::new()
                     .fill(theme::card())
@@ -89,7 +90,7 @@ impl Management {
                     .corner_radius(12)
                     .stroke(egui::Stroke::new(1.0f32, theme::border())),
             )
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 ui.set_width((screen.width() - 100.).clamp(560., 780.));
                 ui.spacing_mut().item_spacing.y = 7.;
                 match self {

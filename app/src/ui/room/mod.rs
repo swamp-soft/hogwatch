@@ -79,8 +79,8 @@ impl Room {
         }
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, view: View<'_>) -> Action {
-        let grid = Grid::new(ctx.available_rect().size());
+    pub fn show(&mut self, ui: &mut egui::Ui, view: View<'_>) -> Action {
+        let grid = Grid::new(ui.available_rect_before_wrap().size());
         let mut action = Action::Stay;
         let f = view.frame;
         let focus = self
@@ -108,7 +108,7 @@ impl Room {
             })
             .collect();
         let base = egui::Frame::new().fill(theme::bg());
-        egui::CentralPanel::default().frame(base).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(base).show(ui, |ui| {
             let screen = ui.max_rect();
             let head = Rect::from_min_size(screen.min, vec2(screen.width(), grid.head));
             let k = grid.scale;
@@ -372,7 +372,7 @@ impl Board<'_, '_> {
             end = rect.left() - 10. * k;
             let response = self.ui.interact(
                 rect,
-                Id::new(("manage", name)),
+                Id::unique(("manage", name)),
                 if enabled {
                     Sense::click()
                 } else {

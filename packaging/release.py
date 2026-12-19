@@ -77,6 +77,7 @@ def verify_exe(path, dumpbin):
 
 
 FONTS = {
+    "egui-icons.ttf": ("emoji-icon-font-mit-license.txt", "A subset of emoji-icon-font.ttf. Copyright (c) 2014 John Slegers"),
     "Hack-Regular.ttf": ("Hack-Regular.txt", "Source Foundry Authors and Bitstream, Inc."),
     "NotoEmoji-Regular.ttf": ("OFL.txt", "Copyright 2013 Google Inc. All Rights Reserved."),
     "Ubuntu-Light.ttf": ("UFL.txt", "Copyright 2011 Canonical Ltd."),

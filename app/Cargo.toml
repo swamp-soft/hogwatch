@@ -23,13 +23,13 @@ hogwatch-core = { path = "../core" }
 hogwatch-engine = { path = "../engine" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-eframe = { version = "=0.33.3", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
+eframe = { version = "=0.38.1", default-features = false, features = ["glow", "default_fonts", "experimental", "x11", "wayland"] }
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6.2"
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
-eframe = { version = "=0.33.3", default-features = false, features = ["glow", "default_fonts"] }
+eframe = { version = "=0.38.1", default-features = false, features = ["glow", "default_fonts", "experimental"] }
 
 [target.'cfg(windows)'.dependencies.windows]
 version = "=0.101.0"

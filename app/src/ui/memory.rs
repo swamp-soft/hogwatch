@@ -30,11 +30,11 @@ pub(super) fn columns(width: f32) -> usize {
     (((width + GAP) / (MIN_CARD + GAP)).floor() as usize).clamp(1, 3)
 }
 
-pub(super) fn show(ctx: &egui::Context, f: &Frame, paused: bool, interval: f32) {
+pub(super) fn show(ui: &mut egui::Ui, f: &Frame, paused: bool, interval: f32) {
     let frame = egui::Frame::new()
         .fill(theme::bg())
         .inner_margin(Margin::symmetric(16, 12));
-    egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
+    egui::CentralPanel::default().frame(frame).show(ui, |ui| {
         let samples = f.memory.as_ref().map_or(0, |m| {
             m.series(hogwatch_engine::memory::series::RAM_USED).len()
         });
@@ -285,8 +285,8 @@ mod tests {
                 ..Default::default()
             };
             // The first pass sizes the grid; the second is what a user sees.
-            let _ = ctx.run(input(), |ctx| show(ctx, &f, false, 1.));
-            let out = ctx.run(input(), |ctx| show(ctx, &f, false, 1.));
+            let _ = theme::headless(&ctx, input(), |ui| show(ui, &f, false, 1.));
+            let out = theme::headless(&ctx, input(), |ui| show(ui, &f, false, 1.));
             let shown = texts(&out);
             for needle in [
                 "Memory",
@@ -311,8 +311,8 @@ mod tests {
     fn page_explains_a_missing_sample() {
         let ctx = egui::Context::default();
         theme::install_fonts(&ctx);
-        let out = ctx.run(RawInput::default(), |ctx| {
-            show(ctx, &Frame::default(), true, 2.)
+        let out = theme::headless(&ctx, RawInput::default(), |ui| {
+            show(ui, &Frame::default(), true, 2.)
         });
         assert!(texts(&out).iter().any(|(t, _)| t.contains("Waiting")));
     }

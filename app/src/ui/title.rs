@@ -206,10 +206,12 @@ impl Bar<'_> {
         self.right = rect.left() - 3. * k;
         let hit = self.ui.interact(
             rect,
-            self.ui.id().with(("title", std::mem::discriminant(&id))),
+            self.ui
+                .scope_id()
+                .with(("title", std::mem::discriminant(&id))),
             Sense::click(),
         );
-        hit.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tip));
+        hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
         let hot = hit.hovered() || hit.has_focus();
         let fg = if is_unlocked {
             theme::warn()
@@ -368,12 +370,12 @@ pub fn row(ui: &mut Ui, rect: Rect, k: f32, page: &str, draw: impl FnOnce(&mut B
     });
 }
 
-pub fn panel(ctx: &egui::Context, page: &str, draw: impl FnOnce(&mut Bar<'_>)) {
-    egui::TopBottomPanel::top("header")
-        .exact_height(48.)
+pub fn panel(ui: &mut egui::Ui, page: &str, draw: impl FnOnce(&mut Bar<'_>)) {
+    egui::Panel::top("header")
+        .exact_size(48.)
         .show_separator_line(false)
         .frame(egui::Frame::new().fill(theme::panel()))
-        .show(ctx, |ui| row(ui, ui.max_rect(), 1., page, draw));
+        .show(ui, |ui| row(ui, ui.max_rect(), 1., page, draw));
 }
 
 #[cfg(test)]
@@ -384,8 +386,8 @@ mod tests {
     fn sampling_state_adapts_to_font_metrics_before_optional_details() {
         let ctx = egui::Context::default();
         for (paused, text, seconds) in [(false, "Live", Some(0.5)), (true, "Paused", None)] {
-            let _ = ctx.run(egui::RawInput::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let _ = theme::headless(&ctx, egui::RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
                     let rect = ui.max_rect();
                     let label =
                         ui.painter()

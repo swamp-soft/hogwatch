@@ -67,7 +67,7 @@ impl Editor {
 
     pub fn show(
         &mut self,
-        ctx: &egui::Context,
+        ui: &mut egui::Ui,
         f: &Frame,
         monitor: &Monitor,
         paused: bool,
@@ -75,7 +75,7 @@ impl Editor {
         size: [f32; 2],
     ) -> Outcome {
         let mut outcome = Outcome::Editing;
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::bg()).inner_margin(Margin::symmetric(18, 12))).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::bg()).inner_margin(Margin::symmetric(18, 12))).show(ui, |ui| {
             let wide = ui.available_width() >= 880.;
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Configure dashboard").font(theme::semibold(19.)).color(theme::text()));
@@ -426,9 +426,10 @@ impl Editor {
             if ui
                 .add(
                     egui::TextEdit::singleline(alias)
+                        .align(egui::Align2::LEFT_CENTER)
                         .hint_text("Local name")
                         .char_limit(36)
-                        .desired_width(w),
+                        .desired_width(w + 8.),
                 )
                 .changed()
             {

@@ -244,7 +244,7 @@ fn tile(ui: &mut Ui, t: Tile, io: &Monitor, w: f32, height: f32) -> bool {
 }
 
 /// The I/O tiles above the process table. Returns true when one is clicked.
-pub(super) fn overview(ctx: &egui::Context, layout: &Layout, io: &Monitor, compact: bool) -> bool {
+pub(super) fn overview(ui: &mut egui::Ui, layout: &Layout, io: &Monitor, compact: bool) -> bool {
     let tiles: Vec<Tile> = Tile::IO
         .into_iter()
         .filter(|t| layout.enabled(*t))
@@ -252,14 +252,14 @@ pub(super) fn overview(ctx: &egui::Context, layout: &Layout, io: &Monitor, compa
     if tiles.is_empty() {
         return false;
     }
-    egui::TopBottomPanel::top("io-overview")
+    egui::Panel::top("io-overview")
         .show_separator_line(false)
         .frame(
             egui::Frame::new()
                 .fill(theme::bg())
                 .inner_margin(Margin::symmetric(16, 4)),
         )
-        .show(ctx, |ui| {
+        .show(ui, |ui| {
             let gap = if compact { 5. } else { 8. };
             let height = if compact { 40. } else { 76. };
             let mut clicked = false;
@@ -543,8 +543,9 @@ fn latency(ui: &mut Ui, d: &Dashboard, layout: &Layout, page: &mut Page) -> Acti
         let field = ui.add_enabled(
             !full,
             egui::TextEdit::singleline(&mut page.draft)
+                .align(egui::Align2::LEFT_CENTER)
                 .hint_text("IP address or host name")
-                .desired_width(220.),
+                .desired_width(228.),
         );
         let submit = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         if (ui
@@ -658,7 +659,7 @@ fn wifi(ui: &mut Ui, list: &[Wifi]) {
 
 /// The full I/O page.
 pub(super) fn show(
-    ctx: &egui::Context,
+    ui: &mut egui::Ui,
     io: &mut Monitor,
     layout: &Layout,
     page: &mut Page,
@@ -669,7 +670,7 @@ pub(super) fn show(
         .inner_margin(Margin::symmetric(16, 12));
     egui::CentralPanel::default()
         .frame(frame)
-        .show(ctx, |ui| {
+        .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.heading(RichText::new("I/O").font(theme::semibold(19.)));
                 let status = if paused { "Paused" } else { io.status() };
@@ -782,9 +783,9 @@ mod tests {
                     events,
                     ..Default::default()
                 };
-                ctx.run(input, |ctx| {
-                    clicked |= overview(ctx, &layout, &io, false);
-                    if let Action::Add(t) = show(ctx, &mut io, &layout, page, false) {
+                theme::headless(&ctx, input, |ui| {
+                    clicked |= overview(ui, &layout, &io, false);
+                    if let Action::Add(t) = show(ui, &mut io, &layout, page, false) {
                         added = Some(t);
                     }
                 })
