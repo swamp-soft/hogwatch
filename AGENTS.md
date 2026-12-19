@@ -153,7 +153,7 @@ cargo build --locked --release --workspace
 .\target\release\hogwatch-tui.exe --sensors --jsonl 1
 ```
 
-README screenshots live in `docs/images/` and show invented data only. `--qa-demo` with `--qa-shot` replaces every reading, setting and device name with the data in [`engine/src/demo.rs`](engine/src/demo.rs). It never starts a collector. Retake them after a visible change to the dashboard or the Situation Room, then compress the PNGs:
+README screenshots live in `docs/images/` and show invented data only. `--qa-demo` with `--qa-shot` replaces every reading, setting and device name with the data in [`engine/src/demo.rs`](engine/src/demo.rs). It never starts a collector. `hogwatch-tui --tui-shot FILE --qa-demo` does the same for the terminal. Retake them after a visible change to the dashboard or the Situation Room, then compress the PNGs:
 
 ```powershell
 .\target\release\hogwatch.exe --dashboard --qa-demo --qa-shot target\dashboard.png --qa-size 1440x960
