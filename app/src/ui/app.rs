@@ -457,6 +457,10 @@ impl HogApp {
             "agents" => Start::Agents,
             _ => Start::Dashboard,
         });
+        // The Agents page opens on a process tree. The others start folded.
+        let first = hogwatch_engine::demo::frame(1).groups[0].key;
+        self.expanded = (page == "agents").then_some(first).into_iter().collect();
+        self.expanded_gen += 1;
         match page {
             "io" => self.open_io(),
             "memory" => self.show_memory(),
