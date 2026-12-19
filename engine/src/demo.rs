@@ -214,7 +214,7 @@ fn groups() -> Vec<Spec> {
                 .flag(
                     Severity::Warn,
                     FlagCode::MemoryGrowth,
-                    "+512 MB within 10 min",
+                    "+1.1 GB within 10 min",
                 ),
                 row(
                     Some(0),
