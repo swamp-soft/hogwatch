@@ -426,9 +426,10 @@ impl Editor {
             if ui
                 .add(
                     egui::TextEdit::singleline(alias)
+                        .align(egui::Align2::LEFT_CENTER)
                         .hint_text("Local name")
                         .char_limit(36)
-                        .desired_width(w),
+                        .desired_width(w + 8.),
                 )
                 .changed()
             {

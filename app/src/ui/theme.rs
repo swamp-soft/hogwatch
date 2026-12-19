@@ -6,6 +6,8 @@ use std::sync::{Arc, LazyLock};
 use eframe::egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle,
     Visuals,
+    theme::{DefaultStyle, StyleProvider},
+    widget_style::{ButtonStyle, CheckboxStyle, StyleArgs},
 };
 use hogwatch_core::{AgentKind, OwnerKind, Severity};
 use hogwatch_engine::theme::{Rgb, Theme};
@@ -395,7 +397,28 @@ pub fn apply_visuals(ctx: &egui::Context, t: &Theme) {
     });
 }
 
+/// egui 0.38 draws buttons, menus and checkboxes in the body font. Use [`TextStyle::Button`].
+struct ButtonFont;
+
+impl StyleProvider<ButtonStyle> for ButtonFont {
+    fn style(&mut self, args: &StyleArgs<'_>) -> ButtonStyle {
+        let mut style: ButtonStyle = DefaultStyle.style(args);
+        style.atom_layout.text_style.font_id = TextStyle::Button.resolve(args.style);
+        style
+    }
+}
+
+impl StyleProvider<CheckboxStyle> for ButtonFont {
+    fn style(&mut self, args: &StyleArgs<'_>) -> CheckboxStyle {
+        let mut style: CheckboxStyle = DefaultStyle.style(args);
+        style.atom_layout.text_style.font_id = TextStyle::Button.resolve(args.style);
+        style
+    }
+}
+
 pub fn apply(ctx: &egui::Context, t: &Theme) {
+    ctx.add_widget_theme::<ButtonStyle>(ButtonFont);
+    ctx.add_widget_theme::<CheckboxStyle>(ButtonFont);
     install_fonts(ctx);
     apply_visuals(ctx, t);
 }

@@ -2457,9 +2457,10 @@ impl HogApp {
                 }
                 let te = ui.add(
                     egui::TextEdit::singleline(&mut self.filter)
+                        .align(egui::Align2::LEFT_CENTER)
                         .id(Self::filter_id())
                         .hint_text("Filter name, flag, path, PID  (Ctrl+F)")
-                        .desired_width(if one_row { 268.0 } else { 252.0 }),
+                        .desired_width(if one_row { 276.0 } else { 260.0 }),
                 );
                 if te.changed() {
                     self.filter_gen += 1;

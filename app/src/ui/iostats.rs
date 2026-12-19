@@ -543,8 +543,9 @@ fn latency(ui: &mut Ui, d: &Dashboard, layout: &Layout, page: &mut Page) -> Acti
         let field = ui.add_enabled(
             !full,
             egui::TextEdit::singleline(&mut page.draft)
+                .align(egui::Align2::LEFT_CENTER)
                 .hint_text("IP address or host name")
-                .desired_width(220.),
+                .desired_width(228.),
         );
         let submit = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         if (ui
