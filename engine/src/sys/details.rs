@@ -62,6 +62,16 @@ impl OwnedProcess {
         unsafe { GetProcessTimes(self.0, &mut c, &mut e, &mut k, &mut u) }.ok()?;
         Some(((c.dwHighDateTime as i64) << 32) | c.dwLowDateTime as i64)
     }
+
+    /// Borrow the owned handle for another query that needs the same process identity.
+    pub(crate) fn handle(&self) -> HANDLE {
+        self.0
+    }
+
+    /// Full Win32 image path, when the open handle permits the query.
+    pub(crate) fn image_path(&self) -> Option<Arc<str>> {
+        exe_path(self)
+    }
 }
 
 impl Drop for OwnedProcess {

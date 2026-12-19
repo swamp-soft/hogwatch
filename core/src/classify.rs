@@ -213,9 +213,10 @@ fn is_launcher(pid: u32, stem: &str, exe_path: Option<&str>, system_root: Option
         return exe_path.is_none();
     }
     if matches_any_icase(stem, &["windowsterminal", "wt", "openconsole"]) {
-        // Require a trusted system-drive Program Files / WindowsApps install root so a rogue
-        // `AppData\Roaming\wt.exe` cannot hide behind launcher kill shielding.
-        return exe_path.is_none_or(|p| is_trusted_terminal_path(p, system_root));
+        // Fail closed: launcher shielding requires a verified trusted install root. An
+        // unreadable path never earns shielding — the sampler's SystemProcessIdInformation
+        // fallback resolves genuine installs, so a still-unknown path is treated as untrusted.
+        return exe_path.is_some_and(|p| is_trusted_terminal_path(p, system_root));
     }
     if matches_any_icase(
         stem,
@@ -232,10 +233,10 @@ fn is_launcher(pid: u32, stem: &str, exe_path: Option<&str>, system_root: Option
             "taskeng",
         ],
     ) {
-        // Require an exact OS SystemRoot path whenever `exe_path` is readable so spoofed binaries
+        // Fail closed: require an exact OS SystemRoot path. Spoofed binaries
         // (e.g. `D:\Windows\svchost.exe`, `C:\Windows\Temp\svchost.exe`, `C:\Windows\Tasks\...`)
-        // never receive launcher shielding.
-        return exe_path.is_none_or(|p| is_under_windows_root(p, system_root));
+        // and processes whose path cannot be verified never receive launcher shielding.
+        return exe_path.is_some_and(|p| is_under_windows_root(p, system_root));
     }
     false
 }
@@ -306,7 +307,11 @@ fn is_system(stem: &str, exe_path: Option<&str>, system_root: Option<&str>) -> b
             "useroobebroker",
         ],
     ) {
-        return exe_path.is_none_or(|p| is_trusted_system_path(p, system_root));
+        // Fail closed: system shielding requires a verified trusted path. Kernel
+        // pseudo-processes (System, Registry, Memory Compression, Secure System) are
+        // handled above and never have a user-readable path; named binaries whose
+        // path cannot be verified fall through to Role::Plain.
+        return exe_path.is_some_and(|p| is_trusted_system_path(p, system_root));
     }
     false
 }
@@ -3397,6 +3402,12 @@ mod tests {
 
     #[test]
     fn launcher_system_and_plain_roles_match_contract_lists() {
+        // Kernel pseudo-processes stay shielded with no readable path.
+        let exe = "System Idle Process";
+        let c = classify(&proc_facts(exe, None, None));
+        assert_eq!(c.role, Role::Launcher, "expected Launcher for {exe}");
+
+        // Named launchers require a verified trusted path; unknown paths fail closed.
         for exe in [
             "svchost.exe",
             "services.exe",
@@ -3406,30 +3417,74 @@ mod tests {
             "conhost.exe",
             "OpenConsole.exe",
             "WindowsTerminal.exe",
+            "wt.exe",
             "sihost.exe",
             "RuntimeBroker.exe",
-            "System Idle Process",
         ] {
             let c = classify(&proc_facts(exe, None, None));
-            assert_eq!(c.role, Role::Launcher, "expected Launcher for {exe}");
+            assert_eq!(
+                c.role,
+                Role::Plain,
+                "unverifiable {exe} must fail closed to Plain"
+            );
+        }
+        // ...and are shielded when the path verifies inside a trusted root.
+        for (exe, path) in [
+            ("svchost.exe", r"C:\Windows\System32\svchost.exe"),
+            ("explorer.exe", r"C:\Windows\explorer.exe"),
+            ("conhost.exe", r"C:\Windows\System32\conhost.exe"),
+            (
+                "WindowsTerminal.exe",
+                r"C:\Program Files\WindowsApps\Microsoft.WindowsTerminal_1.0\WindowsTerminal.exe",
+            ),
+        ] {
+            let c = classify(&proc_facts(exe, Some(path), None));
+            assert_eq!(
+                c.role,
+                Role::Launcher,
+                "expected Launcher for {exe} at {path}"
+            );
         }
 
+        // Kernel pseudo-processes stay System with no readable path.
+        for exe in ["Memory Compression", "System", "Registry", "Secure System"] {
+            let c = classify(&proc_facts(exe, None, None));
+            assert_eq!(c.role, Role::System, "expected System for {exe}");
+            assert_eq!(c.app_name, "Windows");
+        }
+
+        // Named system binaries fail closed when the path is unknown...
         for exe in [
             "dwm.exe",
             "MsMpEng.exe",
             "csrss.exe",
-            "Memory Compression",
-            "System",
-            "Registry",
             "audiodg.exe",
             "fontdrvhost.exe",
             "lsass.exe",
             "smss.exe",
             "WmiPrvSE.exe",
             "SearchIndexer.exe",
+            "spoolsv.exe",
         ] {
             let c = classify(&proc_facts(exe, None, None));
-            assert_eq!(c.role, Role::System, "expected System for {exe}");
+            assert_eq!(
+                c.role,
+                Role::Plain,
+                "unverifiable {exe} must fail closed to Plain"
+            );
+        }
+        // ...and are shielded when the path verifies inside a trusted root.
+        for (exe, path) in [
+            ("dwm.exe", r"C:\Windows\System32\dwm.exe"),
+            ("csrss.exe", r"C:\Windows\System32\csrss.exe"),
+            ("lsass.exe", r"C:\Windows\System32\lsass.exe"),
+            (
+                "MsMpEng.exe",
+                r"C:\ProgramData\Microsoft\Windows Defender\Platform\4.18.0\MsMpEng.exe",
+            ),
+        ] {
+            let c = classify(&proc_facts(exe, Some(path), None));
+            assert_eq!(c.role, Role::System, "expected System for {exe} at {path}");
             assert_eq!(c.app_name, "Windows");
         }
 

@@ -2,7 +2,8 @@
 //! Windows process snapshot in `core/tests/fixtures/processes-sample.json`.
 
 use hogwatch_core::{
-    AgentKind, FlagInput, OwnerKind, ProcFacts, Role, Thresholds, ToolKind, classify, process_flags,
+    AgentKind, FlagCode, FlagInput, OwnerKind, ProcFacts, Role, Severity, Thresholds, ToolKind,
+    classify, process_flags, static_process_flags,
 };
 
 const FIXTURE_JSON: &str = include_str!("fixtures/processes-sample.json");
@@ -205,17 +206,38 @@ fn fixture_known_agents_browsers_launchers_system_and_watchers_classify_accurate
         assert_eq!(c.app_name, "Firefox");
     }
 
-    // svchost.exe -> Launcher.
+    // Trusted launcher paths stay shielded; an unknown path fails closed and warns.
+    let assert_unknown_warning = |row: &FixtureRow| {
+        let mut flags = Vec::new();
+        static_process_flags(&row.as_facts(1000), &mut flags);
+        assert!(
+            flags.iter().any(|f| {
+                f.code == FlagCode::SuspiciousSpawn
+                    && f.severity == Severity::Warn
+                    && f.reason == "system image name with unverifiable path"
+            }),
+            "expected an unknown-path warning for {} at {:?}",
+            row.image,
+            row.exe_path
+        );
+    };
     let svchost_rows: Vec<_> = classified
         .iter()
         .filter(|(r, _)| r.image.eq_ignore_ascii_case("svchost.exe"))
         .collect();
-    assert!(!svchost_rows.is_empty());
-    for (_, c) in svchost_rows {
-        assert_eq!(c.role, Role::Launcher);
+    assert_eq!(svchost_rows.len(), 3);
+    for (r, c) in svchost_rows {
+        let expected = if r.exe_path.is_some() {
+            Role::Launcher
+        } else {
+            assert_unknown_warning(r);
+            Role::Plain
+        };
+        assert_eq!(c.role, expected, "svchost.exe at {:?}", r.exe_path);
     }
 
-    // System processes present in the fixture -> Role::System.
+    // Trusted system paths and kernel pseudo-processes stay System. Named rows
+    // with unknown paths fail closed instead of being silently shielded.
     for sys_name in [
         "dwm.exe",
         "MsMpEng.exe",
@@ -235,8 +257,17 @@ fn fixture_known_agents_browsers_launchers_system_and_watchers_classify_accurate
             .filter(|(r, _)| r.image.eq_ignore_ascii_case(sys_name))
             .collect();
         assert!(!matching.is_empty(), "expected {sys_name} in fixture");
-        for (_, c) in matching {
-            assert_eq!(c.role, Role::System, "expected System for {sys_name}");
+        for (r, c) in matching {
+            let pseudo = ["Memory Compression", "System", "Registry"]
+                .iter()
+                .any(|name| r.image.eq_ignore_ascii_case(name));
+            let expected = if pseudo || r.exe_path.is_some() {
+                Role::System
+            } else {
+                assert_unknown_warning(r);
+                Role::Plain
+            };
+            assert_eq!(c.role, expected, "{sys_name} at {:?}", r.exe_path);
         }
     }
 

@@ -6,10 +6,7 @@ use std::io::Read;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::path::{Component, Path, PathBuf, Prefix};
-use std::time::{Duration, Instant};
-use windows::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, GetLastError,
-};
+use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_CANCELLED, GetLastError};
 use windows::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
 use windows::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
@@ -18,8 +15,6 @@ use windows::Win32::Storage::FileSystem::{
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
 };
-use windows::Win32::System::Pipes::{NMPWAIT_NOWAIT, WaitNamedPipeW};
-use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Shell::{
     SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
@@ -98,13 +93,6 @@ fn verified(path: &Path, expected: &str) -> Result<(File, File), &'static str> {
     Ok((dir, file))
 }
 
-fn listening(pipe: &HSTRING) -> bool {
-    // SAFETY: fixed, local, NUL-terminated name. A busy pipe counts as present.
-    unsafe {
-        WaitNamedPipeW(pipe, NMPWAIT_NOWAIT).as_bool() || GetLastError() != ERROR_FILE_NOT_FOUND
-    }
-}
-
 pub(super) fn launch(path: &Path) -> LaunchResult {
     if program().as_deref() != Some(path) {
         return Err(MISSING);
@@ -120,14 +108,8 @@ pub(super) fn launch(path: &Path) -> LaunchResult {
     if exists {
         return Err("Another window is already starting the helper.");
     }
-    let mut session = 0;
-    // SAFETY: current PID with writable session ID output.
-    unsafe { ProcessIdToSessionId(std::process::id(), &mut session) }
-        .map_err(|_| "Unable to identify this Windows session.")?;
-    let pipe = HSTRING::from(format!(r"\\.\pipe\hogwatch.sensors.v1.{session}"));
-    if listening(&pipe) {
-        return Ok(());
-    }
+    // Verify the paired file before requesting elevation. Pipe listeners are
+    // deliberately not probed here: only the normal reader can authenticate one.
     let locks = verified(path, EXPECTED.ok_or(MISSING)?)?;
     let file = HSTRING::from(path.as_os_str());
     let dir = HSTRING::from(path.parent().ok_or(MISSING)?.as_os_str());
@@ -158,10 +140,8 @@ pub(super) fn launch(path: &Path) -> LaunchResult {
             "Windows could not start the helper. Check the local build and .NET 10."
         }
     })?;
-    let start = Instant::now();
-    while !listening(&pipe) && start.elapsed() < Duration::from_secs(12) {
-        std::thread::sleep(Duration::from_millis(150));
-    }
+    // Success means the verified launch was requested, not that a pipe server
+    // replied. Setup::poll waits for the normal reader's authenticated frame.
     Ok(())
 }
 

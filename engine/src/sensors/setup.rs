@@ -97,8 +97,8 @@ impl Setup {
         };
     }
 
-    /// Opening the program is not proof of a connection. Wait for the
-    /// existing reader to receive a valid reply, never fabricate a channel.
+    /// Requesting launch is not proof of a connection. Wait for the normal
+    /// reader to authenticate the server and decode a valid reply.
     pub fn poll(&mut self, d: &Dashboard) -> bool {
         let connected = matches!(d.helper, HelperStatus::Connected | HelperStatus::Empty);
         self.phase = match &self.phase {
@@ -110,9 +110,9 @@ impl Setup {
                 Err(_) => Phase::Failed("The helper launch worker stopped."),
             },
             Phase::Waiting(_) | Phase::Failed(_) if connected => Phase::Idle,
-            Phase::Waiting(at) if at.elapsed() >= Duration::from_secs(25) => {
-                Phase::Failed("No reply. Check .NET 10, PawnIO and the Windows account.")
-            }
+            Phase::Waiting(at) if at.elapsed() >= Duration::from_secs(25) => Phase::Failed(
+                "No verified reply. If another process owns the sensor pipe, close it and retry; check .NET 10, PawnIO and the Windows account.",
+            ),
             _ => return false,
         };
         true
@@ -126,9 +126,13 @@ impl Setup {
             return "Waiting for a sensor sample.";
         }
         match self.phase {
-            Phase::Starting(_) => return "Checking the helper and waiting for Windows approval…",
-            Phase::Waiting(_) => return "Waiting for the first helper reading…",
-            Phase::Failed(msg) if d.helper == HelperStatus::Offline => return msg,
+            Phase::Starting(_) => return "Requesting Windows approval for the verified helper…",
+            Phase::Waiting(_) => return "Waiting for the first authenticated helper reading…",
+            Phase::Failed(msg)
+                if !matches!(d.helper, HelperStatus::Connected | HelperStatus::Empty) =>
+            {
+                return msg;
+            }
             _ => {}
         }
         if let Some(msg) = d.guest_hint() {
@@ -217,6 +221,31 @@ mod tests {
     }
 
     #[test]
+    fn launch_failure_is_visible_until_a_helper_connects() {
+        let mut d = Dashboard {
+            samples: 1,
+            ..Default::default()
+        };
+        let s = Setup {
+            phase: Phase::Failed("launch failed"),
+            ..Setup::default()
+        };
+        for state in [
+            HelperStatus::Offline,
+            HelperStatus::Busy,
+            HelperStatus::Unavailable,
+            HelperStatus::Invalid,
+        ] {
+            d.helper = state;
+            assert_eq!(s.message(&d, false), "launch failed");
+        }
+        for state in [HelperStatus::Connected, HelperStatus::Empty] {
+            d.helper = state;
+            assert_ne!(s.message(&d, false), "launch failed");
+        }
+    }
+
+    #[test]
     fn launch_requires_review_and_a_current_offline_sample() {
         let mut d = Dashboard {
             helper: HelperStatus::Offline,
@@ -251,7 +280,7 @@ mod tests {
             std::thread::yield_now();
         }
         assert!(s.pending());
-        assert!(s.message(&d, false).contains("first helper"));
+        assert!(s.message(&d, false).contains("authenticated helper"));
         d.helper = HelperStatus::Connected;
         assert!(s.poll(&d));
         assert!(!s.pending());
@@ -261,7 +290,7 @@ mod tests {
         s.open = true;
         s.phase = Phase::Waiting(Instant::now() - Duration::from_secs(30));
         assert!(s.poll(&d));
-        assert!(s.message(&d, false).contains("No reply"));
+        assert!(s.message(&d, false).contains("No verified reply"));
         assert!(s.can_start(&d, false));
         s.program = None;
         assert!(!s.can_start(&d, false));

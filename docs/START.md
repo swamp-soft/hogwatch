@@ -1,6 +1,6 @@
 # Start with Hogwatch
 
-[Home](../README.md) · [Mac](#mac) · [Windows](#windows) · [Linux](#linux) · [Build from source](#build-from-source)
+[Home](../README.md) · [Mac](#mac) · [Windows](#windows) · [Linux](#linux) · [Build from source](#build-from-source) · [Upgrade](#upgrade-and-troubleshoot)
 
 Each build gives you two programs. **`hogwatch`** opens the desktop. **`hogwatch-tui`** opens the terminal UI and prints reports for scripts. Keep them together.
 
@@ -26,7 +26,7 @@ archive=hogwatch-v0.3.0-aarch64-apple-darwin.zip
 shasum -a 256 -c "$archive.sha256" && ditto -x -k "$archive" hogwatch-preview
 ```
 
-Confirm the checksum printed **OK**. In Finder, drag **Hogwatch.app** from the extracted folder into **Applications** or **Applications** under your home folder. Put both apps together there for Pirogue to find Hogwatch. Keep the command-line tool inside its bundle.
+Confirm the checksum printed **OK**. In Finder, drag **Hogwatch.app** from the extracted folder into **Applications** or **Applications** under your home folder. Keep the command-line tool inside its bundle. If you also use Pirogue, put both apps together so it can find Hogwatch.
 
 Mac release archives are **ad hoc signed** without a Developer ID signature or Apple notarization, so macOS blocks the first launch of a downloaded copy. Once the checksum matches:
 
@@ -110,3 +110,12 @@ cargo build --locked --release --workspace
 Launch `./target/release/hogwatch` on Mac or Linux, or `.\target\release\hogwatch.exe` on Windows. Replace `hogwatch` with `hogwatch-tui` for the command-line program.
 
 To build the native archive locally with Python 3.10 or newer, run `python3 packaging/release.py --output dist/candidate`. On Windows use `py -3` in place of `python3`. The packaging check runs both programs and writes the archive with its digest.
+
+## Upgrade and troubleshoot
+
+Replace `hogwatch` and `hogwatch-tui` together after verifying the new archive's `.sha256` file. Settings are stored separately under `%LOCALAPPDATA%\hogwatch` or `$XDG_CONFIG_HOME/hogwatch`; back them up before a major upgrade. Rebuild the optional Windows helper and both Rust clients together after a helper update. An `invalid` helper status means the pair is malformed or incompatible, not that a sensor is zero.
+
+- **Digest mismatch:** Download the archive and `.sha256` file again from the same release. Do not extract a mismatched archive.
+- **SmartScreen or Gatekeeper:** Use the platform steps above, or compile from source. Do not disable system-wide protection.
+- **Missing sensors:** Open **F4 → Sources** and check [sensor coverage](MONITORING.md#check-sensor-coverage). The optional helper must run elevated under the same Windows account and session, with .NET 10 and PawnIO where required. If setup reports `No verified reply`, or the helper is busy or unavailable, check for a conflicting process owning the predictable pipe name, close it and retry the paired flow. `unavailable` can also mean the server identity or paired-path check failed. See the [helper guide](../providers/windows/README.md).
+- **Process actions unavailable:** Linux and macOS are intentionally read-only. See the [reference](REFERENCE.md) for platform differences and exit codes.

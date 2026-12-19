@@ -25,7 +25,7 @@
   },
   {
     "image": "smss.exe",
-    "exe_path": null,
+    "exe_path": "C:\\Windows\\System32\\smss.exe",
     "cmdline": null,
     "session": 0
   },
@@ -37,25 +37,25 @@
   },
   {
     "image": "csrss.exe",
-    "exe_path": null,
+    "exe_path": "C:\\Windows\\System32\\csrss.exe",
     "cmdline": null,
     "session": 1
   },
   {
     "image": "wininit.exe",
-    "exe_path": null,
+    "exe_path": "C:\\Windows\\System32\\wininit.exe",
     "cmdline": null,
     "session": 0
   },
   {
     "image": "winlogon.exe",
-    "exe_path": null,
+    "exe_path": "C:\\Windows\\System32\\winlogon.exe",
     "cmdline": null,
     "session": 1
   },
   {
     "image": "services.exe",
-    "exe_path": null,
+    "exe_path": "C:\\Windows\\System32\\services.exe",
     "cmdline": null,
     "session": 0
   },
@@ -67,19 +67,19 @@
   },
   {
     "image": "dwm.exe",
-    "exe_path": null,
+    "exe_path": "C:\\Windows\\System32\\dwm.exe",
     "cmdline": null,
     "session": 1
   },
   {
     "image": "audiodg.exe",
-    "exe_path": null,
+    "exe_path": "C:\\Windows\\System32\\audiodg.exe",
     "cmdline": null,
     "session": 0
   },
   {
     "image": "fontdrvhost.exe",
-    "exe_path": null,
+    "exe_path": "C:\\Windows\\System32\\fontdrvhost.exe",
     "cmdline": null,
     "session": 1
   },
@@ -91,7 +91,7 @@
   },
   {
     "image": "WmiPrvSE.exe",
-    "exe_path": null,
+    "exe_path": "C:\\Windows\\System32\\wbem\\WmiPrvSE.exe",
     "cmdline": null,
     "session": 0
   },
