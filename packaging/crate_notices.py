@@ -12,9 +12,11 @@ FOLDER = Path(__file__).resolve().parent / "licenses"
 # Source of the original notice (same MIT author as rust-dispatch):
 # https://github.com/madsmtm/objc2/blob/4fc083f1c6d6784577e38b0ee8dbd344481e2fd2/LICENSE.txt
 # https://github.com/madsmtm/objc2/blob/d7d2fa23ceaa5e6096c923b081040e5d81b3b9df/LICENSE.md
+# https://github.com/madsmtm/objc2/blob/b4167b582b2f75f9a1be75495c41b765344fd03c/LICENSE.md
 # https://github.com/SSheldon/rust-dispatch/blob/82d6c7a5b75dc0c71c3f46f87bb6c16a476f7748/Cargo.toml
 REVIEWED_MIT = {
     ("block2", "0.5.1"),
+    ("block2", "0.6.2"),
     ("dispatch", "0.2.0"),
     ("objc-sys", "0.3.5"),
     ("objc2", "0.5.3"),
