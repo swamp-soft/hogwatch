@@ -45,12 +45,7 @@ pub mod details {
             .ok()
             .and_then(|file| file.take(64 * 1024).read_to_end(&mut bytes).ok())
             .filter(|&len| len > 0)
-            .map(|_| {
-                let args = String::from_utf8_lossy(&bytes)
-                    .trim_end_matches('\0')
-                    .replace('\0', " ");
-                Arc::from(crate::fmt::sanitize_meta(&args, 65536))
-            });
+            .map(|_| Arc::from(command_line(&bytes)));
         if !p.still_current() {
             return Details {
                 exe_path: None,
@@ -58,6 +53,83 @@ pub mod details {
             };
         }
         Details { exe_path, cmdline }
+    }
+
+    /// The kernel ends every argument with a NUL. A program that rewrote its title, such as a
+    /// Chromium helper, leaves one string whose arguments are already joined with spaces.
+    fn command_line(bytes: &[u8]) -> String {
+        let text = String::from_utf8_lossy(bytes);
+        let text = text.trim_end_matches('\0');
+        let line = if text.contains('\0') {
+            hogwatch_core::join_cmdline(text.split('\0'))
+        } else {
+            text.to_owned()
+        };
+        crate::fmt::sanitize_meta(&line, 65536)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use hogwatch_core::{AgentKind, Class, ProcFacts, Role, classify};
+
+        fn read(image: &str, exe_path: &str, cmdline: &[u8]) -> Class {
+            classify(&ProcFacts {
+                pid: 2,
+                parent_pid: 1,
+                image,
+                exe_path: Some(exe_path),
+                cmdline: Some(&command_line(cmdline)),
+                session_id: 1,
+                system_root: None,
+                windows: false,
+            })
+        }
+
+        #[test]
+        fn an_argument_with_spaces_stays_one_argument() {
+            let claude = "/home/user/.local/bin/claude";
+            let class = read("claude", claude, b"claude\0-p\0Explain --type=renderer\0");
+            assert_eq!(class.role, Role::Agent(AgentKind::ClaudeCode));
+            assert_eq!(class.agent_detail.as_deref(), Some("headless"));
+        }
+
+        #[test]
+        fn electron_helpers_are_recognized_in_every_form_they_report() {
+            let slack = "/usr/lib/slack/slack";
+            for cmdline in [
+                b"/usr/lib/slack/slack\0--type=renderer\0--lang=en\0".as_slice(),
+                b"/proc/self/exe\0--type=renderer\0--lang=en\0",
+                // Forked from the zygote, with a rewritten title and its padding.
+                b"/usr/lib/slack/slack --type=renderer --lang=en\0\0\0\0",
+            ] {
+                let class = read("slack", slack, cmdline);
+                assert_eq!(class.role, Role::Plain);
+                assert_eq!(class.label, "slack \u{b7} renderer");
+            }
+        }
+
+        #[test]
+        fn a_long_program_name_in_a_folder_with_spaces_is_not_an_argument() {
+            // The kernel cuts the image name to 15 bytes.
+            let exe = "/opt/My Tools/solver-with-a-long-name";
+            let alone = read("solver-with-a-l", exe, exe.as_bytes());
+            let class = read(
+                "solver-with-a-l",
+                exe,
+                format!("{exe}\0--quiet\0").as_bytes(),
+            );
+            assert_eq!((class.role, class.label), (alone.role, alone.label));
+        }
+
+        #[test]
+        fn control_characters_never_reach_the_screen() {
+            assert_eq!(
+                command_line(b"tool\0one\ntwo\0\x1b[31mred\0"),
+                r#"tool "onetwo" [31mred"#
+            );
+            assert_eq!(command_line(b"\0\0\0"), "");
+        }
     }
 }
 

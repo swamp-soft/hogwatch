@@ -1390,7 +1390,7 @@ fn wrapped_names(stem: &str, args: &[String], f: &ProcFacts<'_>) -> Option<Wrapp
     }
     let (program, rest) = argv.split_first()?;
     let command = command_stem(program)?;
-    let cmdline = argv.join(" ");
+    let cmdline = join_cmdline(argv.iter().map(String::as_str));
     let tool = classify_tool(command, rest, Some(&cmdline));
     let label = truncate_label(
         &plain_label(command, tool, rest, Some(&cmdline)),
@@ -2635,7 +2635,7 @@ fn looks_like_argv0(tok: &str, image_stem: &str) -> bool {
     }
 
     let tok_base = strip_exe_suffix(basename(tok));
-    if tok_base.eq_ignore_ascii_case(image_stem) {
+    if image_names_file(image_stem, tok_base) {
         return true;
     }
     if ends_with_icase(tok, ".exe") {
@@ -2648,7 +2648,40 @@ fn looks_like_argv0(tok: &str, image_stem: &str) -> bool {
     false
 }
 
-/// Split a Windows command line into arguments following `CommandLineToArgvW` backslash/quote rules.
+/// Join arguments into the one-line form the rules read, for a platform that reports them separately.
+/// An argument that is empty or contains whitespace or a quote is quoted, so that text inside it
+/// cannot be read as a separate argument.
+pub fn join_cmdline<'a>(args: impl IntoIterator<Item = &'a str>) -> String {
+    let mut out = String::new();
+    for (i, arg) in args.into_iter().enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        if !arg.is_empty() && !arg.contains(|c: char| c.is_ascii_whitespace() || c == '"') {
+            out.push_str(arg);
+            continue;
+        }
+        out.push('"');
+        // Backslashes are literal unless a quote follows them.
+        let mut slashes = 0;
+        for c in arg.chars() {
+            match c {
+                '\\' => slashes += 1,
+                '"' => {
+                    out.extend(std::iter::repeat_n('\\', slashes + 1));
+                    slashes = 0;
+                }
+                _ => slashes = 0,
+            }
+            out.push(c);
+        }
+        out.extend(std::iter::repeat_n('\\', slashes));
+        out.push('"');
+    }
+    out
+}
+
+/// Split a command line into arguments following `CommandLineToArgvW` backslash/quote rules.
 /// Tolerates truncated command lines with unclosed quotes without panicking.
 fn split_cmdline(input: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -3865,11 +3898,44 @@ mod tests {
     }
 
     #[test]
+    fn joined_arguments_split_back_into_the_same_arguments() {
+        for args in [
+            &["tool"][..],
+            &["tool", "", "a b", "tab\there", "--flag=x y"],
+            &["tool", r#"say "hi""#, r#"""#, r#"\"#, r#"\""#, r#"a\\"b"#],
+            &[
+                "tool",
+                r"C:\Program Files\",
+                r"C:\Tools\",
+                r"\\server\share",
+            ],
+            &["tool", "caf\u{e9} \u{1f437}", "no\u{a0}break"],
+        ] {
+            let line = join_cmdline(args.iter().copied());
+            assert_eq!(split_cmdline(&line), args, "{line}");
+        }
+        // Ordinary arguments read the way they were typed.
+        assert_eq!(
+            join_cmdline(["cargo", "build", "--jobs=4", "/tmp/x"]),
+            "cargo build --jobs=4 /tmp/x"
+        );
+    }
+
+    #[test]
+    fn a_wrapped_command_keeps_its_quoted_arguments() {
+        let run = |image, cmdline| classify(&proc_facts(image, None, Some(cmdline)));
+        let direct = run("slack", r#"slack "about --type=renderer""#);
+        let wrapped = run("nice", r#"nice slack "about --type=renderer""#);
+        assert_eq!(direct.label, "slack");
+        assert_eq!(wrapped.label, "nice \u{b7} slack");
+    }
+
+    #[test]
     fn split_strings_shell_commands_and_joined_linux_values_read_end_to_end() {
         let python = classify(&proc_facts("python3", None, Some("python3 -u train.py")));
         for cmdline in [
             r#"env -S "python3 -u" train.py"#,
-            // Linux joins argv with spaces, so the same run reads as separate words.
+            // The same run with the quotes lost reads as separate words.
             "env -S python3 -u train.py",
         ] {
             let c = classify(&proc_facts("env", Some("/usr/bin/env"), Some(cmdline)));
@@ -3883,7 +3949,7 @@ mod tests {
         ));
         assert_eq!(flock.app_name, "cargo");
         assert_eq!(flock.label, "flock · cargo build");
-        // A value split by the Linux join is never mistaken for the command.
+        // A value split because its quotes were lost is never mistaken for the command.
         let xvfb = classify(&proc_facts(
             "xvfb-run",
             Some("/usr/bin/xvfb-run"),
