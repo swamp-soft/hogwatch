@@ -1287,7 +1287,8 @@ impl HogApp {
             return;
         }
 
-        if self.sensors.open || self.memory_open {
+        // The table is hidden on these pages, and its rows may be from an older frame.
+        if self.sensors.open || self.io.open || self.memory_open {
             return;
         }
         if !wants_kb
@@ -1395,6 +1396,8 @@ impl HogApp {
             "Configure"
         } else if self.sensors.open {
             "Sensors"
+        } else if self.io.open {
+            "I/O"
         } else if self.memory_open {
             "Memory"
         } else {
@@ -4596,6 +4599,44 @@ mod interaction_tests {
             !rig.app.io.open && !rig.app.memory_open,
             "Esc returns to the dashboard"
         );
+    }
+
+    #[test]
+    fn a_page_over_the_table_keeps_keys_from_the_hidden_rows() {
+        for open in [Key::F8, Key::F9, Key::S] {
+            let mut rig = Rig::new();
+            let sel = rig.proc_sel(2);
+            rig.app.selected = Some(sel);
+            rig.key(open, Modifiers::NONE);
+            assert!(rig.app.overlay_open(), "{open:?}");
+            // Processes end while the page is open, so the hidden rows no longer match the frame.
+            let mut newer = frame();
+            newer.seq = 2;
+            newer.groups.truncate(1);
+            newer.procs.truncate(2);
+            *rig.app.slot.lock().unwrap() = Some(Arc::new(newer));
+            rig.step(vec![]);
+
+            let expanded = rig.app.expanded.clone();
+            for (key, modifiers) in [
+                (Key::A, Modifiers::COMMAND),
+                (Key::ArrowDown, Modifiers::NONE),
+                (Key::ArrowDown, Modifiers::SHIFT),
+                (Key::ArrowUp, Modifiers::NONE),
+                (Key::ArrowLeft, Modifiers::NONE),
+                (Key::ArrowRight, Modifiers::NONE),
+                (Key::Enter, Modifiers::NONE),
+                (Key::Delete, Modifiers::NONE),
+                (Key::Delete, Modifiers::SHIFT),
+            ] {
+                rig.key(key, modifiers);
+                assert!(rig.app.overlay_open(), "{open:?}: {key:?} left the page");
+                assert!(rig.app.kill.is_none(), "{open:?}: {key:?} planned an End");
+                assert!(rig.app.multi.is_empty(), "{open:?}: {key:?} marked rows");
+                assert_eq!(rig.app.selected, Some(sel), "{open:?}: {key:?}");
+                assert!(rig.app.expanded == expanded, "{open:?}: {key:?}");
+            }
+        }
     }
 
     #[test]

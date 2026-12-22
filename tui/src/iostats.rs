@@ -16,6 +16,13 @@ pub(super) struct Page {
     error: Option<String>,
 }
 
+impl Page {
+    /// Drawing the page clamps the result to its last row.
+    pub(super) fn scroll_by(&mut self, rows: isize) {
+        self.scroll = self.scroll.saturating_add_signed(rows);
+    }
+}
+
 const DASH: &str = "–";
 
 fn or_dash<T>(v: Option<T>, f: impl FnOnce(T) -> String) -> String {
@@ -212,8 +219,9 @@ impl TuiApp {
         self.io_page.scroll = 0;
     }
 
-    /// Keys for the open I/O page. Returns false for keys the dashboard should handle (F-keys,
-    /// pause, theme, quit).
+    /// Keys for the open I/O page. Returns false only for keys that open another page or change
+    /// the whole program (pause, interval, theme, quit). The page hides the process table, so no
+    /// other key may reach it.
     pub(super) fn io_key(&mut self, key: Key, mods: Modifiers) -> bool {
         let page = &mut self.io_page;
         if page.input.is_some() {
@@ -280,7 +288,9 @@ impl TuiApp {
                 self.sensors.open = true;
                 self.sensor_scroll = 0;
             }
-            _ => return false,
+            Key::Char('t') if mods.ctrl => return false,
+            Key::F(2..=9) | Key::Char(',' | ' ' | 'p' | 'P' | 'i' | 'q' | 'Q') => return false,
+            _ => {}
         }
         true
     }
@@ -714,9 +724,14 @@ impl TuiApp {
                 out.text(&line, normal);
             }
         }
-        let total = out.count;
-        let visible = usize::from(area.h);
-        self.io_page.scroll = self.io_page.scroll.min(total.saturating_sub(visible));
+        let last = out.count.saturating_sub(usize::from(area.h));
+        if self.io_page.scroll > last {
+            // The length is known only now. Draw again from the last full screen of rows.
+            self.io_page.scroll = last;
+            c.fill_rect(r, ' ', normal);
+            self.draw_io(c, r);
+            return;
+        }
 
         let bar = Style::new(t.text, t.panel);
         if let Some(input) = &self.io_page.input {
@@ -789,6 +804,47 @@ mod tests {
         press(&mut app, Key::F(8));
         press(&mut app, Key::Esc);
         assert!(!app.io.open);
+    }
+
+    #[test]
+    fn only_page_and_program_keys_pass_through_to_the_dashboard() {
+        let mut app = app();
+        let plain = Modifiers::default();
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..plain
+        };
+        let mut keys: Vec<Key> = (' '..='~').map(Key::Char).collect();
+        keys.extend((1..=12).map(Key::F));
+        keys.extend([Key::Enter, Key::Backspace, Key::Insert, Key::Delete]);
+        keys.extend([Key::Tab, Key::BackTab, Key::Left, Key::Right]);
+        for key in keys {
+            let passes = matches!(
+                key,
+                Key::F(2..=9) | Key::Char(',' | ' ' | 'p' | 'P' | 'i' | 'q' | 'Q')
+            );
+            app.io_page.input = None;
+            assert_eq!(!app.io_key(key, plain), passes, "{key:?}");
+        }
+        app.io_page.input = None;
+        assert!(
+            !app.io_key(Key::Char('t'), ctrl),
+            "Ctrl+T changes the theme"
+        );
+        assert!(app.io_key(Key::Char('f'), ctrl), "Ctrl+F needs the filter");
+    }
+
+    #[test]
+    fn end_shows_the_last_rows_at_once() {
+        let mut app = app();
+        app.open_io();
+        let mut c = Canvas::new(80, 12);
+        app.render(&mut c);
+        assert!(c.to_plain_text().contains("NETWORK"));
+        app.handle_event(Event::Key(Key::End, Modifiers::default()));
+        app.render(&mut c);
+        let text = c.to_plain_text();
+        assert!(text.contains("TCP") && !text.contains("NETWORK"), "{text}");
     }
 
     #[test]

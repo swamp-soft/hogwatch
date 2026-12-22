@@ -704,6 +704,14 @@ impl TuiApp {
             self.room_mouse(x, y, kind);
             return;
         }
+        if self.io.open {
+            match kind {
+                MouseKind::WheelUp => self.io_page.scroll_by(-3),
+                MouseKind::WheelDown => self.io_page.scroll_by(3),
+                _ => {}
+            }
+            return;
+        }
         if self.sensors.open {
             match kind {
                 MouseKind::WheelUp => self.sensor_scroll = self.sensor_scroll.saturating_sub(3),
@@ -765,6 +773,13 @@ impl TuiApp {
         // so it never behaves like a left-click the user did not make.
         if kind == MouseKind::RightClick && !matches!(action, HitAction::Row(_)) {
             return;
+        }
+        // These open a page over the filter, which would otherwise keep taking the keys.
+        if matches!(
+            action,
+            HitAction::Io | HitAction::Sensor(_) | HitAction::SensorSetup
+        ) {
+            self.filter_focus = false;
         }
         match action {
             HitAction::Tab(t) => {
@@ -3924,5 +3939,86 @@ mod click_tests {
             app.selected.is_some(),
             "Esc cleared the marks, not the selection"
         );
+    }
+
+    /// Two groups of two processes on the default dashboard.
+    fn dashboard() -> TuiApp {
+        let (tx, _) = mpsc::channel();
+        let mut app = TuiApp::new(
+            Arc::new(Mutex::new(None)),
+            tx,
+            &Settings::default(),
+            ThemeRegistry::load(),
+        );
+        app.layout = Layout::default();
+        app.hide_room();
+        app.sensors.open = false;
+        let groups = [1, 2].map(|key| Group {
+            members: vec![key as usize * 2 - 2, key as usize * 2 - 1],
+            ..group(key)
+        });
+        app.load_qa_frame(Arc::new(Frame {
+            logical_cpus: 4,
+            groups: groups.into(),
+            procs: (0..4)
+                .map(|i| proc_(900_001 + i * 2, i as usize / 2))
+                .collect(),
+            ..Frame::default()
+        }));
+        app
+    }
+
+    fn draw(app: &mut TuiApp, w: u16, h: u16) -> String {
+        let mut c = Canvas::new(w, h);
+        app.render(&mut c);
+        c.to_plain_text()
+    }
+
+    #[test]
+    fn the_io_page_keeps_keys_and_the_wheel_from_the_process_table() {
+        let mut app = dashboard();
+        app.selected = Some(Sel::Proc(900_001, 7));
+        draw(&mut app, 140, 40);
+
+        // A click on the I/O line leaves the filter, or it would keep taking the page's keys.
+        app.filter_focus = true;
+        let io = app
+            .hits
+            .iter()
+            .find(|h| matches!(h.action, HitAction::Io))
+            .map(|h| h.rect)
+            .expect("the I/O line is on screen");
+        click(&mut app, io.x, io.y, MouseKind::LeftClick);
+        assert!(app.io.open && !app.filter_focus);
+
+        // Too few rows on screen, so a wheel that reached the table would scroll it.
+        app.table_visible = 1;
+        app.handle_event(Event::Mouse {
+            x: 5,
+            y: 5,
+            kind: MouseKind::WheelDown,
+        });
+        assert_eq!(app.scroll, 0);
+        let detail = app.detail_open;
+        for key in [
+            Key::Delete,
+            Key::Char('x'),
+            Key::Char('X'),
+            Key::Char('K'),
+            Key::Char('F'),
+            Key::Insert,
+            Key::Char('?'),
+            Key::F(1),
+            Key::Char('/'),
+            Key::Down,
+            Key::Char('d'),
+        ] {
+            app.handle_event(Event::Key(key, Modifiers::default()));
+            assert!(app.io.open, "{key:?} left the page");
+            assert!(app.kill.is_none(), "{key:?} planned an End");
+            assert!(!app.help_open && !app.filter_focus, "{key:?}");
+            assert!(app.marks.is_empty() && app.detail_open == detail, "{key:?}");
+            assert_eq!(app.selected, Some(Sel::Proc(900_001, 7)), "{key:?}");
+        }
     }
 }
