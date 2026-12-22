@@ -423,7 +423,7 @@ impl TuiApp {
                     view.remember_selection = true;
                 }
                 Some(Hit::Press(key)) if kind == MouseKind::LeftClick => {
-                    self.agent_key(key, Modifiers::default())
+                    self.on_key(key, Modifiers::default())
                 }
                 _ => {}
             },

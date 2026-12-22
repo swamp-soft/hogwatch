@@ -771,9 +771,8 @@ mod tests {
             tx,
             &Settings::default(),
             ThemeRegistry::load(),
+            Layout::default(),
         );
-        // Start from the default layout, not the profile of whoever runs the tests.
-        app.layout = Layout::default();
         app.hide_room();
         app
     }

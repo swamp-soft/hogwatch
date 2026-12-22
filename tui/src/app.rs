@@ -193,10 +193,10 @@ impl TuiApp {
         cmd: Sender<Command>,
         settings: &Settings,
         themes: ThemeRegistry,
+        layout: Layout,
     ) -> Self {
         let (kill_tx, kill_rx) = mpsc::channel();
         let theme = themes.resolve(&settings.theme).clone();
-        let layout = Layout::load();
         let mut sensors = hogwatch_engine::sensors::Monitor::default();
         sensors.open = layout.start == Start::Sensors;
         Self {
@@ -403,8 +403,20 @@ impl TuiApp {
         }
     }
 
+    /// Draw a frame and hand it to `write`, which puts it on the screen.
+    pub fn present<E>(
+        &mut self,
+        canvas: &mut Canvas,
+        write: impl FnOnce(&str) -> Result<(), E>,
+    ) -> Result<(), E> {
+        self.render(canvas);
+        write(canvas.flush_ansi())?;
+        self.shown(Instant::now());
+        Ok(())
+    }
+
     /// The last rendered frame reached the terminal at `now`.
-    pub fn shown(&mut self, now: Instant) {
+    fn shown(&mut self, now: Instant) {
         self.asked_since = if self.asked {
             self.asked_since.or(Some(now))
         } else {
@@ -3699,8 +3711,8 @@ mod click_tests {
             tx,
             &Settings::default(),
             ThemeRegistry::load(),
+            Layout::default(),
         );
-        app.layout = Layout::default();
         app.layout.set(Tile::Latency, true);
         app.hide_room();
         app.sensors.open = false;
@@ -3732,8 +3744,8 @@ mod click_tests {
             tx,
             &Settings::default(),
             ThemeRegistry::load(),
+            Layout::default(),
         );
-        app.layout = Layout::default();
         for tile in Tile::all() {
             app.layout.set(tile, true);
         }
@@ -3812,9 +3824,8 @@ mod click_tests {
             tx,
             &Settings::default(),
             ThemeRegistry::load(),
+            Layout::default(),
         );
-        // Start from the default layout, not the profile of whoever runs the tests.
-        app.layout = Layout::default();
         app.hide_room();
         app.sensors.open = false;
         app.load_qa_frame(Arc::new(Frame {
@@ -3918,8 +3929,8 @@ mod click_tests {
             tx,
             &Settings::default(),
             ThemeRegistry::load(),
+            Layout::default(),
         );
-        app.layout = Layout::default();
         app.hide_room();
         app.sensors.open = false;
         let mut g1 = group(1);
@@ -4003,8 +4014,8 @@ mod click_tests {
             tx,
             &Settings::default(),
             ThemeRegistry::load(),
+            Layout::default(),
         );
-        app.layout = Layout::default();
         app.hide_room();
         app.sensors.open = false;
         let groups = [1, 2].map(|key| Group {
@@ -4129,6 +4140,24 @@ mod click_tests {
         app.shown(ms(13_000));
         y(&mut app, ms(13_200));
         assert!(app.kill.is_none());
+    }
+
+    #[test]
+    fn the_wait_starts_when_a_frame_with_the_dialog_reaches_the_terminal() {
+        let mut app = dashboard();
+        let mut canvas = Canvas::new(140, 40);
+        app.present(&mut canvas, |_| Ok::<_, ()>(())).unwrap();
+        assert!(app.asked_since.is_none(), "nothing was asked");
+        app.kill = Some(kill_plan_proc(app.frame.as_ref().unwrap(), 0, false));
+        app.present(&mut canvas, |_| Err(())).unwrap_err();
+        assert!(app.asked_since.is_none(), "the frame never arrived");
+        let mut sent = String::new();
+        app.present(&mut canvas, |text| {
+            sent.push_str(text);
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+        assert!(!sent.is_empty() && app.asked_since.is_some());
     }
 
     #[test]

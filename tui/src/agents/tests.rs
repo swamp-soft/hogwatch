@@ -1,7 +1,9 @@
 use super::*;
 use crate::term::{Event, Modifiers};
 use hogwatch_core::{AgentKind, OwnerKind};
-use hogwatch_engine::{model::Group, queue::Queue, settings::Settings, theme::ThemeRegistry};
+use hogwatch_engine::{
+    dashboard::Layout, model::Group, queue::Queue, settings::Settings, theme::ThemeRegistry,
+};
 use std::sync::{Arc, Mutex};
 
 fn group(key: u64, cpu: f32) -> Group {
@@ -36,6 +38,7 @@ fn agent_screen() -> TuiApp {
         tx,
         &Settings::default(),
         ThemeRegistry::load(),
+        Layout::default(),
     );
     let mut f = Frame {
         logical_cpus: 8,
@@ -143,12 +146,25 @@ fn agent_view_isolates_keys_and_keeps_confirmations_legible() {
     let prompt = shot(&mut app, 40, 12);
     let compact: String = prompt.chars().filter(|c| !c.is_whitespace()).collect();
     assert!(compact.contains(&format!("{}?[YDelete]", "a".repeat(48))));
-    // A Y typed before anyone could read the question deletes nothing. One that comes after the
-    // wait would delete a task from the real queue, so the test stops short of it.
+    // A Y or a click that comes before anyone could read the question deletes nothing. One that
+    // comes after the wait would delete a task from the real queue, so the test stops short of it.
     let now = Instant::now();
     app.shown(now);
+    assert!(app.answerable(now + Duration::from_millis(200)));
     let soon = now + Duration::from_millis(5);
     app.key_at(Key::Char('y'), Modifiers::default(), soon);
+    let view = app.agents.as_ref().unwrap();
+    assert!(view.confirming() && view.pending.is_none());
+    let hit = view
+        .hits
+        .iter()
+        .find(|h| matches!(h.1, Hit::Press(Key::Char('y'))));
+    let button = hit.unwrap().0;
+    app.handle_event(Event::Mouse {
+        x: button.x,
+        y: button.y,
+        kind: MouseKind::LeftClick,
+    });
     let view = app.agents.as_ref().unwrap();
     assert!(view.confirming() && view.pending.is_none());
     assert!(shot(&mut app, 35, 11).contains("Resize"));
