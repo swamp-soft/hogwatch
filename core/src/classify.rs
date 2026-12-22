@@ -2596,7 +2596,9 @@ fn parse_args(f: &ProcFacts<'_>) -> Vec<String> {
     }
 
     let stem = image_stem(f.image);
-    if looks_like_argv0(&tokens[0], stem) {
+    // A program can rename itself, so its first argument may only match its path.
+    let is_program = |exe| paths_eq_icase(strip_nt_prefix(&tokens[0]), strip_nt_prefix(exe));
+    if looks_like_argv0(&tokens[0], stem) || f.exe_path.is_some_and(is_program) {
         tokens.remove(0);
     }
     tokens
@@ -3928,6 +3930,10 @@ mod tests {
         let wrapped = run("nice", r#"nice slack "about --type=renderer""#);
         assert_eq!(direct.label, "slack");
         assert_eq!(wrapped.label, "nice \u{b7} slack");
+        // A label that is read from the whole line again.
+        let direct = run("cmd", r#"cmd /c "my tool.exe" quick"#);
+        let wrapped = run("nice", r#"nice cmd /c "my tool.exe" quick"#);
+        assert_eq!(wrapped.label, format!("nice \u{b7} {}", direct.label));
     }
 
     #[test]

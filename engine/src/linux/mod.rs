@@ -125,6 +125,21 @@ pub mod details {
         }
 
         #[test]
+        fn a_program_that_renamed_itself_is_not_its_own_argument() {
+            let class = read(
+                "main-loop",
+                "/opt/My Tools/worker",
+                b"/opt/My Tools/worker\0sync\0",
+            );
+            let plain = read(
+                "main-loop",
+                "/opt/tools/worker",
+                b"/opt/tools/worker\0sync\0",
+            );
+            assert_eq!((class.role, class.label), (plain.role, plain.label));
+        }
+
+        #[test]
         fn electron_helpers_are_recognized_in_every_form_they_report() {
             let slack = "/usr/lib/slack/slack";
             for cmdline in [
