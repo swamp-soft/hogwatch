@@ -40,7 +40,17 @@ internal static class Program
             }
 #endif
             if (args is ["--self-test"])
-                return Check();
+            {
+                try
+                {
+                    return Check();
+                }
+                catch (OperationCanceledException)
+                {
+                    Console.Error.WriteLine("The local pipe did not answer in time.");
+                    return 1;
+                }
+            }
             if (args is ["--help"] or ["-h"])
             {
                 Console.WriteLine("hogwatch-sensors [--once | --self-test]");
@@ -287,30 +297,39 @@ internal static class Program
     private static void Serve(string name, SecurityIdentifier user, Func<byte[]> snapshot,
         CancellationToken stop, int remaining = int.MaxValue)
     {
+        using var idle = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        idle.CancelAfter(IdleTimeout);
         while (!stop.IsCancellationRequested && remaining-- > 0)
         {
             using var pipe = OpenPipe(name, user);
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop);
-            timeout.CancelAfter(IdleTimeout);
-            ServeOne(pipe, snapshot, timeout);
+            // Only a client that took a reading keeps the session open.
+            if (ServeOne(pipe, snapshot, idle.Token, stop))
+                idle.CancelAfter(IdleTimeout);
         }
     }
 
-    private static void ServeOne(NamedPipeServerStream pipe, Func<byte[]> snapshot,
-        CancellationTokenSource timeout)
+    private static bool ServeOne(NamedPipeServerStream pipe, Func<byte[]> snapshot,
+        CancellationToken idle, CancellationToken stop)
     {
         try
         {
-            pipe.WaitForConnectionAsync(timeout.Token).GetAwaiter().GetResult();
+            pipe.WaitForConnectionAsync(idle).GetAwaiter().GetResult();
             byte[] bytes = snapshot();
-            timeout.CancelAfter(TimeSpan.FromSeconds(2));
-            pipe.WriteAsync(bytes, timeout.Token).AsTask().GetAwaiter().GetResult();
+            using var sending = CancellationTokenSource.CreateLinkedTokenSource(stop);
+            sending.CancelAfter(TimeSpan.FromSeconds(2));
+            pipe.WriteAsync(bytes, sending.Token).AsTask().GetAwaiter().GetResult();
+            return true;
         }
-        catch (IOException)
+        catch (IOException error) when (ClientLeft(error))
         {
-            // A client may leave before it is accepted, or while a reading is being prepared.
+            // Before it was accepted, or while the reading was being prepared.
+            return false;
         }
     }
+
+    // ERROR_BROKEN_PIPE, ERROR_NO_DATA and ERROR_PIPE_NOT_CONNECTED.
+    private static bool ClientLeft(IOException error) =>
+        error.HResult is unchecked((int)0x8007006D) or unchecked((int)0x800700E8) or unchecked((int)0x800700E9);
 
     private static int Check()
     {
@@ -338,7 +357,9 @@ internal static class Program
         using (var leaving = new NamedPipeClientStream(".", early, PipeDirection.In,
             PipeOptions.Asynchronous, TokenImpersonationLevel.Anonymous))
             leaving.Connect(3000);
-        ServeOne(abandoned, () => data, limit);
+        using var second = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        if (ServeOne(abandoned, () => data, second.Token, second.Token))
+            return 1;
         Console.WriteLine("Sensor filters and one-way local pipe passed. No hardware was opened.");
         return 0;
     }
