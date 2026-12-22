@@ -292,17 +292,23 @@ internal static class Program
             using var pipe = OpenPipe(name, user);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop);
             timeout.CancelAfter(IdleTimeout);
+            ServeOne(pipe, snapshot, timeout);
+        }
+    }
+
+    private static void ServeOne(NamedPipeServerStream pipe, Func<byte[]> snapshot,
+        CancellationTokenSource timeout)
+    {
+        try
+        {
             pipe.WaitForConnectionAsync(timeout.Token).GetAwaiter().GetResult();
-            try
-            {
-                byte[] bytes = snapshot();
-                timeout.CancelAfter(TimeSpan.FromSeconds(2));
-                pipe.WriteAsync(bytes, timeout.Token).AsTask().GetAwaiter().GetResult();
-            }
-            catch (IOException)
-            {
-                // A closing client may disconnect while a reading is being prepared.
-            }
+            byte[] bytes = snapshot();
+            timeout.CancelAfter(TimeSpan.FromSeconds(2));
+            pipe.WriteAsync(bytes, timeout.Token).AsTask().GetAwaiter().GetResult();
+        }
+        catch (IOException)
+        {
+            // A client may leave before it is accepted, or while a reading is being prepared.
         }
     }
 
@@ -325,6 +331,14 @@ internal static class Program
         var frame = JsonSerializer.Deserialize(bytes, Protocol.Default.Snapshot);
         if (frame is not { Version: 1, Board: "active", Channels: [{ Kind: "cpu" }, { Kind: "board" }, { Kind: "fan", Value: 0 }, { Kind: "cpu_power", Value: 62.5f }] })
             return 1;
+
+        // A client that leaves before it is accepted must not end the session for the next one.
+        string early = $"hogwatch.sensor-test.{Guid.NewGuid():N}";
+        using var abandoned = OpenPipe(early, identity.User!);
+        using (var leaving = new NamedPipeClientStream(".", early, PipeDirection.In,
+            PipeOptions.Asynchronous, TokenImpersonationLevel.Anonymous))
+            leaving.Connect(3000);
+        ServeOne(abandoned, () => data, limit);
         Console.WriteLine("Sensor filters and one-way local pipe passed. No hardware was opened.");
         return 0;
     }
