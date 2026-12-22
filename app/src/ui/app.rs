@@ -95,6 +95,8 @@ enum DetailAction {
 
 const GROUP_H: f32 = 46.0;
 const PROC_H: f32 = 28.0;
+/// How long the End confirmation must have been on screen before Y or its button answers it.
+const CONFIRM_DELAY: f64 = 0.2;
 const INTERVALS: [(f32, &str); 4] = [(0.5, "0.5s"), (1.0, "1s"), (2.0, "2s"), (5.0, "5s")];
 
 #[derive(Debug)]
@@ -134,6 +136,8 @@ pub struct HogApp {
     kill_multi: Option<Vec<Sel>>,
     scroll_to: Option<Sel>,
     kill: Option<KillPlan>,
+    /// The frame that last drew the End confirmation, and when it had first reached the screen.
+    kill_shown: Option<(u64, Option<f64>)>,
     toast: Option<(String, Instant, bool)>,
     on_top: bool,
     alerts_open: bool,
@@ -209,6 +213,7 @@ impl HogApp {
             kill_multi: None,
             scroll_to: None,
             kill: None,
+            kill_shown: None,
             toast: None,
             on_top: settings.on_top,
             alerts_open: false,
@@ -2874,7 +2879,19 @@ impl HogApp {
     // Kill confirmation modal (async execution, orphan-children warning, full target list)
     // --------------------------------------------------------------------------------------------
     fn kill_modal(&mut self, ctx: &egui::Context, f: &Frame) {
+        // None unless the last frame drew the dialog, so a new one starts its own wait.
+        let frame = ctx.cumulative_frame_nr();
+        let shown = self
+            .kill_shown
+            .take()
+            .filter(|&(last, _)| last + 1 >= frame);
         let Some(plan) = &self.kill else { return };
+        let now = ctx.input(|i| i.time);
+        let since = shown.and_then(|(last, since)| since.or((last < frame).then_some(now)));
+        let answerable = since.is_some_and(|since| now - since >= CONFIRM_DELAY);
+        if since.is_none() {
+            ctx.request_repaint();
+        }
         let mut close = false;
         let mut confirm = false;
         let mut switch_to_tree: Option<(u32, i64)> = None;
@@ -3005,7 +3022,7 @@ impl HogApp {
                         let b = egui::Button::new(RichText::new("End now").color(Color32::WHITE)).fill(theme::crit());
                         let end = ui.add_enabled(n > 0, b).on_hover_text("Y");
                         if end.clicked() || (key_yes && n > 0 && !close) {
-                            confirm = true;
+                            confirm = answerable;
                         }
                     });
                 });
@@ -3071,6 +3088,8 @@ impl HogApp {
                 move || ctx2.request_repaint(),
             );
             self.set_toast("Ending processes…", true);
+        } else {
+            self.kill_shown = Some((frame, since));
         }
     }
 
@@ -4574,9 +4593,82 @@ mod interaction_tests {
             modifiers: Modifiers::NONE,
         }]);
         // N and Y in the same frame: cancel wins.
+        rig.time += 1.0;
         rig.step(vec![key(Key::N, false), key(Key::Y, false)]);
         assert!(rig.app.kill.is_none());
         assert!(!ending(&rig), "cancel wins over Y");
+    }
+
+    #[test]
+    fn the_end_dialog_takes_an_answer_only_once_it_has_been_seen() {
+        // Process 0 cannot be opened, so an accepted plan ends nothing.
+        let plan = || KillPlan {
+            title: "End nothing?".into(),
+            targets: vec![hogwatch_engine::kill::KillTarget {
+                pid: 0,
+                create_time: 0,
+                label: "nothing".into(),
+                other_group: None,
+                group: "nothing".into(),
+            }],
+            skipped: 0,
+            orphan_children: 0,
+            single_anchor: None,
+            grouped: false,
+        };
+        // Pressed and released in one frame, or egui would call the next one a repeat.
+        let y = || {
+            let key = |pressed| Event::Key {
+                key: Key::Y,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            };
+            vec![key(true), key(false)]
+        };
+        let mut rig = Rig::new();
+        rig.time += 1.0;
+        rig.app.kill = Some(plan());
+        rig.step(y());
+        assert!(rig.app.kill.is_some(), "Y came before the dialog");
+        // A long time without a frame: nobody has seen the dialog's first one yet.
+        rig.time += 1.0;
+        rig.step(y());
+        assert!(rig.app.kill.is_some(), "Y came with the dialog");
+        rig.step(y());
+        assert!(rig.app.kill.is_some(), "the dialog is 0.05 s old");
+
+        // Another dialog in its place waits again, even without a frame between them.
+        rig.time += 1.0;
+        rig.step(vec![Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]);
+        assert!(rig.app.kill.is_none());
+        rig.app.kill = Some(plan());
+        rig.step(y());
+        assert!(
+            rig.app.kill.is_some(),
+            "the wait of the last dialog is over"
+        );
+        rig.app.kill_shown = Some((0, Some(0.0)));
+        rig.step(y());
+        assert!(rig.app.kill.is_some(), "that dialog was up many frames ago");
+        // egui may lay out one frame twice. The second time is not a later frame.
+        let frame = rig.app.kill_shown.expect("the dialog is up").0 + 1;
+        rig.app.kill_shown = Some((frame, None));
+        rig.step(vec![]);
+        assert_eq!(rig.app.kill_shown, Some((frame, None)));
+
+        assert!(!ending(&rig));
+        rig.step(vec![]);
+        rig.time += 0.2;
+        rig.step(y());
+        assert!(rig.app.kill.is_none() && ending(&rig));
     }
 
     #[test]
