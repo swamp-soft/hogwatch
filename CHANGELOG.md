@@ -15,6 +15,7 @@ All notable changes to `hogwatch` are documented in this file.
 - Keys no longer reach the process table hidden behind the I/O page. In the window, an arrow key there could crash Hogwatch after processes had ended. In the terminal UI, **Del** or **x** could open an End confirmation, and the wheel now scrolls the page.
 - In the terminal UI **Y** confirms only after the dialog has been on screen for 0.2 seconds, so pasted or held keys cannot end a process, start the helper or cancel a task.
 - The Windows sensor helper keeps running when a reader leaves as soon as it connects.
+- On Windows **Move now** and a saved window place give the window its planned size on a display with another scale.
 
 ## [0.3.0] - 2026-12-18
 

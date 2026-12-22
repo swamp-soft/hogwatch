@@ -22,10 +22,16 @@ pub fn initial(mut viewport: egui::ViewportBuilder, plan: Plan) -> egui::Viewpor
     viewport
 }
 
+/// Moves to try before the place a window has is taken as it is.
+#[cfg(windows)]
+const MOVES: u8 = 3;
+
 #[derive(Debug)]
 pub struct Pending {
     plan: Plan,
     restored_at: Option<hogwatch_engine::clock::Instant>,
+    #[cfg(windows)]
+    moves: u8,
 }
 
 impl Pending {
@@ -33,6 +39,8 @@ impl Pending {
         Self {
             plan,
             restored_at: None,
+            #[cfg(windows)]
+            moves: 0,
         }
     }
 
@@ -67,8 +75,14 @@ impl Pending {
             return Ok(false);
         }
         let p = self.plan;
+        // On a display with another scale, winit resizes the window after the move to keep its size
+        // in points. Look again in the next frame, when it has done so.
         #[cfg(windows)]
-        native::place(frame, p)?;
+        if self.moves < MOVES && !native::place(frame, p)? {
+            self.moves += 1;
+            ctx.request_repaint();
+            return Ok(false);
+        }
         #[cfg(not(windows))]
         {
             let _ = frame;
@@ -103,12 +117,13 @@ impl Pending {
 mod native {
     use hogwatch_engine::displays::{Area, Plan};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Foundation::{HWND, RECT};
     use windows::Win32::UI::WindowsAndMessaging::{
-        SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER, SetWindowPos,
+        GetWindowRect, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER, SetWindowPos,
     };
 
-    pub(super) fn place(frame: &eframe::Frame, plan: Plan) -> Result<(), &'static str> {
+    /// Moves the window unless it is already where the plan puts it. True if it was.
+    pub(super) fn place(frame: &eframe::Frame, plan: Plan) -> Result<bool, &'static str> {
         let Ok(handle) = frame.window_handle() else {
             return Err("Window handle unavailable.");
         };
@@ -118,7 +133,27 @@ mod native {
         let hwnd = HWND(raw.hwnd.get() as *mut _);
         // SAFETY: the borrowed handle comes from this still-live eframe window,
         // on its owning thread. It is never retained or sent to another thread.
-        unsafe { set_bounds(hwnd, plan.outer) }
+        unsafe { settle(hwnd, plan.outer) }
+    }
+
+    unsafe fn settle(hwnd: HWND, area: Area) -> Result<bool, &'static str> {
+        let mut now = RECT::default();
+        // SAFETY: caller supplies a live, owned window. The rectangle outlives the call.
+        let read = unsafe { GetWindowRect(hwnd, &mut now) };
+        let (width, height) = (area.width as i32, area.height as i32);
+        let there = (area.x, area.y, width, height);
+        if read.is_ok()
+            && (
+                now.left,
+                now.top,
+                now.right - now.left,
+                now.bottom - now.top,
+            ) == there
+        {
+            return Ok(true);
+        }
+        // SAFETY: same live, owned window.
+        unsafe { set_bounds(hwnd, area) }.map(|()| false)
     }
 
     unsafe fn set_bounds(hwnd: HWND, area: Area) -> Result<(), &'static str> {
@@ -145,14 +180,48 @@ mod native {
     mod tests {
         use super::*;
         use hogwatch_engine::displays::{Destination, Inventory, Position, Rule};
-        use windows::Win32::Foundation::RECT;
         use windows::Win32::UI::HiDpi::{
             DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
         };
         use windows::Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, GetWindowRect, IsWindowVisible, WS_OVERLAPPEDWINDOW,
+            CreateWindowExW, DestroyWindow, IsWindowVisible, WS_OVERLAPPEDWINDOW,
         };
         use windows::core::w;
+
+        #[test]
+        fn a_window_resized_after_its_move_is_moved_again() {
+            let area = |width| Area {
+                x: 40,
+                y: 30,
+                width,
+                height: 500,
+            };
+            // SAFETY: our own top-level STATIC, created and destroyed on this thread. It is never
+            // shown, so nothing else moves it.
+            unsafe {
+                let window = CreateWindowExW(
+                    Default::default(),
+                    w!("STATIC"),
+                    w!("Placement check"),
+                    WS_OVERLAPPEDWINDOW,
+                    0,
+                    0,
+                    300,
+                    200,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap();
+                assert_eq!(settle(window, area(700)), Ok(false));
+                // What winit does when the scale changed.
+                set_bounds(window, area(1050)).unwrap();
+                assert_eq!(settle(window, area(700)), Ok(false));
+                assert_eq!(settle(window, area(700)), Ok(true));
+                DestroyWindow(window).unwrap();
+            }
+        }
 
         /// Requires a Windows desktop. Never shows a window or moves any existing one.
         #[test]
