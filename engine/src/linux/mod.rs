@@ -67,11 +67,18 @@ pub mod details {
     /// Chromium helper, leaves one string whose arguments are already joined with spaces.
     fn command_line(bytes: &[u8]) -> String {
         let text = String::from_utf8_lossy(bytes);
-        let text = text.trim_end_matches('\0');
+        // Clean the text before it is quoted. A character taken out later could leave a backslash
+        // in front of a quote and move the end of an argument.
+        let text: String = text
+            .trim_end_matches('\0')
+            .chars()
+            .map(|c| if c.is_ascii_whitespace() { ' ' } else { c })
+            .filter(|&c| c == '\0' || crate::fmt::is_visible(c))
+            .collect();
         let line = if text.contains('\0') {
             hogwatch_core::join_cmdline(text.split('\0'))
         } else {
-            text.to_owned()
+            text
         };
         crate::fmt::sanitize_meta(&line, 65536)
     }
@@ -100,6 +107,21 @@ pub mod details {
             let class = read("claude", claude, b"claude\0-p\0Explain --type=renderer\0");
             assert_eq!(class.role, Role::Agent(AgentKind::ClaudeCode));
             assert_eq!(class.agent_detail.as_deref(), Some("headless"));
+        }
+
+        #[test]
+        fn characters_that_are_left_out_never_move_the_end_of_an_argument() {
+            // A backslash at the end of a line, as in a shell command, and an invisible character.
+            for cut in ["\n", "\r", "\u{1b}", "\u{200b}"] {
+                let claude = "/home/user/.local/bin/claude";
+                let prompt = format!("claude\0-p\0one two\\{cut}\" --type=renderer\0");
+                let class = read("claude", claude, prompt.as_bytes());
+                assert_eq!(class.role, Role::Agent(AgentKind::ClaudeCode), "{cut:?}");
+
+                let model = format!("tool\0one two\\{cut}\0--model\0opus\0");
+                let line = command_line(model.as_bytes());
+                assert!(line.ends_with(r#"" --model opus"#), "{cut:?}: {line}");
+            }
         }
 
         #[test]
@@ -192,7 +214,7 @@ pub mod details {
         fn control_characters_never_reach_the_screen() {
             assert_eq!(
                 command_line(b"tool\0one\ntwo\0\x1b[31mred\0"),
-                r#"tool "onetwo" [31mred"#
+                r#"tool "one two" [31mred"#
             );
             assert_eq!(command_line(b"\0\0\0"), "");
         }
