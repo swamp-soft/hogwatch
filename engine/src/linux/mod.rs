@@ -27,7 +27,7 @@ pub fn platform_role(p: &ntproc::RawProc, mut class: Class) -> Class {
 
 pub mod details {
     use super::ntproc::RawProc;
-    use std::{fs, io::Read, sync::Arc};
+    use std::{fs, io::Read, path::Path, sync::Arc};
 
     #[derive(Debug)]
     pub struct Details {
@@ -39,7 +39,7 @@ pub mod details {
         let dir = format!("/proc/{}", p.pid);
         let exe_path = fs::read_link(format!("{dir}/exe"))
             .ok()
-            .and_then(|path| path.to_str().map(Arc::from));
+            .and_then(|link| program_path(&link));
         let mut bytes = Vec::new();
         let cmdline = fs::File::open(format!("{dir}/cmdline"))
             .ok()
@@ -53,6 +53,14 @@ pub mod details {
             };
         }
         Details { exe_path, cmdline }
+    }
+
+    /// The kernel adds " (deleted)" to the path of a program whose file was removed or replaced
+    /// while it runs, as an update does. The path still says what the program is.
+    fn program_path(link: &Path) -> Option<Arc<str>> {
+        let path = link.to_str()?;
+        let removed = path.strip_suffix(" (deleted)").filter(|_| !link.exists());
+        Some(Arc::from(removed.unwrap_or(path)))
     }
 
     /// The kernel ends every argument with a NUL. A program that rewrote its title, such as a
@@ -107,6 +115,64 @@ pub mod details {
                 assert_eq!(class.role, Role::Plain);
                 assert_eq!(class.label, "slack \u{b7} renderer");
             }
+        }
+
+        #[test]
+        fn a_program_deleted_by_an_update_keeps_its_path_and_role() {
+            use std::os::unix::process::CommandExt;
+            use std::process::{Child, Command, Stdio};
+
+            struct Running(std::path::PathBuf, Option<Child>);
+            impl Drop for Running {
+                fn drop(&mut self) {
+                    if let Some(child) = &mut self.1 {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                    }
+                    let _ = fs::remove_dir_all(&self.0);
+                }
+            }
+
+            let root = std::env::temp_dir().join(format!("hogwatch-exe-{}", std::process::id()));
+            let mut running = Running(root.clone(), None);
+            let dir = root.join("claude/versions");
+            fs::create_dir_all(&dir).unwrap();
+            let dir = dir.canonicalize().unwrap();
+            let program = dir.join("2.1.334");
+            // Another process writes the copy. A test that starts a program while this one had the
+            // file open for writing would keep it from running.
+            let copied = Command::new("cp").arg("/bin/sh").arg(&program).status();
+            assert!(copied.unwrap().success());
+            running.1 = Some(
+                Command::new(&program)
+                    .arg0("sh")
+                    .args(["-c", "read line"])
+                    .stdin(Stdio::piped())
+                    .spawn()
+                    .unwrap(),
+            );
+            let pid = running.1.as_ref().unwrap().id();
+            let details = || {
+                let mut snapshot = super::super::ntproc::Snapshotter::default();
+                snapshot.refresh().unwrap();
+                let row = snapshot.iter().find(|p| p.pid == pid).unwrap();
+                assert_eq!(row.name, "2.1.334");
+                query(row).exe_path
+            };
+            assert_eq!(details().as_deref(), program.to_str());
+
+            fs::remove_file(&program).unwrap();
+            let link = fs::read_link(format!("/proc/{pid}/exe")).unwrap();
+            assert!(link.to_str().unwrap().ends_with(" (deleted)"));
+            let path = details();
+            assert_eq!(path.as_deref(), program.to_str());
+            let class = read("2.1.334", path.as_deref().unwrap(), b"claude\0");
+            assert_eq!(class.role, Role::Agent(AgentKind::ClaudeCode));
+
+            // A file can really have such a name.
+            let named = dir.join("tool (deleted)");
+            fs::write(&named, "").unwrap();
+            assert_eq!(program_path(&named).as_deref(), named.to_str());
         }
 
         #[test]
