@@ -13,6 +13,7 @@ All notable changes to `hogwatch` are documented in this file.
 - On Linux an argument with spaces in it stays one argument. A prompt that mentions `--type=renderer` no longer hides a Claude Code session among ordinary programs.
 - On Linux a program whose file was deleted or replaced by an update while it runs keeps its role. A Claude Code session that outlived its release was no longer listed as an agent.
 - Keys no longer reach the process table hidden behind the I/O page. In the window, an arrow key there could crash Hogwatch after processes had ended. In the terminal UI, **Del** or **x** could open an End confirmation, and the wheel now scrolls the page.
+- In the terminal UI **Y** confirms only after the dialog has been on screen for 0.2 seconds, so pasted or held keys cannot end a process, start the helper or cancel a task.
 
 ## [0.3.0] - 2026-12-18
 

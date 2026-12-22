@@ -46,6 +46,10 @@ pub enum Tab {
     Kind(OwnerKind),
 }
 
+/// How long a confirmation must have been on screen, with no key pressed, before Y answers it.
+/// Pasted, held or queued keys arrive faster than this, so they never confirm anything.
+const CONFIRM_DELAY: Duration = Duration::from_millis(200);
+
 const TABS: [(Tab, &str, char); 7] = [
     (Tab::All, "All", '1'),
     (Tab::Flagged, "Flag", '2'),
@@ -149,6 +153,10 @@ pub struct TuiApp {
     help_open: bool,
     kill: Option<KillPlan>,
     kill_scroll: usize,
+    /// The last drawn frame shows a confirmation, and that confirmation takes the next key.
+    asked: bool,
+    /// When that confirmation reached the terminal, or the last key since then.
+    asked_since: Option<Instant>,
     toast: Option<(String, Instant, bool)>,
     rows: Vec<Row>,
     row_cache: Option<RowCacheKey>,
@@ -225,6 +233,8 @@ impl TuiApp {
             help_open: false,
             kill: None,
             kill_scroll: 0,
+            asked: false,
+            asked_since: None,
             toast: None,
             rows: Vec::with_capacity(256),
             row_cache: None,
@@ -392,10 +402,44 @@ impl TuiApp {
         }
     }
 
+    /// The last rendered frame reached the terminal at `now`.
+    pub fn shown(&mut self, now: Instant) {
+        self.asked_since = if self.asked {
+            self.asked_since.or(Some(now))
+        } else {
+            None
+        };
+    }
+
+    /// Whether the user has had a confirmation in front of them long enough to answer it.
+    fn answerable(&self, now: Instant) -> bool {
+        self.asked_since
+            .is_some_and(|since| now.duration_since(since) >= CONFIRM_DELAY)
+    }
+
+    fn confirming(&self) -> bool {
+        self.kill.is_some()
+            || self.setup.is_open() && self.reviewing_helper
+            || self.agents.as_ref().is_some_and(agents::Screen::confirming)
+    }
+
     fn on_key(&mut self, key: Key, mods: Modifiers) {
+        self.key_at(key, mods, Instant::now());
+    }
+
+    fn key_at(&mut self, key: Key, mods: Modifiers, now: Instant) {
+        // Every key restarts the wait, so a run of keys never reaches the end of it.
+        let answerable = self.answerable(now);
+        self.asked_since = None;
+
         // Ctrl+C always exits cleanly.
         if mods.ctrl && key == Key::Char('c') {
             self.quit = true;
+            return;
+        }
+
+        // Only a Y pressed at a confirmation the user can see answers it.
+        if matches!(key, Key::Char('y' | 'Y')) && self.confirming() && !answerable {
             return;
         }
 
@@ -1416,6 +1460,7 @@ impl TuiApp {
 
     pub fn render(&mut self, c: &mut Canvas) {
         self.hits.clear();
+        self.asked = false;
         if self.theme_changed {
             c.force_full_redraw();
             self.theme_changed = false;
@@ -1453,6 +1498,7 @@ impl TuiApp {
 
         if self.setup.is_open() {
             self.draw_setup(c, Rect::new(ox, oy, w, h));
+            self.asked = self.kill.is_none() && self.reviewing_helper;
             return;
         }
         if self.specs.reader.page.is_some() {
@@ -1469,6 +1515,7 @@ impl TuiApp {
                     &self.sensors,
                     self.paused,
                 );
+                self.asked = self.kill.is_none() && view.confirming();
             } else {
                 c.text_elided(
                     ox,
@@ -1612,6 +1659,7 @@ impl TuiApp {
         let vp = Rect::new(ox, oy, w, h);
         if self.kill.is_some() {
             self.draw_kill_modal(c, vp);
+            self.asked = true;
         } else if self.help_open {
             self.draw_help_modal(c, vp);
         }
@@ -4020,5 +4068,66 @@ mod click_tests {
             assert!(app.marks.is_empty() && app.detail_open == detail, "{key:?}");
             assert_eq!(app.selected, Some(Sel::Proc(900_001, 7)), "{key:?}");
         }
+    }
+
+    #[test]
+    fn y_ends_only_from_a_dialog_that_has_been_on_screen() {
+        let mut app = dashboard();
+        let start = Instant::now();
+        let ms = |n| start + Duration::from_millis(n);
+        let y = |app: &mut TuiApp, at| app.key_at(Key::Char('y'), Modifiers::default(), at);
+        let plan = kill_plan_proc(app.frame.as_ref().unwrap(), 0, false);
+        app.kill = Some(plan);
+
+        y(&mut app, ms(0));
+        assert!(app.kill.is_some(), "the dialog was never drawn");
+
+        // Pasted text: the dialog is drawn between keys, but no key waits for it.
+        for at in [1000, 1010, 1020] {
+            draw(&mut app, 140, 40);
+            app.shown(ms(at));
+            y(&mut app, ms(at + 5));
+            assert!(app.kill.is_some(), "a pasted y at {at} ms");
+        }
+
+        // Too small to draw the dialog, however long it stays that way.
+        assert!(!draw(&mut app, 39, 12).contains("End now"));
+        app.shown(ms(2000));
+        y(&mut app, ms(9000));
+        assert!(app.kill.is_some(), "the dialog is hidden");
+
+        // Redraws while it stays on screen do not restart the wait. Any key does.
+        assert!(draw(&mut app, 140, 40).contains("End now"));
+        app.shown(ms(10_000));
+        draw(&mut app, 140, 40);
+        app.shown(ms(10_190));
+        assert!(!app.answerable(ms(10_199)) && app.answerable(ms(10_200)));
+        app.key_at(Key::Down, Modifiers::default(), ms(10_300));
+        y(&mut app, ms(10_301));
+        assert!(app.kill.is_some());
+
+        // An empty plan, so that accepting it ends nothing.
+        app.kill.as_mut().unwrap().targets.clear();
+        draw(&mut app, 140, 40);
+        app.shown(ms(11_000));
+        y(&mut app, ms(11_200));
+        assert!(app.kill.is_none());
+    }
+
+    #[test]
+    fn an_answered_or_cancelled_dialog_does_not_leave_the_wait_behind() {
+        let mut app = dashboard();
+        let start = Instant::now();
+        let ms = |n| start + Duration::from_millis(n);
+        let plan = kill_plan_proc(app.frame.as_ref().unwrap(), 0, false);
+        app.kill = Some(plan.clone());
+        draw(&mut app, 140, 40);
+        app.shown(ms(0));
+        app.key_at(Key::Char('n'), Modifiers::default(), ms(500));
+        assert!(app.kill.is_none());
+        draw(&mut app, 140, 40);
+        app.shown(ms(510));
+        app.kill = Some(plan);
+        assert!(!app.answerable(ms(9000)), "a new dialog waits for its own");
     }
 }

@@ -608,6 +608,7 @@ fn run_interactive(settings: &Settings, registry: ThemeRegistry, launch: Launch)
                 write_failed = true;
                 break;
             }
+            app.shown(Instant::now());
             dirty = false;
         }
         if let Some(ev) = term.poll(80) {

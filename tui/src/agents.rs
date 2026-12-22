@@ -95,6 +95,10 @@ pub(super) struct Screen {
 }
 
 impl Screen {
+    pub(super) fn confirming(&self) -> bool {
+        self.pending.is_none() && matches!(self.draft, Some(Draft::Cancel { .. }))
+    }
+
     pub(super) fn cancel_confirmation(&mut self) {
         self.hits.clear();
         if matches!(self.draft, Some(Draft::Cancel { .. })) {
