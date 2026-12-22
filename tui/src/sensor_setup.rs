@@ -206,8 +206,9 @@ mod tests {
     use super::*;
     use crate::term::{Event, Modifiers};
     use hogwatch_engine::sensors::HelperStatus;
-    use hogwatch_engine::{settings::Settings, theme::ThemeRegistry};
+    use hogwatch_engine::{dashboard::Layout, settings::Settings, theme::ThemeRegistry};
     use std::sync::{Arc, Mutex, mpsc};
+    use std::time::{Duration, Instant};
 
     #[test]
     fn missing_groups_are_visible_and_f4_blocks_every_process_action() {
@@ -217,6 +218,7 @@ mod tests {
             tx,
             &Settings::default(),
             ThemeRegistry::load(),
+            Layout::default(),
         );
         let press = |a: &mut TuiApp, k| a.handle_event(Event::Key(k, Modifiers::default()));
         app.sensors.open = true;
@@ -249,5 +251,42 @@ mod tests {
         }
         press(&mut app, Key::Esc);
         assert!(!app.setup.is_open() && app.sensors.open);
+    }
+
+    #[test]
+    fn y_starts_the_helper_only_from_a_review_that_has_been_on_screen() {
+        let (tx, _rx) = mpsc::channel();
+        let mut app = TuiApp::new(
+            Arc::new(Mutex::new(None)),
+            tx,
+            &Settings::default(),
+            ThemeRegistry::load(),
+            Layout::default(),
+        );
+        app.hide_room();
+        app.sensors.dashboard.samples = 2;
+        app.sensors.dashboard.helper = HelperStatus::Offline;
+        // No file has this name, so an accepted review is asked for and then refused.
+        app.setup.open_with(Some("no-such-helper".into()));
+        app.key_at(Key::Char('c'), Modifiers::default(), Instant::now());
+        assert!(app.reviewing_helper);
+        let start = Instant::now();
+        let ms = |n| start + Duration::from_millis(n);
+        let y = |app: &mut TuiApp, at| app.key_at(Key::Char('y'), Modifiers::default(), at);
+        y(&mut app, ms(0));
+        assert!(app.reviewing_helper, "the review was never drawn");
+        let mut c = Canvas::new(80, 24);
+        app.render(&mut c);
+        assert!(
+            c.to_plain_text()
+                .contains("Start the Windows sensor helper?")
+        );
+        app.shown(ms(1000));
+        y(&mut app, ms(1005));
+        assert!(app.reviewing_helper, "nobody could have read it yet");
+        app.render(&mut c);
+        app.shown(ms(2000));
+        y(&mut app, ms(2200));
+        assert!(!app.reviewing_helper && app.setup.pending());
     }
 }

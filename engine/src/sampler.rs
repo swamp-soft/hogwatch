@@ -2,7 +2,7 @@
 //!
 //! Cost model: per tick one `NtQuerySystemInformation` call, one `GetSystemTimes`, one per-core query, one
 //! `GetPerformanceInfo`, one PDH collect, plus O(n) work over live processes. Per-process handles and
-//! static flags (`TempDirExe`, `KnownBadName`, `SuspiciousSpawn`) are evaluated once per process lifetime. Steady-state ticks
+//! static flags (`TempDirExe`, `KnownBadName`, `SuspiciousSpawn`) are evaluated once per program a process runs. Steady-state ticks
 //! reuse scratch buffers, and paused/minimized ticks skip building UI `Frame` allocations altogether.
 
 use crate::clock::{Instant, SystemTime, UNIX_EPOCH};
@@ -85,8 +85,10 @@ struct Tracked {
     class: Class,
     label: Arc<str>,
     app_name: Arc<str>,
-    /// Lifetime-invariant flags (`TempDirExe`, `KnownBadName`, `SuspiciousSpawn`), computed once on process birth.
+    /// Flags that depend only on the program (`TempDirExe`, `KnownBadName`, `SuspiciousSpawn`).
     static_flags: Vec<Flag>,
+    /// What was read above no longer needs a second look. See `sample_impl`.
+    settled: bool,
     last_cpu: u64,
     cpu_now: f32,
     /// Sampler timestamp when a visible window of this process first became unresponsive (`None` if responsive).
@@ -331,9 +333,17 @@ impl Sampler {
                 continue; // System Idle Process
             }
             let key = (p.pid, p.create_time);
+            // Outside Windows a process can turn into another program, as a start script does when
+            // it ends in `exec`, and keep its PID and start time. It is read again when its name
+            // changes. A new one is read twice, because it may be on its way to another program or
+            // have no arguments yet.
+            #[cfg(windows)]
+            let renamed = |_: &Tracked| false;
+            #[cfg(not(windows))]
+            let renamed = |t: &Tracked| *t.image != *p.name;
             let t = match self.tracked.entry(key) {
-                Entry::Occupied(o) => o.into_mut(),
-                Entry::Vacant(v) => {
+                Entry::Occupied(o) if o.get().settled && !renamed(o.get()) => o.into_mut(),
+                entry => {
                     #[cfg(windows)]
                     let image: Arc<str> = if p.name_utf16.is_empty() {
                         self.interner
@@ -363,6 +373,7 @@ impl Sampler {
                         cmdline: d.cmdline.as_deref(),
                         session_id: p.session_id,
                         system_root: self.system_root.as_deref(),
+                        windows: crate::WINDOWS,
                     };
                     let class = classify(&facts);
                     #[cfg(not(windows))]
@@ -380,7 +391,7 @@ impl Sampler {
                     };
                     let label = self.interner.intern(&class.label);
                     let app_name = self.interner.intern(&class.app_name);
-                    v.insert(Tracked {
+                    let read = Tracked {
                         label,
                         app_name,
                         image,
@@ -388,12 +399,32 @@ impl Sampler {
                         cmdline: d.cmdline,
                         class,
                         static_flags,
+                        settled: cfg!(windows),
                         last_cpu: prior,
                         cpu_now: 0.0,
                         hung_since: None,
-                        checkpoints: VecDeque::with_capacity(CHECKPOINTS),
+                        checkpoints: VecDeque::new(),
                         seen: tick,
-                    })
+                    };
+                    match entry {
+                        Entry::Occupied(o) => {
+                            let t = o.into_mut();
+                            // Still the same process, so what it used so far stays.
+                            *t = Tracked {
+                                settled: true,
+                                last_cpu: t.last_cpu,
+                                hung_since: t.hung_since,
+                                checkpoints: std::mem::take(&mut t.checkpoints),
+                                ..read
+                            };
+                            t
+                        }
+                        Entry::Vacant(v) => {
+                            let t = v.insert(read);
+                            t.checkpoints.reserve_exact(CHECKPOINTS);
+                            t
+                        }
+                    }
                 }
             };
             t.seen = tick;
@@ -644,6 +675,7 @@ impl Sampler {
                         cmdline: t.cmdline.as_deref(),
                         session_id: self.raws[i].session,
                         system_root: self.system_root.as_deref(),
+                        windows: crate::WINDOWS,
                     },
                     class: &t.class,
                     owner: g.kind,
@@ -1338,6 +1370,55 @@ pub fn run(
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_that_becomes_another_program_is_read_again() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::process::{Command, Stdio};
+
+        // Each step answers, so a sample is taken only once the program it names is running.
+        let script = "echo first; read go; exec sh -c 'echo second; read go; exec cat -u' renamed";
+        let mut child = Command::new("sh")
+            .args(["-c", script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut sampler = Sampler::new();
+        let mut look = || {
+            sampler.sample_background();
+            let mut found = sampler.tracked.iter().filter(|(k, _)| k.0 == child.id());
+            let (key, t) = found.next().unwrap();
+            assert!(found.next().is_none());
+            let cmdline = t.cmdline.as_deref().unwrap().to_string();
+            let first = t.checkpoints.front().unwrap().ts;
+            (*key, first, t.image.to_string(), cmdline)
+        };
+
+        // The arguments of a new process can still be empty when `spawn` returns.
+        assert_eq!(output.next().unwrap().unwrap(), "first");
+        let (key, first, image, cmdline) = look();
+        assert_eq!(image, "sh");
+        assert!(!cmdline.ends_with("renamed"), "{cmdline}");
+
+        // The name stays the same, so only the second look at a new process can tell.
+        writeln!(input, "go").unwrap();
+        assert_eq!(output.next().unwrap().unwrap(), "second");
+        let (same, _, image, cmdline) = look();
+        assert_eq!((same, &*image), (key, "sh"));
+        assert!(cmdline.ends_with("renamed"), "{cmdline}");
+
+        writeln!(input, "go\nthird").unwrap();
+        assert_eq!(output.next().unwrap().unwrap(), "third");
+        // It is still the same process, so its history goes on.
+        assert_eq!(look(), (key, first, "cat".into(), "cat -u".into()));
+
+        drop(input);
+        child.wait().unwrap();
+    }
+
     #[test]
     fn owner_is_nearest_agent_then_app_root_below_launcher() {
         let roles = [
@@ -1439,10 +1520,12 @@ mod tests {
                 cmdline: None,
                 session_id: 1,
                 system_root: None,
+                windows: true,
             }),
             label: Arc::from("x"),
             app_name: Arc::from("x"),
             static_flags: Vec::new(),
+            settled: true,
             last_cpu: 0,
             cpu_now: 0.25,
             hung_since: None,
@@ -1714,6 +1797,7 @@ mod tests {
             cmdline: None,
             session_id: 1,
             system_root: None,
+            windows: true,
         });
         let wt = classify(&ProcFacts {
             pid: 600,
@@ -1725,6 +1809,7 @@ mod tests {
             cmdline: None,
             session_id: 1,
             system_root: None,
+            windows: true,
         });
         let mut tracked = HashMap::new();
         for (pid, cls) in [(500u32, winlogon), (600u32, wt)] {
@@ -1738,6 +1823,7 @@ mod tests {
                     app_name: Arc::from(cls.app_name.as_str()),
                     class: cls,
                     static_flags: Vec::new(),
+                    settled: true,
                     last_cpu: 0,
                     cpu_now: 0.0,
                     hung_since: None,
@@ -1798,6 +1884,7 @@ mod tests {
                 cmdline: Some(cmdline),
                 session_id: 1,
                 system_root: None,
+                windows: true,
             });
             roles.push(class.role);
             keys.push((pid, 1));
@@ -1811,6 +1898,7 @@ mod tests {
                     app_name: Arc::from(class.app_name.as_str()),
                     class,
                     static_flags: Vec::new(),
+                    settled: true,
                     last_cpu: 0,
                     cpu_now: 0.0,
                     hung_since: None,

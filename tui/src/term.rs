@@ -29,6 +29,9 @@ pub enum Key {
 pub struct Modifiers {
     pub ctrl: bool,
     pub shift: bool,
+    /// Nobody pressed the key for this event: it is still held down, or part of pasted text. Not
+    /// every terminal tells the two apart from typing, so `false` proves nothing.
+    pub repeat: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

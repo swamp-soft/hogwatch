@@ -8,6 +8,6 @@ mod flags;
 pub mod types;
 mod wrappers;
 
-pub use classify::classify;
+pub use classify::{classify, join_cmdline};
 pub use flags::{dynamic_process_flags, group_flags, process_flags, static_process_flags};
 pub use types::*;

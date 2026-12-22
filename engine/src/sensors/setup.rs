@@ -30,11 +30,18 @@ pub struct Setup {
 
 impl Setup {
     pub fn open(&mut self) {
-        self.open = true;
         #[cfg(windows)]
-        {
-            self.program = windows::program();
-        }
+        self.open_with(windows::program());
+        #[cfg(not(windows))]
+        self.open_with(None);
+    }
+
+    /// Open with this helper on offer. A file that doesn't match the build never starts, whoever
+    /// names it.
+    #[doc(hidden)]
+    pub fn open_with(&mut self, program: Option<PathBuf>) {
+        self.open = true;
+        self.program = program;
     }
 
     pub fn close(&mut self) {

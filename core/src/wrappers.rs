@@ -32,8 +32,8 @@ struct Grammar {
     /// Long options that mean no command runs.
     long_stops: &'static [&'static str],
     /// Value options, short and long, whose value is free text that often holds spaces
-    /// (`time -f "%e s"`). Linux joins `/proc/<pid>/cmdline` with spaces, so where such a value ends
-    /// can't be known, and using one keeps the wrapper's own name.
+    /// (`time -f "%e s"`). A process can report its arguments as one string without quotes, so where
+    /// such a value ends can't always be known, and using one keeps the wrapper's own name.
     short_text: &'static str,
     long_text: &'static [&'static str],
     /// Operands between the options and the command, each validated.
@@ -521,7 +521,8 @@ fn is_shell_assignment(arg: &str) -> bool {
 /// A token that can name a program. Rejects options, Windows switches (`/nobreak`), numbers,
 /// directories (`.`, `../`, `/tmp/`) and tokens starting with other punctuation.
 ///
-/// Linux joins `/proc/<pid>/cmdline` with spaces, so a value containing spaces splits into words.
+/// A process can report its arguments as one string without quotes, so a value containing spaces
+/// splits into words.
 /// This rejects the split words that can't be programs (`-s "-screen 0 …"` leaves `0`); a word that
 /// could be one (a path value `-o "run log.txt"` leaves `log.txt`) can't be told apart here.
 fn is_program(tok: &str) -> bool {

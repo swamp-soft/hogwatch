@@ -95,6 +95,8 @@ enum DetailAction {
 
 const GROUP_H: f32 = 46.0;
 const PROC_H: f32 = 28.0;
+/// How long the End confirmation must have been on screen before Y or its button answers it.
+const CONFIRM_DELAY: f64 = 0.2;
 const INTERVALS: [(f32, &str); 4] = [(0.5, "0.5s"), (1.0, "1s"), (2.0, "2s"), (5.0, "5s")];
 
 #[derive(Debug)]
@@ -121,6 +123,8 @@ pub struct HogApp {
     focus_filter: bool,
     /// Tab presses taken from the dashboard's input before egui could move focus with them.
     tab_steps: i32,
+    /// What had the keyboard before this frame. egui takes it away on Esc before any page is drawn.
+    had_focus: Option<Id>,
     /// A row an alert asked to show; the table widens the tab and filter only if it is hidden.
     reveal: Option<Sel>,
     expanded: HashSet<u64>,
@@ -134,6 +138,8 @@ pub struct HogApp {
     kill_multi: Option<Vec<Sel>>,
     scroll_to: Option<Sel>,
     kill: Option<KillPlan>,
+    /// The frame that last drew the End confirmation, and when it had first reached the screen.
+    kill_shown: Option<(u64, Option<f64>)>,
     toast: Option<(String, Instant, bool)>,
     on_top: bool,
     alerts_open: bool,
@@ -158,8 +164,8 @@ pub struct HogApp {
     io_page: super::iostats::Page,
     /// The Memory page (F9) covers the dashboard.
     memory_open: bool,
-    /// Every number is invented, so nothing reads this machine.
-    /// Where invented I/O comes from, when this window shows invented data.
+    /// Where invented I/O comes from, when this window shows invented data. Every number is then
+    /// invented, so nothing reads this machine.
     demo: Option<hogwatch_engine::iostats::Demo>,
     setup: hogwatch_engine::sensors::setup::Setup,
     specs: hogwatch_engine::hardware::Inspector,
@@ -200,6 +206,7 @@ impl HogApp {
             filter_gen: 0,
             focus_filter: false,
             tab_steps: 0,
+            had_focus: None,
             reveal: None,
             expanded: HashSet::new(),
             expanded_gen: 0,
@@ -209,6 +216,7 @@ impl HogApp {
             kill_multi: None,
             scroll_to: None,
             kill: None,
+            kill_shown: None,
             toast: None,
             on_top: settings.on_top,
             alerts_open: false,
@@ -621,6 +629,7 @@ impl eframe::App for HogApp {
         if self.qa.is_some() {
             input.events.clear();
         }
+        self.had_focus = ctx.memory(|m| m.focused());
         // On the process dashboard Tab steps through the category tabs, as in the terminal UI.
         // Left to egui it would focus a button, and a focused button takes Space and Enter.
         let dashboard =
@@ -1003,9 +1012,13 @@ impl HogApp {
 
     /// The user is typing: the filter or another text field has keyboard focus.
     fn typing(ctx: &egui::Context) -> bool {
-        let filter_id = Self::filter_id();
-        ctx.memory(|m| m.focused())
-            .is_some_and(|id| id == filter_id || egui::TextEdit::load_state(ctx, id).is_some())
+        Self::takes_text(ctx, ctx.memory(|m| m.focused()))
+    }
+
+    fn takes_text(ctx: &egui::Context, focused: Option<Id>) -> bool {
+        focused.is_some_and(|id| {
+            id == Self::filter_id() || egui::TextEdit::load_state(ctx, id).is_some()
+        })
     }
 
     fn show_room(&mut self, ui: &mut egui::Ui, f: &Frame) {
@@ -1136,13 +1149,23 @@ impl HogApp {
             self.configure();
             return;
         }
+        let esc = ctx.input(|i| i.key_pressed(Key::Escape));
+        if esc && self.kill.is_none() && egui::Popup::is_any_open(ctx) {
+            // Esc closes an open menu and nothing else.
+            return;
+        }
         let filter_id = Self::filter_id();
-        let filter_focused = ctx.memory(|m| m.has_focus(filter_id));
+        let focused = if esc {
+            self.had_focus
+        } else {
+            ctx.memory(|m| m.focused())
+        };
+        let filter_focused = focused == Some(filter_id);
         // Shortcuts switch off only while the user is typing. Any other focus (a button reached
         // with the keyboard) is dropped, so it can neither swallow the arrows nor take Space or
         // Enter as a click.
         // Dialogs and full views (the End confirmation, sensors, the Room) keep their focus.
-        let wants_kb = Self::typing(ctx);
+        let wants_kb = Self::takes_text(ctx, focused);
         let dashboard = !self.overlay_open();
         if dashboard
             && !wants_kb
@@ -1157,7 +1180,6 @@ impl HogApp {
 
         let mut cmd_f = false;
         let mut cmd_t = false;
-        let mut esc = false;
         let mut down = false;
         let mut up = false;
         let mut right = false;
@@ -1170,7 +1192,6 @@ impl HogApp {
         ctx.input(|i| {
             cmd_f = i.modifiers.command && i.key_pressed(Key::F);
             cmd_t = i.modifiers.command && i.key_pressed(Key::T);
-            esc = i.key_pressed(Key::Escape);
             shift = i.modifiers.shift;
             if !wants_kb && self.kill.is_none() {
                 down = i.key_pressed(Key::ArrowDown);
@@ -1233,8 +1254,11 @@ impl HogApp {
             self.sensors.toggle();
             return;
         }
-        if self.io.open && esc && !wants_kb {
-            self.io.open = false;
+        if self.io.open && esc {
+            // From the text box, Esc has only taken the keyboard away.
+            if !wants_kb {
+                self.io.open = false;
+            }
             return;
         }
         if self.kill.is_none() && ctx.input(|i| i.key_pressed(Key::F9)) {
@@ -1262,8 +1286,6 @@ impl HogApp {
             if self.kill.is_some() {
                 self.kill = None;
                 self.kill_multi = None;
-            } else if egui::Popup::is_any_open(ctx) {
-                // Esc closes an open row menu and nothing else.
             } else if !self.multi.is_empty() && !filter_focused {
                 self.multi.clear();
             } else if filter_focused || !self.filter.is_empty() {
@@ -1287,7 +1309,8 @@ impl HogApp {
             return;
         }
 
-        if self.sensors.open || self.memory_open {
+        // The table is hidden on these pages, and its rows may be from an older frame.
+        if self.sensors.open || self.io.open || self.memory_open {
             return;
         }
         if !wants_kb
@@ -1395,6 +1418,8 @@ impl HogApp {
             "Configure"
         } else if self.sensors.open {
             "Sensors"
+        } else if self.io.open {
+            "I/O"
         } else if self.memory_open {
             "Memory"
         } else {
@@ -1538,6 +1563,7 @@ impl HogApp {
                     self.room.open(true);
                     self.dock = None;
                     self.sensors.open = false;
+                    self.io.open = false;
                     self.memory_open = false;
                 }
             }
@@ -2871,7 +2897,19 @@ impl HogApp {
     // Kill confirmation modal (async execution, orphan-children warning, full target list)
     // --------------------------------------------------------------------------------------------
     fn kill_modal(&mut self, ctx: &egui::Context, f: &Frame) {
+        // None unless the last frame drew the dialog, so a new one starts its own wait.
+        let frame = ctx.cumulative_frame_nr();
+        let shown = self
+            .kill_shown
+            .take()
+            .filter(|&(last, _)| last + 1 >= frame);
         let Some(plan) = &self.kill else { return };
+        let now = ctx.input(|i| i.time);
+        let since = shown.and_then(|(last, since)| since.or((last < frame).then_some(now)));
+        let answerable = since.is_some_and(|since| now - since >= CONFIRM_DELAY);
+        if since.is_none() {
+            ctx.request_repaint();
+        }
         let mut close = false;
         let mut confirm = false;
         let mut switch_to_tree: Option<(u32, i64)> = None;
@@ -3002,7 +3040,7 @@ impl HogApp {
                         let b = egui::Button::new(RichText::new("End now").color(Color32::WHITE)).fill(theme::crit());
                         let end = ui.add_enabled(n > 0, b).on_hover_text("Y");
                         if end.clicked() || (key_yes && n > 0 && !close) {
-                            confirm = true;
+                            confirm = answerable;
                         }
                     });
                 });
@@ -3068,6 +3106,8 @@ impl HogApp {
                 move || ctx2.request_repaint(),
             );
             self.set_toast("Ending processes…", true);
+        } else {
+            self.kill_shown = Some((frame, since));
         }
     }
 
@@ -4571,9 +4611,82 @@ mod interaction_tests {
             modifiers: Modifiers::NONE,
         }]);
         // N and Y in the same frame: cancel wins.
+        rig.time += 1.0;
         rig.step(vec![key(Key::N, false), key(Key::Y, false)]);
         assert!(rig.app.kill.is_none());
         assert!(!ending(&rig), "cancel wins over Y");
+    }
+
+    #[test]
+    fn the_end_dialog_takes_an_answer_only_once_it_has_been_seen() {
+        // Process 0 cannot be opened, so an accepted plan ends nothing.
+        let plan = || KillPlan {
+            title: "End nothing?".into(),
+            targets: vec![hogwatch_engine::kill::KillTarget {
+                pid: 0,
+                create_time: 0,
+                label: "nothing".into(),
+                other_group: None,
+                group: "nothing".into(),
+            }],
+            skipped: 0,
+            orphan_children: 0,
+            single_anchor: None,
+            grouped: false,
+        };
+        // Pressed and released in one frame, or egui would call the next one a repeat.
+        let y = || {
+            let key = |pressed| Event::Key {
+                key: Key::Y,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            };
+            vec![key(true), key(false)]
+        };
+        let mut rig = Rig::new();
+        rig.time += 1.0;
+        rig.app.kill = Some(plan());
+        rig.step(y());
+        assert!(rig.app.kill.is_some(), "Y came before the dialog");
+        // A long time without a frame: nobody has seen the dialog's first one yet.
+        rig.time += 1.0;
+        rig.step(y());
+        assert!(rig.app.kill.is_some(), "Y came with the dialog");
+        rig.step(y());
+        assert!(rig.app.kill.is_some(), "the dialog is 0.05 s old");
+
+        // Another dialog in its place waits again, even without a frame between them.
+        rig.time += 1.0;
+        rig.step(vec![Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]);
+        assert!(rig.app.kill.is_none());
+        rig.app.kill = Some(plan());
+        rig.step(y());
+        assert!(
+            rig.app.kill.is_some(),
+            "the wait of the last dialog is over"
+        );
+        rig.app.kill_shown = Some((0, Some(0.0)));
+        rig.step(y());
+        assert!(rig.app.kill.is_some(), "that dialog was up many frames ago");
+        // egui may lay out one frame twice. The second time is not a later frame.
+        let frame = rig.app.kill_shown.expect("the dialog is up").0 + 1;
+        rig.app.kill_shown = Some((frame, None));
+        rig.step(vec![]);
+        assert_eq!(rig.app.kill_shown, Some((frame, None)));
+
+        assert!(!ending(&rig));
+        rig.step(vec![]);
+        rig.time += 0.2;
+        rig.step(y());
+        assert!(rig.app.kill.is_none() && ending(&rig));
     }
 
     #[test]
@@ -4596,6 +4709,96 @@ mod interaction_tests {
             !rig.app.io.open && !rig.app.memory_open,
             "Esc returns to the dashboard"
         );
+    }
+
+    #[test]
+    fn a_page_over_the_table_keeps_keys_from_the_hidden_rows() {
+        for open in [Key::F8, Key::F9, Key::S] {
+            let mut rig = Rig::new();
+            let sel = rig.proc_sel(2);
+            rig.app.selected = Some(sel);
+            // Paused, so that no page reads this machine or sends a probe.
+            rig.app.paused = true;
+            rig.app.force_refresh = true;
+            rig.key(open, Modifiers::NONE);
+            assert!(rig.app.overlay_open(), "{open:?}");
+            // Processes end while the page is open, so the hidden rows no longer match the frame.
+            let mut newer = frame();
+            newer.seq = 2;
+            newer.groups.truncate(1);
+            newer.procs.truncate(2);
+            *rig.app.slot.lock().unwrap() = Some(Arc::new(newer));
+            rig.step(vec![]);
+
+            let expanded = rig.app.expanded.clone();
+            for (key, modifiers) in [
+                (Key::A, Modifiers::COMMAND),
+                (Key::ArrowDown, Modifiers::NONE),
+                (Key::ArrowDown, Modifiers::SHIFT),
+                (Key::ArrowUp, Modifiers::NONE),
+                (Key::ArrowLeft, Modifiers::NONE),
+                (Key::ArrowRight, Modifiers::NONE),
+                (Key::Enter, Modifiers::NONE),
+                (Key::Delete, Modifiers::NONE),
+                (Key::Delete, Modifiers::SHIFT),
+            ] {
+                rig.key(key, modifiers);
+                assert!(rig.app.overlay_open(), "{open:?}: {key:?} left the page");
+                assert!(rig.app.kill.is_none(), "{open:?}: {key:?} planned an End");
+                assert!(rig.app.multi.is_empty(), "{open:?}: {key:?} marked rows");
+                assert_eq!(rig.app.selected, Some(sel), "{open:?}: {key:?}");
+                assert!(rig.app.expanded == expanded, "{open:?}: {key:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn esc_leaves_a_text_field_before_anything_else() {
+        let mut rig = Rig::new();
+        let sel = rig.proc_sel(2);
+        rig.app.paused = true;
+        rig.app.expanded.extend([0xa1, 0xb2]);
+        rig.app.expanded_gen += 1;
+        rig.app.filter = "proc".into();
+        rig.app.filter_gen += 1;
+        rig.step(vec![]);
+        rig.app.selected = Some(sel);
+        rig.app.multi = vec![sel, rig.proc_sel(0)];
+
+        rig.key(Key::F8, Modifiers::NONE);
+        for _ in 0..60 {
+            rig.key(Key::Tab, Modifiers::NONE);
+            if HogApp::typing(&rig.ctx) {
+                break;
+            }
+        }
+        assert!(HogApp::typing(&rig.ctx), "Tab reaches the target box");
+        let untouched = |rig: &Rig| {
+            rig.app.multi.len() == 2 && rig.app.filter == "proc" && rig.app.selected == Some(sel)
+        };
+        rig.key(Key::Escape, Modifiers::NONE);
+        assert!(!HogApp::typing(&rig.ctx) && rig.app.io.open);
+        assert!(untouched(&rig), "the hidden dashboard took the key");
+        rig.key(Key::Escape, Modifiers::NONE);
+        assert!(!rig.app.io.open && untouched(&rig));
+
+        // In the filter, Esc empties it and keeps the marked rows.
+        rig.key(Key::F, Modifiers::COMMAND);
+        rig.step(vec![]);
+        assert!(HogApp::typing(&rig.ctx));
+        rig.key(Key::Escape, Modifiers::NONE);
+        assert!(rig.app.filter.is_empty() && !HogApp::typing(&rig.ctx));
+        assert_eq!(rig.app.multi.len(), 2);
+        // In an empty one it only takes the keyboard away.
+        rig.app.multi.clear();
+        rig.key(Key::F, Modifiers::COMMAND);
+        rig.step(vec![]);
+        assert!(HogApp::typing(&rig.ctx));
+        rig.key(Key::Escape, Modifiers::NONE);
+        assert!(!HogApp::typing(&rig.ctx));
+        assert_eq!(rig.app.selected, Some(sel));
+        rig.key(Key::Escape, Modifiers::NONE);
+        assert_eq!(rig.app.selected, None);
     }
 
     #[test]

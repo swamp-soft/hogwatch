@@ -46,6 +46,11 @@ pub enum Tab {
     Kind(OwnerKind),
 }
 
+/// How long a confirmation must have been on screen, with no key pressed, before Y answers it.
+/// Queued and pasted keys arrive faster than this. A key held down may not, because it repeats only
+/// after a pause of its own. [`Modifiers::repeat`] marks it where the terminal reports it.
+const CONFIRM_DELAY: Duration = Duration::from_millis(200);
+
 const TABS: [(Tab, &str, char); 7] = [
     (Tab::All, "All", '1'),
     (Tab::Flagged, "Flag", '2'),
@@ -149,6 +154,10 @@ pub struct TuiApp {
     help_open: bool,
     kill: Option<KillPlan>,
     kill_scroll: usize,
+    /// The last drawn frame shows a confirmation, and that confirmation takes the next key.
+    asked: bool,
+    /// When that confirmation reached the terminal, or the last key since then.
+    asked_since: Option<Instant>,
     toast: Option<(String, Instant, bool)>,
     rows: Vec<Row>,
     row_cache: Option<RowCacheKey>,
@@ -184,10 +193,10 @@ impl TuiApp {
         cmd: Sender<Command>,
         settings: &Settings,
         themes: ThemeRegistry,
+        layout: Layout,
     ) -> Self {
         let (kill_tx, kill_rx) = mpsc::channel();
         let theme = themes.resolve(&settings.theme).clone();
-        let layout = Layout::load();
         let mut sensors = hogwatch_engine::sensors::Monitor::default();
         sensors.open = layout.start == Start::Sensors;
         Self {
@@ -225,6 +234,8 @@ impl TuiApp {
             help_open: false,
             kill: None,
             kill_scroll: 0,
+            asked: false,
+            asked_since: None,
             toast: None,
             rows: Vec::with_capacity(256),
             row_cache: None,
@@ -392,10 +403,57 @@ impl TuiApp {
         }
     }
 
+    /// Draw a frame and hand it to `write`, which puts it on the screen.
+    pub fn present<E>(
+        &mut self,
+        canvas: &mut Canvas,
+        write: impl FnOnce(&str) -> Result<(), E>,
+    ) -> Result<(), E> {
+        self.render(canvas);
+        write(canvas.flush_ansi())?;
+        self.shown(Instant::now());
+        Ok(())
+    }
+
+    /// The last rendered frame reached the terminal at `now`.
+    fn shown(&mut self, now: Instant) {
+        self.asked_since = if self.asked {
+            self.asked_since.or(Some(now))
+        } else {
+            None
+        };
+    }
+
+    /// Whether the user has had a confirmation in front of them long enough to answer it.
+    fn answerable(&self, now: Instant) -> bool {
+        self.asked_since
+            .is_some_and(|since| now.duration_since(since) >= CONFIRM_DELAY)
+    }
+
+    fn confirming(&self) -> bool {
+        self.kill.is_some()
+            || self.setup.is_open() && self.reviewing_helper
+            || self.agents.as_ref().is_some_and(agents::Screen::confirming)
+    }
+
     fn on_key(&mut self, key: Key, mods: Modifiers) {
+        self.key_at(key, mods, Instant::now());
+    }
+
+    fn key_at(&mut self, key: Key, mods: Modifiers, now: Instant) {
+        // Every key restarts the wait, so a run of keys never reaches the end of it.
+        let answerable = self.answerable(now);
+        self.asked_since = None;
+
         // Ctrl+C always exits cleanly.
         if mods.ctrl && key == Key::Char('c') {
             self.quit = true;
+            return;
+        }
+
+        // Only a Y pressed at a confirmation the user can see answers it.
+        let pressed = answerable && !mods.repeat && !mods.ctrl;
+        if matches!(key, Key::Char('y' | 'Y')) && self.confirming() && !pressed {
             return;
         }
 
@@ -704,6 +762,14 @@ impl TuiApp {
             self.room_mouse(x, y, kind);
             return;
         }
+        if self.io.open {
+            match kind {
+                MouseKind::WheelUp => self.io_page.scroll_by(-3),
+                MouseKind::WheelDown => self.io_page.scroll_by(3),
+                _ => {}
+            }
+            return;
+        }
         if self.sensors.open {
             match kind {
                 MouseKind::WheelUp => self.sensor_scroll = self.sensor_scroll.saturating_sub(3),
@@ -765,6 +831,13 @@ impl TuiApp {
         // so it never behaves like a left-click the user did not make.
         if kind == MouseKind::RightClick && !matches!(action, HitAction::Row(_)) {
             return;
+        }
+        // These open a page over the filter, which would otherwise keep taking the keys.
+        if matches!(
+            action,
+            HitAction::Io | HitAction::Sensor(_) | HitAction::SensorSetup
+        ) {
+            self.filter_focus = false;
         }
         match action {
             HitAction::Tab(t) => {
@@ -1401,6 +1474,7 @@ impl TuiApp {
 
     pub fn render(&mut self, c: &mut Canvas) {
         self.hits.clear();
+        self.asked = false;
         if self.theme_changed {
             c.force_full_redraw();
             self.theme_changed = false;
@@ -1438,6 +1512,7 @@ impl TuiApp {
 
         if self.setup.is_open() {
             self.draw_setup(c, Rect::new(ox, oy, w, h));
+            self.asked = self.kill.is_none() && self.reviewing_helper;
             return;
         }
         if self.specs.reader.page.is_some() {
@@ -1454,6 +1529,7 @@ impl TuiApp {
                     &self.sensors,
                     self.paused,
                 );
+                self.asked = self.kill.is_none() && view.confirming();
             } else {
                 c.text_elided(
                     ox,
@@ -1597,6 +1673,7 @@ impl TuiApp {
         let vp = Rect::new(ox, oy, w, h);
         if self.kill.is_some() {
             self.draw_kill_modal(c, vp);
+            self.asked = true;
         } else if self.help_open {
             self.draw_help_modal(c, vp);
         }
@@ -3634,8 +3711,8 @@ mod click_tests {
             tx,
             &Settings::default(),
             ThemeRegistry::load(),
+            Layout::default(),
         );
-        app.layout = Layout::default();
         app.layout.set(Tile::Latency, true);
         app.hide_room();
         app.sensors.open = false;
@@ -3667,8 +3744,8 @@ mod click_tests {
             tx,
             &Settings::default(),
             ThemeRegistry::load(),
+            Layout::default(),
         );
-        app.layout = Layout::default();
         for tile in Tile::all() {
             app.layout.set(tile, true);
         }
@@ -3747,9 +3824,8 @@ mod click_tests {
             tx,
             &Settings::default(),
             ThemeRegistry::load(),
+            Layout::default(),
         );
-        // Start from the default layout, not the profile of whoever runs the tests.
-        app.layout = Layout::default();
         app.hide_room();
         app.sensors.open = false;
         app.load_qa_frame(Arc::new(Frame {
@@ -3853,8 +3929,8 @@ mod click_tests {
             tx,
             &Settings::default(),
             ThemeRegistry::load(),
+            Layout::default(),
         );
-        app.layout = Layout::default();
         app.hide_room();
         app.sensors.open = false;
         let mut g1 = group(1);
@@ -3875,7 +3951,11 @@ mod click_tests {
         app.expanded.extend([1, 2]);
         app.expanded_gen += 1;
         let press = |app: &mut TuiApp, key, shift| {
-            app.handle_event(Event::Key(key, Modifiers { ctrl: false, shift }));
+            let mods = Modifiers {
+                shift,
+                ..Modifiers::default()
+            };
+            app.handle_event(Event::Key(key, mods));
             let mut c = Canvas::new(140, 40);
             app.render(&mut c);
             c.to_plain_text()
@@ -3924,5 +4004,176 @@ mod click_tests {
             app.selected.is_some(),
             "Esc cleared the marks, not the selection"
         );
+    }
+
+    /// Two groups of two processes on the default dashboard.
+    fn dashboard() -> TuiApp {
+        let (tx, _) = mpsc::channel();
+        let mut app = TuiApp::new(
+            Arc::new(Mutex::new(None)),
+            tx,
+            &Settings::default(),
+            ThemeRegistry::load(),
+            Layout::default(),
+        );
+        app.hide_room();
+        app.sensors.open = false;
+        let groups = [1, 2].map(|key| Group {
+            members: vec![key as usize * 2 - 2, key as usize * 2 - 1],
+            ..group(key)
+        });
+        app.load_qa_frame(Arc::new(Frame {
+            logical_cpus: 4,
+            groups: groups.into(),
+            procs: (0..4)
+                .map(|i| proc_(900_001 + i * 2, i as usize / 2))
+                .collect(),
+            ..Frame::default()
+        }));
+        app
+    }
+
+    fn draw(app: &mut TuiApp, w: u16, h: u16) -> String {
+        let mut c = Canvas::new(w, h);
+        app.render(&mut c);
+        c.to_plain_text()
+    }
+
+    #[test]
+    fn the_io_page_keeps_keys_and_the_wheel_from_the_process_table() {
+        let mut app = dashboard();
+        app.selected = Some(Sel::Proc(900_001, 7));
+        draw(&mut app, 140, 40);
+
+        // A click on the I/O line leaves the filter, or it would keep taking the page's keys.
+        app.filter_focus = true;
+        let io = app
+            .hits
+            .iter()
+            .find(|h| matches!(h.action, HitAction::Io))
+            .map(|h| h.rect)
+            .expect("the I/O line is on screen");
+        click(&mut app, io.x, io.y, MouseKind::LeftClick);
+        assert!(app.io.open && !app.filter_focus);
+
+        // Too few rows on screen, so a wheel that reached the table would scroll it.
+        app.table_visible = 1;
+        app.handle_event(Event::Mouse {
+            x: 5,
+            y: 5,
+            kind: MouseKind::WheelDown,
+        });
+        assert_eq!(app.scroll, 0);
+        let detail = app.detail_open;
+        for key in [
+            Key::Delete,
+            Key::Char('x'),
+            Key::Char('X'),
+            Key::Char('K'),
+            Key::Char('F'),
+            Key::Insert,
+            Key::Char('?'),
+            Key::F(1),
+            Key::Char('/'),
+            Key::Down,
+            Key::Char('d'),
+        ] {
+            app.handle_event(Event::Key(key, Modifiers::default()));
+            assert!(app.io.open, "{key:?} left the page");
+            assert!(app.kill.is_none(), "{key:?} planned an End");
+            assert!(!app.help_open && !app.filter_focus, "{key:?}");
+            assert!(app.marks.is_empty() && app.detail_open == detail, "{key:?}");
+            assert_eq!(app.selected, Some(Sel::Proc(900_001, 7)), "{key:?}");
+        }
+    }
+
+    #[test]
+    fn y_ends_only_from_a_dialog_that_has_been_on_screen() {
+        let mut app = dashboard();
+        let start = Instant::now();
+        let ms = |n| start + Duration::from_millis(n);
+        let y = |app: &mut TuiApp, at| app.key_at(Key::Char('y'), Modifiers::default(), at);
+        let plan = kill_plan_proc(app.frame.as_ref().unwrap(), 0, false);
+        app.kill = Some(plan);
+
+        y(&mut app, ms(0));
+        assert!(app.kill.is_some(), "the dialog was never drawn");
+
+        // Pasted text: the dialog is drawn between keys, but no key waits for it.
+        for at in [1000, 1010, 1020] {
+            draw(&mut app, 140, 40);
+            app.shown(ms(at));
+            y(&mut app, ms(at + 5));
+            assert!(app.kill.is_some(), "a pasted y at {at} ms");
+        }
+
+        // Too small to draw the dialog, however long it stays that way.
+        assert!(!draw(&mut app, 39, 12).contains("End now"));
+        app.shown(ms(2000));
+        y(&mut app, ms(9000));
+        assert!(app.kill.is_some(), "the dialog is hidden");
+
+        // Redraws while it stays on screen do not restart the wait. Any key does.
+        assert!(draw(&mut app, 140, 40).contains("End now"));
+        app.shown(ms(10_000));
+        draw(&mut app, 140, 40);
+        app.shown(ms(10_190));
+        assert!(!app.answerable(ms(10_199)) && app.answerable(ms(10_200)));
+        app.key_at(Key::Down, Modifiers::default(), ms(10_300));
+        y(&mut app, ms(10_301));
+        assert!(app.kill.is_some());
+
+        // An empty plan, so that accepting it ends nothing.
+        app.kill.as_mut().unwrap().targets.clear();
+        for (at, repeat, ctrl) in [(11_000, true, false), (12_000, false, true)] {
+            draw(&mut app, 140, 40);
+            app.shown(ms(at));
+            let mods = Modifiers {
+                ctrl,
+                shift: false,
+                repeat,
+            };
+            app.key_at(Key::Char('y'), mods, ms(at + 900));
+            assert!(app.kill.is_some(), "held: {repeat}, Ctrl: {ctrl}");
+        }
+        draw(&mut app, 140, 40);
+        app.shown(ms(13_000));
+        y(&mut app, ms(13_200));
+        assert!(app.kill.is_none());
+    }
+
+    #[test]
+    fn the_wait_starts_when_a_frame_with_the_dialog_reaches_the_terminal() {
+        let mut app = dashboard();
+        let mut canvas = Canvas::new(140, 40);
+        app.present(&mut canvas, |_| Ok::<_, ()>(())).unwrap();
+        assert!(app.asked_since.is_none(), "nothing was asked");
+        app.kill = Some(kill_plan_proc(app.frame.as_ref().unwrap(), 0, false));
+        app.present(&mut canvas, |_| Err(())).unwrap_err();
+        assert!(app.asked_since.is_none(), "the frame never arrived");
+        let mut sent = String::new();
+        app.present(&mut canvas, |text| {
+            sent.push_str(text);
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+        assert!(!sent.is_empty() && app.asked_since.is_some());
+    }
+
+    #[test]
+    fn an_answered_or_cancelled_dialog_does_not_leave_the_wait_behind() {
+        let mut app = dashboard();
+        let start = Instant::now();
+        let ms = |n| start + Duration::from_millis(n);
+        let plan = kill_plan_proc(app.frame.as_ref().unwrap(), 0, false);
+        app.kill = Some(plan.clone());
+        draw(&mut app, 140, 40);
+        app.shown(ms(0));
+        app.key_at(Key::Char('n'), Modifiers::default(), ms(500));
+        assert!(app.kill.is_none());
+        draw(&mut app, 140, 40);
+        app.shown(ms(510));
+        app.kill = Some(plan);
+        assert!(!app.answerable(ms(9000)), "a new dialog waits for its own");
     }
 }

@@ -309,20 +309,20 @@ pub fn local_hms() -> String {
     format!("{:02}:{:02}:{:02}", t.tm_hour, t.tm_min, t.tm_sec)
 }
 
-/// Strip terminal control codes (including ANSI ESC/OSC) and bidi/zero-width spoofing code points
-/// from theme and session metadata so `--list-themes` and UI headers stay safe for shared `.ini` files.
+/// False for terminal control codes (including ANSI ESC/OSC) and bidi/zero-width spoofing code points.
+pub(crate) fn is_visible(c: char) -> bool {
+    !c.is_control()
+        && !matches!(
+            c as u32,
+            0x061C | 0x200B..=0x200F | 0x2028..=0x202E | 0x2060..=0x206F | 0xFEFF
+        )
+}
+
+/// Keep only visible characters of theme and session metadata, so `--list-themes` and UI headers
+/// stay safe for shared `.ini` files.
 pub(crate) fn sanitize_meta(s: &str, max_chars: usize) -> String {
     s.chars()
-        .filter(|&c| {
-            if c.is_control() {
-                return false;
-            }
-            let cp = c as u32;
-            !matches!(
-                cp,
-                0x061C | 0x200B..=0x200F | 0x2028..=0x202E | 0x2060..=0x206F | 0xFEFF
-            )
-        })
+        .filter(|&c| is_visible(c))
         .take(max_chars)
         .collect::<String>()
         .trim()

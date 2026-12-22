@@ -9,6 +9,17 @@ All notable changes to `hogwatch` are documented in this file.
 - Switching Windows or macOS between light and dark no longer changes the colors of tabs and text boxes while Hogwatch is open.
 - Added a browser demo in `web/`, the real desktop showing invented data.
 - The Windows `.sha256` file now has Unix line endings, so every version of `sha256sum -c` can read it.
+- On Linux and macOS a program that shares a Windows system name, such as `wt` or Wine's `services.exe`, no longer raises a critical alert.
+- On Linux an argument with spaces in it stays one argument. A prompt that mentions `--type=renderer` no longer hides a Claude Code session among ordinary programs.
+- On Linux a program whose file was deleted or replaced by an update while it runs keeps its role. A Claude Code session that outlived its release was no longer listed as an agent.
+- On Linux and macOS a process that turns into another program, as a start script does when it ends in `exec`, is read again. An agent started that way could stay listed as a shell.
+- On Linux and macOS a program named like a Windows system process, such as a container `registry`, is no longer grouped with the system.
+- Keys no longer reach the process table hidden behind the I/O page. In the window, an arrow key there could crash Hogwatch after processes had ended. In the terminal UI, **Del** or **x** could open an End confirmation, and the wheel now scrolls the page.
+- **Y** and **End now** answer the End dialog only once it has been on screen for 0.2 seconds, so a key or click meant for something else cannot end a process.
+- In the terminal UI the same wait covers starting the sensor helper and deleting a task. A key that is held down confirms nothing there on Windows, and neither does pasted text on Linux and macOS.
+- **Esc** in the text box of the I/O page leaves the box and keeps the page open. In an empty filter it no longer clears the selected row as well.
+- The Windows sensor helper keeps running when a reader leaves as soon as it connects.
+- On Windows **Move now** and a saved window place set the window's place again when a display with another scale resizes it on the way.
 
 ## [0.3.0] - 2026-12-18
 

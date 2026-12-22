@@ -182,16 +182,10 @@ impl Dashboard {
             .or_else(|| self.interfaces.first())
     }
 
-    /// The disk moving the most data now.
     /// Disks whose I/O is their own: not device mapper or software RAID volumes on top of
     /// other disks in the list.
     pub fn whole(&self) -> impl Iterator<Item = &Disk> {
         self.disks.iter().filter(|d| !d.stacked)
-    }
-
-    pub fn busiest_disk(&self) -> Option<&Disk> {
-        let load = |d: &Disk| d.read_bps.unwrap_or(0.) + d.write_bps.unwrap_or(0.);
-        self.disks.iter().max_by(|a, b| load(a).total_cmp(&load(b)))
     }
 
     /// The headline: "↓ 12.3 Mb/s   ↑ 850 kb/s", once two samples give a rate.

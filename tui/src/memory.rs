@@ -313,8 +313,8 @@ mod tests {
             tx,
             &Settings::default(),
             ThemeRegistry::load(),
+            Layout::default(),
         );
-        app.layout = Layout::default();
         app.hide_room();
         app.sensors.open = false;
         app.load_qa_frame(Arc::new(frame()));

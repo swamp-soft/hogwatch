@@ -111,7 +111,7 @@ Both binaries accept `--hardware` for a single `hogwatch.hardware.v1` JSON snaps
 
 Press **S** from the dashboard or use `hogwatch --sensors` or `hogwatch-tui --sensors`. **Esc** returns to the dashboard. On Windows add `--new-window` to open another desktop instance.
 
-**F4** or **Sources** shows the current reading, channel count and provider for each main group. Open it directly with `hogwatch --sensor-setup` or `hogwatch-tui --sensor-setup`. GPU or storage readings can be live while CPU and board temperatures are missing. On Windows, check the helper status. When the helper is offline, click **Connect helper** on the dashboard or in the Situation Room. Review the executable, then select **Start helper**. An unpaired installation shows setup guidance and disables the launch button. In the terminal press **C**, review the file and confirm with **Y**. Only the read-only helper requests administrator access. It exits after 90 seconds without a reader.
+**F4** or **Sources** shows the current reading, channel count and provider for each main group. Open it directly with `hogwatch --sensor-setup` or `hogwatch-tui --sensor-setup`. GPU or storage readings can be live while CPU and board temperatures are missing. On Windows, check the helper status. When the helper is offline, click **Connect helper** on the dashboard or in the Situation Room. Review the executable, then select **Start helper**. An unpaired installation shows setup guidance and disables the launch button. In the terminal press **C**, review the file and confirm with **Y** once the question has been on screen for 0.2 seconds. Only the read-only helper requests administrator access. It exits after 90 seconds without a reader.
 
 The overview defaults to the hottest reading for each temperature group and the fastest fan or pump. A fan with a warning takes priority unless a channel is pinned. A GPU hotspot, core and memory sensor can all report different temperatures. Check the name when comparing tools. Power tiles select one channel per group, preferring CPU package and GPU board power. Component, rail and package readings can overlap. Hogwatch never adds them to estimate wall power. PSU readings require an exposed sensor on a metered supply.
 
@@ -210,7 +210,7 @@ The most complete detection rules run on Windows. Group names and ownership are 
 - **Agents:** Claude Code sessions (by name, live status, and working folder), Antigravity conversations, Codex (CLI, app-server daemon, desktop), Mistral Vibe, Gemini CLI, Cursor Agent, and local model servers (Ollama, llama.cpp, LM Studio, vLLM). Shells, builds, scripts, and watchers spawned by an agent roll up to that agent through arbitrary shell depth; nested agents form their own groups.
 - **Games:** Detected from Steam, Epic Games, GOG Galaxy, Xbox, and Riot install roots plus known titles.
 - **Apps, Background & Windows:** Merged app families (`Firefox`, `VS Code`, `Discord`, `Steam`), Session-0 background services, and Windows OS infrastructure kept separate from user apps.
-- **Wrappers:** A group started through a pass-through wrapper is named after the command it runs. `timeout 3600 ffmpeg -i in.mkv out.mp4` forms an `ffmpeg` group, and the wrapper's own row reads `timeout · ffmpeg`. Hogwatch reads `timeout`, `nice`, `nohup`, `env`, `stdbuf`, GNU `time`, `ionice`, `taskset`, `chrt`, `setsid`, `flock`, `caffeinate`, `xvfb-run`, `sudo` and `doas` with each tool's own option rules, through up to four nested wrappers. Arguments it can't parse, free-text option values such as `time -f`, `sudo -p` and `xvfb-run -s` (Linux reports arguments joined with spaces, so where such a value ends is unknown), and Windows' own `timeout /t` pause keep the wrapper's name. Only names change: a wrapper keeps its own role for alerts and End.
+- **Wrappers:** A group started through a pass-through wrapper is named after the command it runs. `timeout 3600 ffmpeg -i in.mkv out.mp4` forms an `ffmpeg` group, and the wrapper's own row reads `timeout · ffmpeg`. Hogwatch reads `timeout`, `nice`, `nohup`, `env`, `stdbuf`, GNU `time`, `ionice`, `taskset`, `chrt`, `setsid`, `flock`, `caffeinate`, `xvfb-run`, `sudo` and `doas` with each tool's own option rules, through up to four nested wrappers. Arguments it can't parse, free-text option values such as `time -f`, `sudo -p` and `xvfb-run -s` (a process can report its arguments as one string, so where such a value ends can be unknown), and Windows' own `timeout /t` pause keep the wrapper's name. Only names change: a wrapper keeps its own role for alerts and End.
 
 ```text
   ▄   █▄█ █▀█ █▀▀ █   █ ▄▀█ ▀█▀ █▀▀ █▄█  412 procs · 8,420 threads · 245,100 handles       0.5s  1s  2s  5s  ● LIVE
@@ -325,7 +325,7 @@ Run `hogwatch-tui --agent-view` or press **F5**. The left pane ranks detected ag
 | **g** | Switch between the GPU and Standard presets. |
 | **a** | Add a task. Use **Tab** or **↑/↓** to change ID, CPU cores, RAM, VRAM and GPU percent. |
 | **Enter**, **e** or **F2** | Edit a selected waiting task. Type to replace a field or use **←/→** to position the cursor. **Enter** saves and **Esc** discards the draft. |
-| **Delete** or **d**, then **Y** | Delete the selected waiting task after review. A worker must release or finish a claimed task. |
+| **Delete** or **d**, then **Y** | Delete the selected waiting task after review. **Y** counts once the question has been on screen for 0.2 seconds. A worker must release or finish a claimed task. |
 | **F4**, **Space**, **Esc**, **q** | Inspect sensors, pause the view, go back or quit. Pausing does not stop a lease clock. |
 
 | Preset | Logical cores | RAM (MiB) | GPU (%) | Dedicated VRAM (MiB) |
@@ -461,10 +461,10 @@ duckdb -c "COPY (SELECT * FROM read_json_auto('trace.jsonl')) TO 'trace.parquet'
 | Compact telemetry bar / Inspect / Alerts | Header buttons | `z` compact, `d` inspect, `a` / `A` alerts |
 | End process / End tree / End group / Flagged | `Del`, `Shift+Del`, right-click menu, Detail/Alert buttons | `x` / `Del`, `X` / `Shift+Del`, `K`, `F` |
 | Select several rows and end them together | `Ctrl`+click, `Shift`+click, `Shift`+`↑`/`↓`, `Ctrl+A`; `Del` or the right-click menu ends them in one confirmation listed by group; `Esc` clears | `Insert` marks a row and moves down; `Del` / `x` ends all marked, `X` with children; `Esc` clears |
-| Confirm or cancel an End | `Y` or **End now**, `N` / `Esc` or **Cancel**, `T` includes children | `Y`, `N` / `Esc`, `T` includes children |
+| Confirm or cancel an End | `Y` or **End now** once the dialog has been on screen for 0.2 seconds, `N` / `Esc` or **Cancel**, `T` includes children | `Y` once the dialog has been on screen for 0.2 seconds, `N` / `Esc`, `T` includes children |
 | Right-click a row | Selects it and opens its menu | Selects it and opens Inspect |
 | Copy command line / Open location | Detail buttons / right-click | `y` copy, `o` Explorer |
-| Help / Close / Quit | `Esc` closes a menu, then clears the selection, the filter or a panel (no help screen) | `?` help, `Esc` clears marks, then the filter or a panel; `q` / `Ctrl+C` quit |
+| Help / Close / Quit | `Esc` closes a menu or leaves a text box, then clears the selection, the filter or a panel (no help screen) | `?` help, `Esc` clears marks, then the filter or a panel; `q` / `Ctrl+C` quit |
 
 ## Further reading
 

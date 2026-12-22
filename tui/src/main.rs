@@ -13,6 +13,7 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use hogwatch_engine::dashboard::Layout;
 use hogwatch_engine::export;
 use hogwatch_engine::model::Frame;
 use hogwatch_engine::sampler::{self, Sampler};
@@ -425,7 +426,7 @@ fn main() -> ExitCode {
             } else if sensors {
                 hogwatch_engine::sensors::stream_jsonl(n, iv, out)
             } else if io {
-                let layout = hogwatch_engine::dashboard::Layout::load();
+                let layout = Layout::load();
                 hogwatch_engine::iostats::stream_jsonl(
                     n,
                     iv,
@@ -504,7 +505,13 @@ impl Launch {
 
 fn shot_app(frame: Frame, settings: &Settings, registry: ThemeRegistry) -> TuiApp {
     let (tx, _rx) = mpsc::channel();
-    let mut app = TuiApp::new(Arc::new(Mutex::new(None)), tx, settings, registry);
+    let mut app = TuiApp::new(
+        Arc::new(Mutex::new(None)),
+        tx,
+        settings,
+        registry,
+        Layout::load(),
+    );
     app.load_qa_frame(Arc::new(frame));
     app
 }
@@ -584,7 +591,7 @@ fn run_interactive(settings: &Settings, registry: ThemeRegistry, launch: Launch)
         .spawn(move || sampler::run(slot2, rx, || {}, iv))
         .expect("spawn sampler thread");
 
-    let mut app = TuiApp::new(slot, tx, settings, registry);
+    let mut app = TuiApp::new(slot, tx, settings, registry, Layout::load());
     launch.apply(&mut app);
     let mut last_prefs = app.prefs_snapshot();
     let (w, h) = term.size();
@@ -603,8 +610,10 @@ fn run_interactive(settings: &Settings, registry: ThemeRegistry, launch: Launch)
         if dirty {
             let (tw, th) = term.size();
             canvas.resize(tw, th);
-            app.render(&mut canvas);
-            if term.write_frame(canvas.flush_ansi()).is_err() {
+            if app
+                .present(&mut canvas, |text| term.write_frame(text))
+                .is_err()
+            {
                 write_failed = true;
                 break;
             }

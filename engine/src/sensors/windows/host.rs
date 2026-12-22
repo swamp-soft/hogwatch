@@ -695,6 +695,83 @@ mod tests {
     }
 
     #[test]
+    fn a_pipe_served_by_another_program_is_refused() {
+        use std::io::Write;
+        use std::os::windows::io::FromRawHandle;
+        use windows::Win32::Storage::FileSystem::PIPE_ACCESS_OUTBOUND;
+        use windows::Win32::System::Pipes::{
+            ConnectNamedPipe, CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_MESSAGE,
+        };
+        const PAYLOAD: &[u8] = br#"{"version":1,"channels":[]}"#;
+
+        /// Serve the payload to one client from this process, which is not the helper.
+        fn serve(path: &str) -> std::thread::JoinHandle<()> {
+            // SAFETY: the name is a NUL-terminated string that lives through the call, and no
+            // security attributes are passed.
+            let pipe = unsafe {
+                CreateNamedPipeW(
+                    &windows::core::HSTRING::from(path),
+                    PIPE_ACCESS_OUTBOUND,
+                    PIPE_TYPE_MESSAGE | PIPE_REJECT_REMOTE_CLIENTS,
+                    1,
+                    4096,
+                    4096,
+                    0,
+                    None,
+                )
+            };
+            assert!(!pipe.is_invalid(), "{}", io::Error::last_os_error());
+            // SAFETY: the handle was just created, is valid and has no other owner.
+            let mut pipe = unsafe { std::fs::File::from_raw_handle(pipe.0) };
+            std::thread::spawn(move || {
+                // SAFETY: `pipe` owns the live handle through this blocking call, which passes no
+                // OVERLAPPED. It fails when the client connected first, or has already left.
+                let _ = unsafe { ConnectNamedPipe(HANDLE(pipe.as_raw_handle()), None) };
+                // The flush keeps the pipe open until the client has read the message or left.
+                let _ = pipe.write_all(PAYLOAD).and_then(|()| pipe.sync_all());
+            })
+        }
+
+        let mut session = 0;
+        // SAFETY: own process, valid storage for the session number.
+        unsafe { ProcessIdToSessionId(std::process::id(), &mut session) }.unwrap();
+        let path = |name: &str| {
+            format!(
+                r"\\.\pipe\hogwatch.sensor-test.{name}.{}",
+                std::process::id()
+            )
+        };
+
+        // The payload can be read without the identity check, so only that check refuses it. On a
+        // busy machine the server can take longer to answer than the reader waits.
+        let limit = Instant::now() + Duration::from_secs(120);
+        let mut served = Vec::new();
+        let payload = loop {
+            let path = path(&format!("control{}", served.len()));
+            served.push(serve(&path));
+            match read_snapshot_session_only_for_interop(&path, session) {
+                Err(HelperStatus::Busy) if Instant::now() < limit => {}
+                read => break read,
+            }
+        };
+        assert_eq!(payload.as_deref(), Ok(PAYLOAD));
+        // Both are refused before anything is read.
+        served.push(serve(&path("refused")));
+        assert_eq!(
+            read_snapshot(&path("refused"), session),
+            Err(HelperStatus::Unavailable)
+        );
+        served.push(serve(&path("session")));
+        assert_eq!(
+            read_snapshot_session_only_for_interop(&path("session"), session.wrapping_add(1)),
+            Err(HelperStatus::Unavailable)
+        );
+        for server in served {
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
     #[ignore = "build providers/windows in Debug first"]
     fn sensor_host_interop() {
         use std::path::Path;

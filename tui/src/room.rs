@@ -651,8 +651,8 @@ mod tests {
             tx,
             &Settings::default(),
             ThemeRegistry::load(),
+            Layout::default(),
         );
-        app.layout = Layout::default();
         app.hide_room();
         let press = |app: &mut TuiApp, key| app.handle_event(Event::Key(key, Modifiers::default()));
         app.load_qa_frame(Arc::new(Frame {

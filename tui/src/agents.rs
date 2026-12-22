@@ -95,6 +95,10 @@ pub(super) struct Screen {
 }
 
 impl Screen {
+    pub(super) fn confirming(&self) -> bool {
+        self.pending.is_none() && matches!(self.draft, Some(Draft::Cancel { .. }))
+    }
+
     pub(super) fn cancel_confirmation(&mut self) {
         self.hits.clear();
         if matches!(self.draft, Some(Draft::Cancel { .. })) {
@@ -419,7 +423,7 @@ impl TuiApp {
                     view.remember_selection = true;
                 }
                 Some(Hit::Press(key)) if kind == MouseKind::LeftClick => {
-                    self.agent_key(key, Modifiers::default())
+                    self.on_key(key, Modifiers::default())
                 }
                 _ => {}
             },
