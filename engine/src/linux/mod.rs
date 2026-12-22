@@ -56,10 +56,13 @@ pub mod details {
     }
 
     /// The kernel adds " (deleted)" to the path of a program whose file was removed or replaced
-    /// while it runs, as an update does. The path still says what the program is.
+    /// while it runs, as an update does. The path still says what the program is. A program that
+    /// was only ever in memory keeps the kernel's description.
     fn program_path(link: &Path) -> Option<Arc<str>> {
         let path = link.to_str()?;
-        let removed = path.strip_suffix(" (deleted)").filter(|_| !link.exists());
+        let removed = path
+            .strip_suffix(" (deleted)")
+            .filter(|_| !path.starts_with("/memfd:") && !link.exists());
         Some(Arc::from(removed.unwrap_or(path)))
     }
 
@@ -170,7 +173,9 @@ pub mod details {
                 }
             }
 
-            let root = std::env::temp_dir().join(format!("hogwatch-exe-{}", std::process::id()));
+            // The temporary folder may not allow programs. This one holds a running program.
+            let test = std::env::current_exe().unwrap();
+            let root = test.with_file_name(format!("hogwatch-exe-{}", std::process::id()));
             let mut running = Running(root.clone(), None);
             let dir = root.join("claude/versions");
             fs::create_dir_all(&dir).unwrap();
@@ -205,6 +210,13 @@ pub mod details {
             assert_eq!(path.as_deref(), program.to_str());
             let class = read("2.1.334", path.as_deref().unwrap(), b"claude\0");
             assert_eq!(class.role, Role::Agent(AgentKind::ClaudeCode));
+
+            // An update that puts the new release at the same path.
+            fs::write(&program, "").unwrap();
+            assert_eq!(details().as_deref(), program.to_str());
+
+            let memory = Path::new("/memfd:tool (deleted)");
+            assert_eq!(program_path(memory).as_deref(), memory.to_str());
 
             // A file can really have such a name.
             let named = dir.join("tool (deleted)");
