@@ -464,7 +464,7 @@ duckdb -c "COPY (SELECT * FROM read_json_auto('trace.jsonl')) TO 'trace.parquet'
 | Confirm or cancel an End | `Y` or **End now** once the dialog has been on screen for 0.2 seconds, `N` / `Esc` or **Cancel**, `T` includes children | `Y` once the dialog has been on screen for 0.2 seconds, `N` / `Esc`, `T` includes children |
 | Right-click a row | Selects it and opens its menu | Selects it and opens Inspect |
 | Copy command line / Open location | Detail buttons / right-click | `y` copy, `o` Explorer |
-| Help / Close / Quit | `Esc` closes a menu, then clears the selection, the filter or a panel (no help screen) | `?` help, `Esc` clears marks, then the filter or a panel; `q` / `Ctrl+C` quit |
+| Help / Close / Quit | `Esc` closes a menu or leaves a text box, then clears the selection, the filter or a panel (no help screen) | `?` help, `Esc` clears marks, then the filter or a panel; `q` / `Ctrl+C` quit |
 
 ## Further reading
 

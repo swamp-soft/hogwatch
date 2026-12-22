@@ -123,6 +123,8 @@ pub struct HogApp {
     focus_filter: bool,
     /// Tab presses taken from the dashboard's input before egui could move focus with them.
     tab_steps: i32,
+    /// What had the keyboard before this frame. egui takes it away on Esc before any page is drawn.
+    had_focus: Option<Id>,
     /// A row an alert asked to show; the table widens the tab and filter only if it is hidden.
     reveal: Option<Sel>,
     expanded: HashSet<u64>,
@@ -204,6 +206,7 @@ impl HogApp {
             filter_gen: 0,
             focus_filter: false,
             tab_steps: 0,
+            had_focus: None,
             reveal: None,
             expanded: HashSet::new(),
             expanded_gen: 0,
@@ -626,6 +629,7 @@ impl eframe::App for HogApp {
         if self.qa.is_some() {
             input.events.clear();
         }
+        self.had_focus = ctx.memory(|m| m.focused());
         // On the process dashboard Tab steps through the category tabs, as in the terminal UI.
         // Left to egui it would focus a button, and a focused button takes Space and Enter.
         let dashboard =
@@ -1008,9 +1012,13 @@ impl HogApp {
 
     /// The user is typing: the filter or another text field has keyboard focus.
     fn typing(ctx: &egui::Context) -> bool {
-        let filter_id = Self::filter_id();
-        ctx.memory(|m| m.focused())
-            .is_some_and(|id| id == filter_id || egui::TextEdit::load_state(ctx, id).is_some())
+        Self::takes_text(ctx, ctx.memory(|m| m.focused()))
+    }
+
+    fn takes_text(ctx: &egui::Context, focused: Option<Id>) -> bool {
+        focused.is_some_and(|id| {
+            id == Self::filter_id() || egui::TextEdit::load_state(ctx, id).is_some()
+        })
     }
 
     fn show_room(&mut self, ui: &mut egui::Ui, f: &Frame) {
@@ -1141,13 +1149,23 @@ impl HogApp {
             self.configure();
             return;
         }
+        let esc = ctx.input(|i| i.key_pressed(Key::Escape));
+        if esc && self.kill.is_none() && egui::Popup::is_any_open(ctx) {
+            // Esc closes an open menu and nothing else.
+            return;
+        }
         let filter_id = Self::filter_id();
-        let filter_focused = ctx.memory(|m| m.has_focus(filter_id));
+        let focused = if esc {
+            self.had_focus
+        } else {
+            ctx.memory(|m| m.focused())
+        };
+        let filter_focused = focused == Some(filter_id);
         // Shortcuts switch off only while the user is typing. Any other focus (a button reached
         // with the keyboard) is dropped, so it can neither swallow the arrows nor take Space or
         // Enter as a click.
         // Dialogs and full views (the End confirmation, sensors, the Room) keep their focus.
-        let wants_kb = Self::typing(ctx);
+        let wants_kb = Self::takes_text(ctx, focused);
         let dashboard = !self.overlay_open();
         if dashboard
             && !wants_kb
@@ -1162,7 +1180,6 @@ impl HogApp {
 
         let mut cmd_f = false;
         let mut cmd_t = false;
-        let mut esc = false;
         let mut down = false;
         let mut up = false;
         let mut right = false;
@@ -1175,7 +1192,6 @@ impl HogApp {
         ctx.input(|i| {
             cmd_f = i.modifiers.command && i.key_pressed(Key::F);
             cmd_t = i.modifiers.command && i.key_pressed(Key::T);
-            esc = i.key_pressed(Key::Escape);
             shift = i.modifiers.shift;
             if !wants_kb && self.kill.is_none() {
                 down = i.key_pressed(Key::ArrowDown);
@@ -1238,8 +1254,11 @@ impl HogApp {
             self.sensors.toggle();
             return;
         }
-        if self.io.open && esc && !wants_kb {
-            self.io.open = false;
+        if self.io.open && esc {
+            // From the text box, Esc has only taken the keyboard away.
+            if !wants_kb {
+                self.io.open = false;
+            }
             return;
         }
         if self.kill.is_none() && ctx.input(|i| i.key_pressed(Key::F9)) {
@@ -1267,8 +1286,6 @@ impl HogApp {
             if self.kill.is_some() {
                 self.kill = None;
                 self.kill_multi = None;
-            } else if egui::Popup::is_any_open(ctx) {
-                // Esc closes an open row menu and nothing else.
             } else if !self.multi.is_empty() && !filter_focused {
                 self.multi.clear();
             } else if filter_focused || !self.filter.is_empty() {
@@ -4729,6 +4746,55 @@ mod interaction_tests {
                 assert!(rig.app.expanded == expanded, "{open:?}: {key:?}");
             }
         }
+    }
+
+    #[test]
+    fn esc_leaves_a_text_field_before_anything_else() {
+        let mut rig = Rig::new();
+        let sel = rig.proc_sel(2);
+        rig.app.paused = true;
+        rig.app.expanded.extend([0xa1, 0xb2]);
+        rig.app.expanded_gen += 1;
+        rig.app.filter = "proc".into();
+        rig.app.filter_gen += 1;
+        rig.step(vec![]);
+        rig.app.selected = Some(sel);
+        rig.app.multi = vec![sel, rig.proc_sel(0)];
+
+        rig.key(Key::F8, Modifiers::NONE);
+        for _ in 0..60 {
+            rig.key(Key::Tab, Modifiers::NONE);
+            if HogApp::typing(&rig.ctx) {
+                break;
+            }
+        }
+        assert!(HogApp::typing(&rig.ctx), "Tab reaches the target box");
+        let untouched = |rig: &Rig| {
+            rig.app.multi.len() == 2 && rig.app.filter == "proc" && rig.app.selected == Some(sel)
+        };
+        rig.key(Key::Escape, Modifiers::NONE);
+        assert!(!HogApp::typing(&rig.ctx) && rig.app.io.open);
+        assert!(untouched(&rig), "the hidden dashboard took the key");
+        rig.key(Key::Escape, Modifiers::NONE);
+        assert!(!rig.app.io.open && untouched(&rig));
+
+        // In the filter, Esc empties it and keeps the marked rows.
+        rig.key(Key::F, Modifiers::COMMAND);
+        rig.step(vec![]);
+        assert!(HogApp::typing(&rig.ctx));
+        rig.key(Key::Escape, Modifiers::NONE);
+        assert!(rig.app.filter.is_empty() && !HogApp::typing(&rig.ctx));
+        assert_eq!(rig.app.multi.len(), 2);
+        // In an empty one it only takes the keyboard away.
+        rig.app.multi.clear();
+        rig.key(Key::F, Modifiers::COMMAND);
+        rig.step(vec![]);
+        assert!(HogApp::typing(&rig.ctx));
+        rig.key(Key::Escape, Modifiers::NONE);
+        assert!(!HogApp::typing(&rig.ctx));
+        assert_eq!(rig.app.selected, Some(sel));
+        rig.key(Key::Escape, Modifiers::NONE);
+        assert_eq!(rig.app.selected, None);
     }
 
     #[test]
