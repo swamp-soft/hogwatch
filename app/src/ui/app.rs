@@ -164,8 +164,8 @@ pub struct HogApp {
     io_page: super::iostats::Page,
     /// The Memory page (F9) covers the dashboard.
     memory_open: bool,
-    /// Every number is invented, so nothing reads this machine.
-    /// Where invented I/O comes from, when this window shows invented data.
+    /// Where invented I/O comes from, when this window shows invented data. Every number is then
+    /// invented, so nothing reads this machine.
     demo: Option<hogwatch_engine::iostats::Demo>,
     setup: hogwatch_engine::sensors::setup::Setup,
     specs: hogwatch_engine::hardware::Inspector,
@@ -1563,6 +1563,7 @@ impl HogApp {
                     self.room.open(true);
                     self.dock = None;
                     self.sensors.open = false;
+                    self.io.open = false;
                     self.memory_open = false;
                 }
             }
@@ -4716,6 +4717,9 @@ mod interaction_tests {
             let mut rig = Rig::new();
             let sel = rig.proc_sel(2);
             rig.app.selected = Some(sel);
+            // Paused, so that no page reads this machine or sends a probe.
+            rig.app.paused = true;
+            rig.app.force_refresh = true;
             rig.key(open, Modifiers::NONE);
             assert!(rig.app.overlay_open(), "{open:?}");
             // Processes end while the page is open, so the hidden rows no longer match the frame.
