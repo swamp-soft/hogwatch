@@ -13,6 +13,7 @@ All notable changes to `hogwatch` are documented in this file.
 - On Linux an argument with spaces in it stays one argument. A prompt that mentions `--type=renderer` no longer hides a Claude Code session among ordinary programs.
 - On Linux a program whose file was deleted or replaced by an update while it runs keeps its role. A Claude Code session that outlived its release was no longer listed as an agent.
 - On Linux and macOS a process that turns into another program, as a start script does when it ends in `exec`, is read again. An agent started that way could stay listed as a shell.
+- On Linux and macOS a program named like a Windows system process, such as a container `registry`, is no longer grouped with the system.
 - Keys no longer reach the process table hidden behind the I/O page. In the window, an arrow key there could crash Hogwatch after processes had ended. In the terminal UI, **Del** or **x** could open an End confirmation, and the wheel now scrolls the page.
 - **Y** and **End now** answer the End dialog only once it has been on screen for 0.2 seconds, so a key or click meant for something else cannot end a process.
 - In the terminal UI the same wait covers starting the sensor helper and deleting a task. Pasted text never confirms anything there, and on Windows neither does a key that is held down.

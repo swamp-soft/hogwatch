@@ -23,7 +23,9 @@ pub fn classify(f: &ProcFacts<'_>) -> Class {
     let stem = rule_stem(f);
     let args = parse_args(f);
 
-    if is_launcher(f.pid, stem, f.exe_path, f.system_root) {
+    // Windows' own programs. Elsewhere another program can carry such a name, as a container
+    // `registry` does.
+    if f.windows && is_launcher(f.pid, stem, f.exe_path, f.system_root) {
         let label = launcher_label(stem, &args);
         let app_name = friendly_app_name(stem, f.exe_path)
             .map(str::to_string)
@@ -38,7 +40,7 @@ pub fn classify(f: &ProcFacts<'_>) -> Class {
         };
     }
 
-    if is_system(stem, f.exe_path, f.system_root) {
+    if f.windows && is_system(stem, f.exe_path, f.system_root) {
         return Class {
             role: Role::System,
             tool: ToolKind::Other,
@@ -3921,6 +3923,20 @@ mod tests {
             join_cmdline(["cargo", "build", "--jobs=4", "/tmp/x"]),
             "cargo build --jobs=4 /tmp/x"
         );
+    }
+
+    #[test]
+    fn a_windows_name_means_nothing_on_another_system() {
+        for (image, role) in [
+            ("registry", Role::System),
+            ("system idle process", Role::Launcher),
+        ] {
+            let mut facts = proc_facts(image, None, None);
+            assert_eq!(classify(&facts).role, role, "{image}");
+            facts.windows = false;
+            let class = classify(&facts);
+            assert_eq!((class.role, &*class.app_name), (Role::Plain, image));
+        }
     }
 
     #[test]
