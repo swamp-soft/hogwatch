@@ -1376,8 +1376,8 @@ mod tests {
         use std::io::{BufRead, BufReader, Write};
         use std::process::{Command, Stdio};
 
-        // Each step answers, so the next sample is taken once the program it names is running.
-        let script = "read go; exec sh -c 'echo second; read go; exec cat -u' renamed";
+        // Each step answers, so a sample is taken only once the program it names is running.
+        let script = "echo first; read go; exec sh -c 'echo second; read go; exec cat -u' renamed";
         let mut child = Command::new("sh")
             .args(["-c", script])
             .stdin(Stdio::piped())
@@ -1397,6 +1397,8 @@ mod tests {
             (*key, first, t.image.to_string(), cmdline)
         };
 
+        // The arguments of a new process can still be empty when `spawn` returns.
+        assert_eq!(output.next().unwrap().unwrap(), "first");
         let (key, first, image, cmdline) = look();
         assert_eq!(image, "sh");
         assert!(!cmdline.ends_with("renamed"), "{cmdline}");
