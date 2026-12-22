@@ -4,8 +4,11 @@ use std::io::{self, IsTerminal, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-const ENTER: &[u8] = b"\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h";
-const LEAVE: &[u8] = b"\x1b[?2026l\x1b[?1006l\x1b[?1000l\x1b[0m\x1b[?25h\x1b[?1049l";
+// 2004 asks the terminal to mark where pasted text starts and ends.
+const ENTER: &[u8] = b"\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h\x1b[?2004h";
+const LEAVE: &[u8] = b"\x1b[?2026l\x1b[?2004l\x1b[?1006l\x1b[?1000l\x1b[0m\x1b[?25h\x1b[?1049l";
+const PASTE_START: &[u8] = b"\x1b[200~";
+const PASTE_END: &[u8] = b"\x1b[201~";
 static STOP: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn stop(_: libc::c_int) {
@@ -23,8 +26,43 @@ fn restore(saved: &libc::termios) {
 pub struct Terminal {
     saved: libc::termios,
     dimensions: (u16, u16),
-    pending: Vec<u8>,
+    input: Input,
     last_click: Option<(u16, u16, Instant)>,
+}
+
+/// Bytes read from the terminal that are not events yet.
+#[derive(Default)]
+struct Input {
+    pending: Vec<u8>,
+    pasting: bool,
+}
+
+impl Input {
+    /// The next event, once all of its bytes are here. The inner `None` is one to ignore.
+    fn take(&mut self) -> Option<Option<Event>> {
+        let (used, mut event) = decode(&self.pending)?;
+        match &self.pending[..used] {
+            PASTE_START => self.pasting = true,
+            PASTE_END => self.pasting = false,
+            _ => {}
+        }
+        if let Some(Event::Key(_, mods)) = &mut event {
+            mods.repeat = self.pasting;
+        }
+        self.pending.drain(..used);
+        Some(event)
+    }
+
+    /// The rest of a sequence did not arrive in time. What is here may be a lone Esc.
+    fn give_up(&mut self) -> Option<Event> {
+        let escape = self.pending == [27];
+        // This may have been the end of a paste, and no other would come.
+        if !self.pending.is_empty() && PASTE_END.starts_with(&self.pending) {
+            self.pasting = false;
+        }
+        self.pending.clear();
+        escape.then_some(Event::Key(Key::Esc, Modifiers::default()))
+    }
 }
 
 impl Drop for Terminal {
@@ -71,7 +109,7 @@ impl Terminal {
         let mut term = Self {
             saved,
             dimensions: (0, 0),
-            pending: Vec::new(),
+            input: Input::default(),
             last_click: None,
         };
         term.dimensions = term.size();
@@ -104,7 +142,7 @@ impl Terminal {
             Key::Char('c'),
             Modifiers {
                 ctrl: true,
-                shift: false,
+                ..Modifiers::default()
             },
         );
         if STOP.load(Ordering::Relaxed) {
@@ -116,8 +154,7 @@ impl Terminal {
             return Some(Event::Resize(size.0, size.1));
         }
         loop {
-            if let Some((used, event)) = decode(&self.pending) {
-                self.pending.drain(..used);
+            if let Some(event) = self.input.take() {
                 if let Some(Event::Mouse {
                     x,
                     y,
@@ -143,16 +180,14 @@ impl Terminal {
                 events: libc::POLLIN,
                 revents: 0,
             };
-            let wait = if self.pending.is_empty() {
+            let wait = if self.input.pending.is_empty() {
                 timeout_ms
             } else {
                 30
             };
             // SAFETY: one initialized descriptor is writable for the entire call.
             if unsafe { libc::poll(&mut fd, 1, wait as i32) } <= 0 {
-                let escape = self.pending == [27];
-                self.pending.clear();
-                return escape.then_some(Event::Key(Key::Esc, Modifiers::default()));
+                return self.input.give_up();
             }
             let mut buf = [0; 256];
             // SAFETY: read writes at most buf.len() bytes into live stack storage.
@@ -160,7 +195,7 @@ impl Terminal {
             if n <= 0 {
                 return Some(quit);
             }
-            self.pending.extend_from_slice(&buf[..n as usize]);
+            self.input.pending.extend_from_slice(&buf[..n as usize]);
         }
     }
 }
@@ -277,5 +312,44 @@ fn decodes_utf8_and_fragmented_terminal_events() {
             y: 6,
             kind: MouseKind::WheelUp
         })
+    );
+}
+
+#[test]
+fn keys_between_the_marks_of_a_paste_are_not_typed() {
+    // Every event in the bytes so far: the character, and whether it was pasted.
+    let keys = |input: &mut Input, bytes: &[u8]| {
+        input.pending.extend_from_slice(bytes);
+        let mut keys = String::new();
+        while let Some(event) = input.take() {
+            if let Some(Event::Key(Key::Char(c), mods)) = event {
+                keys.push(c);
+                if mods.repeat {
+                    keys.push('*');
+                }
+            }
+        }
+        keys
+    };
+    let mut input = Input::default();
+    assert_eq!(keys(&mut input, b"a\x1b[200~xy\x1b[201~b"), "ax*y*b");
+
+    // A slow connection can split a paste anywhere, a mark included.
+    assert_eq!(keys(&mut input, b"\x1b[20"), "");
+    assert_eq!(keys(&mut input, b"0~x"), "x*");
+    assert_eq!(input.give_up(), None);
+    assert_eq!(keys(&mut input, b"y"), "y*", "the paste is not over");
+    assert_eq!(keys(&mut input, b"\x1b[201"), "");
+    assert_eq!(keys(&mut input, b"~z"), "z");
+
+    // Typing works again after a paste whose end was cut off.
+    assert_eq!(keys(&mut input, b"\x1b[200~x\x1b[20"), "x*");
+    assert_eq!(input.give_up(), None);
+    assert_eq!(keys(&mut input, b"y"), "y");
+
+    input.pending.push(27);
+    assert_eq!(
+        input.give_up(),
+        Some(Event::Key(Key::Esc, Modifiers::default()))
     );
 }

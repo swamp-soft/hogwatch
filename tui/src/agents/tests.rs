@@ -143,6 +143,14 @@ fn agent_view_isolates_keys_and_keeps_confirmations_legible() {
     let prompt = shot(&mut app, 40, 12);
     let compact: String = prompt.chars().filter(|c| !c.is_whitespace()).collect();
     assert!(compact.contains(&format!("{}?[YDelete]", "a".repeat(48))));
+    // A Y typed before anyone could read the question deletes nothing. One that comes after the
+    // wait would delete a task from the real queue, so the test stops short of it.
+    let now = Instant::now();
+    app.shown(now);
+    let soon = now + Duration::from_millis(5);
+    app.key_at(Key::Char('y'), Modifiers::default(), soon);
+    let view = app.agents.as_ref().unwrap();
+    assert!(view.confirming() && view.pending.is_none());
     assert!(shot(&mut app, 35, 11).contains("Resize"));
     assert!(app.agents.as_ref().unwrap().draft.is_none());
     press(&mut app, Key::Char(' '));

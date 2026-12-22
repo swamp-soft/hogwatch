@@ -111,7 +111,7 @@ Both binaries accept `--hardware` for a single `hogwatch.hardware.v1` JSON snaps
 
 Press **S** from the dashboard or use `hogwatch --sensors` or `hogwatch-tui --sensors`. **Esc** returns to the dashboard. On Windows add `--new-window` to open another desktop instance.
 
-**F4** or **Sources** shows the current reading, channel count and provider for each main group. Open it directly with `hogwatch --sensor-setup` or `hogwatch-tui --sensor-setup`. GPU or storage readings can be live while CPU and board temperatures are missing. On Windows, check the helper status. When the helper is offline, click **Connect helper** on the dashboard or in the Situation Room. Review the executable, then select **Start helper**. An unpaired installation shows setup guidance and disables the launch button. In the terminal press **C**, review the file and confirm with **Y**. Only the read-only helper requests administrator access. It exits after 90 seconds without a reader.
+**F4** or **Sources** shows the current reading, channel count and provider for each main group. Open it directly with `hogwatch --sensor-setup` or `hogwatch-tui --sensor-setup`. GPU or storage readings can be live while CPU and board temperatures are missing. On Windows, check the helper status. When the helper is offline, click **Connect helper** on the dashboard or in the Situation Room. Review the executable, then select **Start helper**. An unpaired installation shows setup guidance and disables the launch button. In the terminal press **C**, review the file and confirm with **Y** once the question has been on screen for 0.2 seconds. Only the read-only helper requests administrator access. It exits after 90 seconds without a reader.
 
 The overview defaults to the hottest reading for each temperature group and the fastest fan or pump. A fan with a warning takes priority unless a channel is pinned. A GPU hotspot, core and memory sensor can all report different temperatures. Check the name when comparing tools. Power tiles select one channel per group, preferring CPU package and GPU board power. Component, rail and package readings can overlap. Hogwatch never adds them to estimate wall power. PSU readings require an exposed sensor on a metered supply.
 
@@ -325,7 +325,7 @@ Run `hogwatch-tui --agent-view` or press **F5**. The left pane ranks detected ag
 | **g** | Switch between the GPU and Standard presets. |
 | **a** | Add a task. Use **Tab** or **↑/↓** to change ID, CPU cores, RAM, VRAM and GPU percent. |
 | **Enter**, **e** or **F2** | Edit a selected waiting task. Type to replace a field or use **←/→** to position the cursor. **Enter** saves and **Esc** discards the draft. |
-| **Delete** or **d**, then **Y** | Delete the selected waiting task after review. A worker must release or finish a claimed task. |
+| **Delete** or **d**, then **Y** | Delete the selected waiting task after review. **Y** counts once the question has been on screen for 0.2 seconds. A worker must release or finish a claimed task. |
 | **F4**, **Space**, **Esc**, **q** | Inspect sensors, pause the view, go back or quit. Pausing does not stop a lease clock. |
 
 | Preset | Logical cores | RAM (MiB) | GPU (%) | Dedicated VRAM (MiB) |

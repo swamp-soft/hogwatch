@@ -10,7 +10,7 @@ use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::Console::{
     CONSOLE_MODE, CONSOLE_SCREEN_BUFFER_INFO, ENABLE_ECHO_INPUT, ENABLE_EXTENDED_FLAGS,
     ENABLE_LINE_INPUT, ENABLE_MOUSE_INPUT, ENABLE_PROCESSED_INPUT, ENABLE_PROCESSED_OUTPUT,
-    ENABLE_QUICK_EDIT_MODE, ENABLE_VIRTUAL_TERMINAL_PROCESSING, ENABLE_WINDOW_INPUT,
+    ENABLE_QUICK_EDIT_MODE, ENABLE_VIRTUAL_TERMINAL_PROCESSING, ENABLE_WINDOW_INPUT, FOCUS_EVENT,
     FROM_LEFT_1ST_BUTTON_PRESSED, GetConsoleMode, GetConsoleScreenBufferInfo, GetStdHandle,
     INPUT_RECORD, KEY_EVENT, MOUSE_EVENT, MOUSE_WHEELED, RIGHTMOST_BUTTON_PRESSED,
     ReadConsoleInputW, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleCtrlHandler, SetConsoleMode,
@@ -82,6 +82,20 @@ pub struct Terminal {
     stdin: HANDLE,
     stdout: HANDLE,
     last_buttons: u32,
+    held: Option<u16>,
+}
+
+/// Whether a key event repeats a key that is already down. `held` is the key pressed last, which is
+/// the only one a keyboard repeats.
+fn repeats(held: &mut Option<u16>, key: u16, down: bool) -> bool {
+    if down {
+        held.replace(key) == Some(key)
+    } else {
+        if *held == Some(key) {
+            *held = None;
+        }
+        false
+    }
 }
 
 impl Terminal {
@@ -143,6 +157,7 @@ impl Terminal {
             stdin,
             stdout,
             last_buttons: 0,
+            held: None,
         })
     }
 
@@ -185,7 +200,9 @@ impl Terminal {
             KEY_EVENT => {
                 // SAFETY: `EventType == KEY_EVENT` selects `KeyEvent`.
                 let k = unsafe { r.Event.KeyEvent };
-                if !k.bKeyDown.as_bool() {
+                let down = k.bKeyDown.as_bool();
+                let repeat = repeats(&mut self.held, k.wVirtualKeyCode, down);
+                if !down {
                     return None;
                 }
                 let state = k.dwControlKeyState;
@@ -195,7 +212,11 @@ impl Terminal {
                 let altgr = right_alt && (state & LEFT_CTRL_PRESSED) != 0;
                 let ctrl = !altgr && (state & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)) != 0;
                 let shift = (state & SHIFT_PRESSED) != 0;
-                let mods = Modifiers { ctrl, shift };
+                let mods = Modifiers {
+                    ctrl,
+                    shift,
+                    repeat,
+                };
                 let vk = k.wVirtualKeyCode;
                 // SAFETY: `uChar.UnicodeChar` is always populated by `ReadConsoleInputW`.
                 let uc = unsafe { k.uChar.UnicodeChar };
@@ -278,6 +299,11 @@ impl Terminal {
                 let (w, h) = self.size();
                 Some(Event::Resize(w, h))
             }
+            FOCUS_EVENT => {
+                // A key can be released while another window has the keyboard.
+                self.held = None;
+                None
+            }
             _ => None,
         }
     }
@@ -287,4 +313,27 @@ impl Drop for Terminal {
     fn drop(&mut self) {
         restore_terminal_now();
     }
+}
+
+#[test]
+fn only_the_key_that_stays_down_repeats() {
+    const X: u16 = 0x58;
+    const Y: u16 = 0x59;
+    let mut held = None;
+    for (key, down, repeat) in [
+        (Y, true, false),
+        (Y, true, true),
+        (Y, true, true),
+        (Y, false, false),
+        (Y, true, false),
+        // Y goes down before X comes up, as in fast typing.
+        (X, true, false),
+        (Y, true, false),
+        (X, false, false),
+        (Y, true, true),
+        (Y, false, false),
+    ] {
+        assert_eq!(repeats(&mut held, key, down), repeat, "{key:#x} {down}");
+    }
+    assert_eq!(held, None);
 }

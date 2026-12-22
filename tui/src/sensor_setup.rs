@@ -208,6 +208,7 @@ mod tests {
     use hogwatch_engine::sensors::HelperStatus;
     use hogwatch_engine::{settings::Settings, theme::ThemeRegistry};
     use std::sync::{Arc, Mutex, mpsc};
+    use std::time::{Duration, Instant};
 
     #[test]
     fn missing_groups_are_visible_and_f4_blocks_every_process_action() {
@@ -249,5 +250,32 @@ mod tests {
         }
         press(&mut app, Key::Esc);
         assert!(!app.setup.is_open() && app.sensors.open);
+    }
+
+    #[test]
+    fn y_starts_the_helper_only_from_a_review_that_has_been_on_screen() {
+        let (tx, _rx) = mpsc::channel();
+        let mut app = TuiApp::new(
+            Arc::new(Mutex::new(None)),
+            tx,
+            &Settings::default(),
+            ThemeRegistry::load(),
+        );
+        // The setup screen starts nothing while paused, so an accepted review launches nothing.
+        app.paused = true;
+        app.show_setup();
+        app.reviewing_helper = true;
+        app.asked = true;
+        let start = Instant::now();
+        let ms = |n| start + Duration::from_millis(n);
+        let y = |app: &mut TuiApp, at| app.key_at(Key::Char('y'), Modifiers::default(), at);
+        y(&mut app, ms(0));
+        assert!(app.reviewing_helper, "the review was never drawn");
+        app.shown(ms(1000));
+        y(&mut app, ms(1005));
+        assert!(app.reviewing_helper, "nobody could have read it yet");
+        app.shown(ms(2000));
+        y(&mut app, ms(2200));
+        assert!(!app.reviewing_helper && !app.setup.pending());
     }
 }

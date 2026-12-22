@@ -47,7 +47,8 @@ pub enum Tab {
 }
 
 /// How long a confirmation must have been on screen, with no key pressed, before Y answers it.
-/// Pasted, held or queued keys arrive faster than this, so they never confirm anything.
+/// Queued and pasted keys arrive faster than this. A key held down may not, because it repeats only
+/// after a pause of its own. [`Modifiers::repeat`] marks it where the terminal reports it.
 const CONFIRM_DELAY: Duration = Duration::from_millis(200);
 
 const TABS: [(Tab, &str, char); 7] = [
@@ -439,7 +440,8 @@ impl TuiApp {
         }
 
         // Only a Y pressed at a confirmation the user can see answers it.
-        if matches!(key, Key::Char('y' | 'Y')) && self.confirming() && !answerable {
+        let pressed = answerable && !mods.repeat && !mods.ctrl;
+        if matches!(key, Key::Char('y' | 'Y')) && self.confirming() && !pressed {
             return;
         }
 
@@ -3938,7 +3940,11 @@ mod click_tests {
         app.expanded.extend([1, 2]);
         app.expanded_gen += 1;
         let press = |app: &mut TuiApp, key, shift| {
-            app.handle_event(Event::Key(key, Modifiers { ctrl: false, shift }));
+            let mods = Modifiers {
+                shift,
+                ..Modifiers::default()
+            };
+            app.handle_event(Event::Key(key, mods));
             let mut c = Canvas::new(140, 40);
             app.render(&mut c);
             c.to_plain_text()
@@ -4108,9 +4114,20 @@ mod click_tests {
 
         // An empty plan, so that accepting it ends nothing.
         app.kill.as_mut().unwrap().targets.clear();
+        for (at, repeat, ctrl) in [(11_000, true, false), (12_000, false, true)] {
+            draw(&mut app, 140, 40);
+            app.shown(ms(at));
+            let mods = Modifiers {
+                ctrl,
+                shift: false,
+                repeat,
+            };
+            app.key_at(Key::Char('y'), mods, ms(at + 900));
+            assert!(app.kill.is_some(), "held: {repeat}, Ctrl: {ctrl}");
+        }
         draw(&mut app, 140, 40);
-        app.shown(ms(11_000));
-        y(&mut app, ms(11_200));
+        app.shown(ms(13_000));
+        y(&mut app, ms(13_200));
         assert!(app.kill.is_none());
     }
 
