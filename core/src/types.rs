@@ -24,6 +24,9 @@ pub struct ProcFacts<'a> {
     /// Actual OS `%SystemRoot%` directory (e.g. `C:\Windows`) supplied by the collector; defaults to
     /// `C:\Windows` when `None` in pure unit tests.
     pub system_root: Option<&'a str>,
+    /// The process runs on Windows. False on Linux and macOS, where a program can share a Windows
+    /// image name, for example under Wine, and never has a Windows system path.
+    pub windows: bool,
 }
 
 /// What a process *is*, judged only from its own facts. The collector walks the parent chain and uses

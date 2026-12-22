@@ -623,7 +623,8 @@ fn check_hung(i: &FlagInput<'_>, t: &Thresholds, out: &mut Vec<Flag>) {
 }
 
 /// ### `FlagCode::SuspiciousSpawn`
-/// Pure structural security heuristics evaluated once per process lifetime (zero signature DB bloat):
+/// Pure structural security heuristics evaluated once per process lifetime (zero signature DB bloat).
+/// The first two need Windows paths, so they are skipped on Linux and macOS:
 /// 1. **System image masquerade (`Critical`):** Core Windows binary name (`svchost`, `csrss`, `lsass`,
 ///    `services`, `winlogon`, `smss`, `dwm`, `dllhost`, `conhost`, `explorer`, `msmpeng`, etc.)
 ///    executing from outside `%SystemRoot%` / Windows Defender folders.
@@ -667,12 +668,14 @@ fn check_suspicious_spawn(facts: &ProcFacts<'_>, out: &mut Vec<Flag>) {
     const PROTECTED_TERMINAL_IMAGES: &[&str] = &["windowsterminal", "wt", "openconsole"];
 
     // 1 & 2. OS binary masquerade and unverifiable-path checks.
-    let os_image = PROTECTED_OS_IMAGES
-        .iter()
-        .any(|name| stem.eq_ignore_ascii_case(name));
-    let terminal_image = PROTECTED_TERMINAL_IMAGES
-        .iter()
-        .any(|name| stem.eq_ignore_ascii_case(name));
+    let os_image = facts.windows
+        && PROTECTED_OS_IMAGES
+            .iter()
+            .any(|name| stem.eq_ignore_ascii_case(name));
+    let terminal_image = facts.windows
+        && PROTECTED_TERMINAL_IMAGES
+            .iter()
+            .any(|name| stem.eq_ignore_ascii_case(name));
     let identity_flag = match facts.exe_path {
         Some(path)
             if os_image && !crate::classify::is_trusted_system_path(path, facts.system_root) =>
@@ -922,6 +925,7 @@ mod tests {
             cmdline,
             session_id: 1,
             system_root: None,
+            windows: true,
         }
     }
 
@@ -1681,6 +1685,36 @@ mod tests {
             static_process_flags(&facts, &mut out);
             assert!(out.is_empty(), "{exe} must not flag, got {out:?}");
         }
+    }
+
+    #[test]
+    fn windows_names_are_ordinary_programs_on_other_systems() {
+        let flags = |facts: &ProcFacts<'_>| {
+            let mut out = Vec::new();
+            static_process_flags(facts, &mut out);
+            out
+        };
+        // Wine runs its own copies, and `wt` and `services` are ordinary Linux program names.
+        for (image, exe) in [
+            ("services.exe", Some("/usr/lib/wine/x86_64-unix/wine64")),
+            ("explorer.exe", Some("/usr/lib/wine/x86_64-unix/wine64")),
+            ("svchost.exe", None),
+            ("wt", Some("/usr/bin/wt")),
+            ("wt", None),
+        ] {
+            let mut facts = base_facts(image, exe, None);
+            assert!(!flags(&facts).is_empty(), "{image} on Windows");
+            facts.windows = false;
+            assert_eq!(flags(&facts), [], "{image} on Linux or macOS");
+        }
+        // What a command line does is judged on every system.
+        let mut facts = base_facts(
+            "pwsh",
+            Some("/usr/bin/pwsh"),
+            Some("pwsh -WindowStyle Hidden -EncodedCommand SQBFAFgA"),
+        );
+        facts.windows = false;
+        assert_eq!(flags(&facts).len(), 1);
     }
 
     #[test]

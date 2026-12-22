@@ -26,6 +26,7 @@ impl FixtureRow {
             cmdline: self.cmdline.as_deref(),
             session_id: self.session,
             system_root: None,
+            windows: true,
         }
     }
 }

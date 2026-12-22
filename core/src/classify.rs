@@ -3011,6 +3011,7 @@ mod tests {
             cmdline,
             session_id: 1,
             system_root: None,
+            windows: true,
         }
     }
 

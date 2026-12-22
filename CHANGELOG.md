@@ -9,6 +9,7 @@ All notable changes to `hogwatch` are documented in this file.
 - Switching Windows or macOS between light and dark no longer changes the colors of tabs and text boxes while Hogwatch is open.
 - Added a browser demo in `web/`, the real desktop showing invented data.
 - The Windows `.sha256` file now has Unix line endings, so every version of `sha256sum -c` can read it.
+- On Linux and macOS a program that shares a Windows system name, such as `wt` or Wine's `services.exe`, no longer raises a critical alert.
 
 ## [0.3.0] - 2026-12-18
 

@@ -363,6 +363,7 @@ impl Sampler {
                         cmdline: d.cmdline.as_deref(),
                         session_id: p.session_id,
                         system_root: self.system_root.as_deref(),
+                        windows: crate::WINDOWS,
                     };
                     let class = classify(&facts);
                     #[cfg(not(windows))]
@@ -644,6 +645,7 @@ impl Sampler {
                         cmdline: t.cmdline.as_deref(),
                         session_id: self.raws[i].session,
                         system_root: self.system_root.as_deref(),
+                        windows: crate::WINDOWS,
                     },
                     class: &t.class,
                     owner: g.kind,
@@ -1439,6 +1441,7 @@ mod tests {
                 cmdline: None,
                 session_id: 1,
                 system_root: None,
+                windows: true,
             }),
             label: Arc::from("x"),
             app_name: Arc::from("x"),
@@ -1714,6 +1717,7 @@ mod tests {
             cmdline: None,
             session_id: 1,
             system_root: None,
+            windows: true,
         });
         let wt = classify(&ProcFacts {
             pid: 600,
@@ -1725,6 +1729,7 @@ mod tests {
             cmdline: None,
             session_id: 1,
             system_root: None,
+            windows: true,
         });
         let mut tracked = HashMap::new();
         for (pid, cls) in [(500u32, winlogon), (600u32, wt)] {
@@ -1798,6 +1803,7 @@ mod tests {
                 cmdline: Some(cmdline),
                 session_id: 1,
                 system_root: None,
+                windows: true,
             });
             roles.push(class.role);
             keys.push((pid, 1));
