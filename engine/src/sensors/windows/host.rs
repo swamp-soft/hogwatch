@@ -705,7 +705,7 @@ mod tests {
         const PAYLOAD: &[u8] = br#"{"version":1,"channels":[]}"#;
 
         /// Serve the payload to one client from this process, which is not the helper.
-        fn serve(path: &str) {
+        fn serve(path: &str) -> std::thread::JoinHandle<()> {
             // SAFETY: the name is a NUL-terminated string that lives through the call, and no
             // security attributes are passed.
             let pipe = unsafe {
@@ -729,35 +729,46 @@ mod tests {
                 let _ = unsafe { ConnectNamedPipe(HANDLE(pipe.as_raw_handle()), None) };
                 // The flush keeps the pipe open until the client has read the message or left.
                 let _ = pipe.write_all(PAYLOAD).and_then(|()| pipe.sync_all());
-            });
+            })
         }
 
         let mut session = 0;
         // SAFETY: own process, valid storage for the session number.
         unsafe { ProcessIdToSessionId(std::process::id(), &mut session) }.unwrap();
-        let path = |name| {
+        let path = |name: &str| {
             format!(
                 r"\\.\pipe\hogwatch.sensor-test.{name}.{}",
                 std::process::id()
             )
         };
 
-        // The payload can be read without the identity check, so only that check refuses it.
-        serve(&path("control"));
-        assert_eq!(
-            read_snapshot_session_only_for_interop(&path("control"), session).as_deref(),
-            Ok(PAYLOAD)
-        );
-        serve(&path("refused"));
+        // The payload can be read without the identity check, so only that check refuses it. On a
+        // busy machine the server can take longer to answer than the reader waits.
+        let limit = Instant::now() + Duration::from_secs(120);
+        let mut served = Vec::new();
+        let payload = loop {
+            let path = path(&format!("control{}", served.len()));
+            served.push(serve(&path));
+            match read_snapshot_session_only_for_interop(&path, session) {
+                Err(HelperStatus::Busy) if Instant::now() < limit => {}
+                read => break read,
+            }
+        };
+        assert_eq!(payload.as_deref(), Ok(PAYLOAD));
+        // Both are refused before anything is read.
+        served.push(serve(&path("refused")));
         assert_eq!(
             read_snapshot(&path("refused"), session),
             Err(HelperStatus::Unavailable)
         );
-        serve(&path("session"));
+        served.push(serve(&path("session")));
         assert_eq!(
-            read_snapshot_session_only_for_interop(&path("session"), session + 1),
+            read_snapshot_session_only_for_interop(&path("session"), session.wrapping_add(1)),
             Err(HelperStatus::Unavailable)
         );
+        for server in served {
+            server.join().unwrap();
+        }
     }
 
     #[test]
